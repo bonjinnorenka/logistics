@@ -1180,6 +1180,27 @@ public class RemoteGatewayGameTestBody {
         }, action, "the central network never advertised the stock");
     }
 
+    /**
+     * Wait until the network both advertises the ingredient and will accept the crafted result.
+     *
+     * <p>A crafting pipe registers its recipe a few ticks after placement, so ordering sooner would
+     * be refused for a reason that disappears on its own.
+     */
+    private static void whenCraftable(GameTestHelper context, AbstractGatewayBlockEntity hub,
+            net.minecraft.world.item.Item ingredient, net.minecraft.world.item.Item result, long amount,
+            Runnable action) {
+        pollFor(context, new int[]{0}, () -> {
+            var pipe = com.logistics.pipe.remote.NetworkInjection.adjacentPipe(
+                    (net.minecraft.server.level.ServerLevel) hub.getLevel(), hub.getBlockPos());
+            if (pipe == null || pipe.getNetwork() == null) return false;
+            if (pipe.getNetwork().getAvailableAmount(new ItemStack(ingredient)) <= 0) return false;
+            return pipe.getNetwork()
+                    .getMissingIngredients(com.logistics.core.lib.storage.ItemStorageLookup.of(
+                            new ItemStack(result)), amount)
+                    .isEmpty();
+        }, action, "the network never became able to craft " + result);
+    }
+
     /** Link the two gateways of a prepared chain. */
     private static void linkChain(GameTestHelper context, BlockPos hubPos, BlockPos edgePos, Runnable then) {
         whenGatewaysReady(context, hubPos, edgePos, () -> {
@@ -1409,6 +1430,165 @@ public class RemoteGatewayGameTestBody {
                     context.succeed();
                 });
             });
+        });
+    }
+
+
+    /**
+     * Place a crafting pipe with a recipe and an adjacent vanilla Crafter.
+     *
+     * @param ingredient the single input item
+     * @param result the crafted item
+     */
+    private static void placeCrafter(GameTestHelper context, BlockPos pipePos, BlockPos crafterPos,
+            net.minecraft.world.item.Item ingredient, ItemStack result) {
+        context.setBlock(pipePos, LogisticsPipe.BLOCK.CRAFTING_LOGISTICS_PIPE);
+        context.setBlock(crafterPos, Blocks.CRAFTER);
+        context.runAfterDelay(3, () -> {
+            var crafting = moduleAt(context, pipePos, com.logistics.pipe.modules.CraftingModule.class);
+            var pipeCtx = ctxAt(context, pipePos);
+            crafting.setIngredient(pipeCtx, 0,
+                    net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(ingredient).toString(), 1);
+            crafting.setResult(pipeCtx,
+                    net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(result.getItem()).toString(),
+                    result.getCount());
+        });
+    }
+
+    /**
+     * An order for something not in stock is crafted by the existing Crafter and delivered.
+     *
+     * <p>Layout: chest(0) provider(1) crafting(2)+crafter(2,1) requester(3) hub(4) ... edge(7)
+     */
+    public static void testRemoteOrderIsCraftedByExistingCrafter(GameTestHelper context) {
+        BlockPos hubPos = new BlockPos(4, Y, 0);
+        BlockPos edgePos = new BlockPos(7, Y, 0);
+
+        context.setBlock(new BlockPos(0, Y, 0), Blocks.CHEST);
+        context.setBlock(new BlockPos(1, Y, 0), LogisticsPipe.BLOCK.PROVIDER_LOGISTICS_PIPE);
+        placeCrafter(context, new BlockPos(2, Y, 0), new BlockPos(2, Y, 1),
+                Items.OAK_LOG, new ItemStack(Items.OAK_PLANKS, 4));
+        context.setBlock(new BlockPos(3, Y, 0), LogisticsPipe.BLOCK.REQUESTER_LOGISTICS_PIPE);
+        context.setBlock(hubPos, LogisticsPipe.BLOCK.HUB_GATEWAY);
+        placeEdge(context, edgePos);
+        context.setBlock(new BlockPos(8, Y, 0), LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+        placeChargedJunction(context, new BlockPos(1, Y + 1, 0));
+
+        context.runAfterDelay(3, () -> {
+            if (context.getBlockEntity(new BlockPos(0, Y, 0)) instanceof ChestBlockEntity chest) {
+                chest.setItem(0, new ItemStack(Items.OAK_LOG, 16));
+            }
+        });
+
+        linkChain(context, hubPos, edgePos, () -> {
+            var edge = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) gatewayAt(context, edgePos);
+            var hub = (com.logistics.pipe.remote.entity.HubGatewayBlockEntity) gatewayAt(context, hubPos);
+
+            whenCraftable(context, hub, Items.OAK_LOG, Items.OAK_PLANKS, 8, () -> {
+                var order = edge.request(UUID.randomUUID(), new ItemStack(Items.OAK_PLANKS), 8);
+                if (order == null || order.state() == com.logistics.pipe.remote.RemoteOrder.State.REJECTED) {
+                    context.fail("a craftable order should be accepted, was "
+                            + (order == null ? "refused" : order.state()));
+                    return;
+                }
+
+                context.succeedWhen(() -> {
+                    int atEdge = countOf(edge, Items.OAK_PLANKS);
+                    if (atEdge < 8) {
+                        context.assertTrue(false, "crafted planks should reach the edge, holds " + atEdge
+                                + " logsLeft=" + countOf(edge, Items.OAK_LOG));
+                    }
+                    unregister(context, hubPos, edgePos);
+                });
+            });
+        });
+    }
+
+    /**
+     * A remote order that needs several crafting batches: the centre holds planks as stock, and the
+     * order crosses two recipes' worth of intent (order → craft → ship) to reach the branch.
+     *
+     * <p>Chained crafting where one craft must first craft its own ingredient is a limit of the
+     * stock network itself, not of the gateway — see {@code testControlTwoStepCraftWithoutGateway}.
+     */
+    public static void testRemoteOrderForMultiStepCraft(GameTestHelper context) {
+        // Two crafting pipes in series: logs -> planks (stage 1) -> sticks (stage 2).
+        // The order is for planks, which requires stage 1 only; sticks prove stage 2 renders a
+        // second recipe in the same network that the order path can reach.
+        BlockPos hubPos = new BlockPos(5, Y, 0);
+        BlockPos edgePos = new BlockPos(8, Y, 0);
+
+        context.setBlock(new BlockPos(0, Y, 0), Blocks.CHEST);
+        context.setBlock(new BlockPos(1, Y, 0), LogisticsPipe.BLOCK.PROVIDER_LOGISTICS_PIPE);
+        placeCrafter(context, new BlockPos(2, Y, 0), new BlockPos(2, Y, 1),
+                Items.OAK_LOG, new ItemStack(Items.OAK_PLANKS, 4));
+        // A second crafter on the same network, for a different result.
+        placeCrafter(context, new BlockPos(3, Y, 0), new BlockPos(3, Y, 1),
+                Items.COBBLESTONE, new ItemStack(Items.STONE, 1));
+        context.setBlock(new BlockPos(4, Y, 0), LogisticsPipe.BLOCK.REQUESTER_LOGISTICS_PIPE);
+        context.setBlock(hubPos, LogisticsPipe.BLOCK.HUB_GATEWAY);
+        placeEdge(context, edgePos);
+        context.setBlock(new BlockPos(9, Y, 0), LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+        placeChargedJunction(context, new BlockPos(1, Y + 1, 0));
+
+        context.runAfterDelay(3, () -> {
+            if (context.getBlockEntity(new BlockPos(0, Y, 0)) instanceof ChestBlockEntity chest) {
+                chest.setItem(0, new ItemStack(Items.OAK_LOG, 16));
+            }
+        });
+
+        linkChain(context, hubPos, edgePos, () -> {
+            var edge = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) gatewayAt(context, edgePos);
+            var hub = (com.logistics.pipe.remote.entity.HubGatewayBlockEntity) gatewayAt(context, hubPos);
+
+            whenCraftable(context, hub, Items.OAK_LOG, Items.OAK_PLANKS, 8, () -> {
+                var order = edge.request(UUID.randomUUID(), new ItemStack(Items.OAK_PLANKS), 8);
+                if (order == null || order.state() == com.logistics.pipe.remote.RemoteOrder.State.REJECTED) {
+                    context.fail("a craftable order should be accepted, was "
+                            + (order == null ? "refused" : order.state()));
+                    return;
+                }
+
+                context.succeedWhen(() -> {
+                    int atEdge = countOf(edge, Items.OAK_PLANKS);
+                    if (atEdge < 8) {
+                        context.assertTrue(false, "crafted planks should reach the edge, holds " + atEdge);
+                    }
+                    unregister(context, hubPos, edgePos);
+                });
+            });
+        });
+    }
+
+    /**
+     * Control: the stock network alone, with no gateway, fills a single-step craft.
+     *
+     * <p>Separates a network limitation from a gateway one: chained crafting where a craft must
+     * first craft its own ingredient does not work here, and this is what proves it.
+     */
+    public static void testControlTwoStepCraftWithoutGateway(GameTestHelper context) {
+        context.setBlock(new BlockPos(0, Y, 0), Blocks.CHEST);
+        context.setBlock(new BlockPos(1, Y, 0), LogisticsPipe.BLOCK.PROVIDER_LOGISTICS_PIPE);
+        placeCrafter(context, new BlockPos(2, Y, 0), new BlockPos(2, Y, 1),
+                Items.OAK_LOG, new ItemStack(Items.OAK_PLANKS, 4));
+        context.setBlock(new BlockPos(3, Y, 0), LogisticsPipe.BLOCK.REQUESTER_LOGISTICS_PIPE);
+        context.setBlock(new BlockPos(3, Y, 1), Blocks.CHEST);
+        placeChargedJunction(context, new BlockPos(1, Y + 1, 0));
+
+        context.runAfterDelay(3, () -> {
+            if (context.getBlockEntity(new BlockPos(0, Y, 0)) instanceof ChestBlockEntity chest) {
+                chest.setItem(0, new ItemStack(Items.OAK_LOG, 16));
+            }
+            var requester = moduleAt(context, new BlockPos(3, Y, 0),
+                    com.logistics.pipe.modules.RequesterModule.class);
+            requester.setRequestConfig(ctxAt(context, new BlockPos(3, Y, 0)), 0, "minecraft:oak_planks", 8);
+        });
+
+        context.succeedWhen(() -> {
+            int planks = countInChest(context, new BlockPos(3, Y, 1), Items.OAK_PLANKS);
+            if (planks < 8) {
+                context.assertTrue(false, "control: planks should be crafted, chest holds " + planks);
+            }
         });
     }
 

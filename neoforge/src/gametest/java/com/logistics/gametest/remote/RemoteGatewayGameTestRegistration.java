@@ -169,4 +169,19 @@ public final class RemoteGatewayGameTestRegistration {
     public static void testDepositAndOrderOfSameItemDoNotMix(GameTestHelper context) {
         RemoteGatewayGameTestBody.testDepositAndOrderOfSameItemDoNotMix(context);
     }
+
+    @GameTest(template = "empty", timeoutTicks = 420)
+    public static void testRemoteOrderIsCraftedByExistingCrafter(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testRemoteOrderIsCraftedByExistingCrafter(context);
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 520)
+    public static void testRemoteOrderForMultiStepCraft(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testRemoteOrderForMultiStepCraft(context);
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 520)
+    public static void testControlTwoStepCraftWithoutGateway(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testControlTwoStepCraftWithoutGateway(context);
+    }
 }

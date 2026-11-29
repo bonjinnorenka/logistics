@@ -157,4 +157,19 @@ public class RemoteGatewayGameTest {
     public void testDepositAndOrderOfSameItemDoNotMix(GameTestHelper context) {
         RemoteGatewayGameTestBody.testDepositAndOrderOfSameItemDoNotMix(context);
     }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 420)
+    public void testRemoteOrderIsCraftedByExistingCrafter(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testRemoteOrderIsCraftedByExistingCrafter(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 520)
+    public void testRemoteOrderForMultiStepCraft(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testRemoteOrderForMultiStepCraft(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 520)
+    public void testControlTwoStepCraftWithoutGateway(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testControlTwoStepCraftWithoutGateway(context);
+    }
 }

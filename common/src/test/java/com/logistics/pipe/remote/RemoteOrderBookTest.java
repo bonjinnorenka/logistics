@@ -54,26 +54,63 @@ class RemoteOrderBookTest extends MinecraftTestEnvironment {
     }
 
     @Test
-    @DisplayName("delivery draws down the oldest open order first")
-    void consumeOutstanding_drawsDownOldest() {
-        RemoteOrder first = book.submitOrGet(UUID.randomUUID(), diamonds, 4);
-        book.submitOrGet(UUID.randomUUID(), diamonds, 6);
+    @DisplayName("arrival at the hub is not delivery to the edge")
+    void arrivedAtHub_doesNotCompleteTheOrder() {
+        RemoteOrder order = book.submitOrGet(UUID.randomUUID(), diamonds, 5);
 
-        assertThat(book.consumeOutstanding(diamonds, 5)).isEqualTo(5);
+        assertThat(book.recordArrivedAtHub(diamonds, 5)).isEqualTo(5);
 
-        assertThat(book.get(first.requestId()).delivered()).isEqualTo(4);
-        assertThat(book.get(first.requestId()).state()).isEqualTo(RemoteOrder.State.ARRIVED_AT_EDGE);
-        assertThat(book.outstandingFor(diamonds)).isEqualTo(5);
+        RemoteOrder after = book.get(order.requestId());
+        assertThat(after.receivedAtHub()).isEqualTo(5);
+        assertThat(after.deliveredToEdge()).isZero();
+        assertThat(after.state()).isEqualTo(RemoteOrder.State.ARRIVED_AT_HUB);
+        assertThat(after.isOpen()).isTrue();
     }
 
     @Test
-    @DisplayName("delivery never exceeds what was requested")
-    void consumeOutstanding_neverOverDelivers() {
+    @DisplayName("only the edge's acceptance completes an order")
+    void deliveredToEdge_completesTheOrder() {
+        RemoteOrder order = book.submitOrGet(UUID.randomUUID(), diamonds, 4);
+        book.recordArrivedAtHub(diamonds, 4);
+        book.recordDeliveredToEdge(diamonds, 4);
+
+        RemoteOrder after = book.get(order.requestId());
+        assertThat(after.state()).isEqualTo(RemoteOrder.State.ARRIVED_AT_EDGE);
+        assertThat(after.isOpen()).isFalse();
+    }
+
+    @Test
+    @DisplayName("the edge cannot accept more than reached the hub")
+    void deliveredToEdge_isBoundedByArrival() {
+        RemoteOrder order = book.submitOrGet(UUID.randomUUID(), diamonds, 10);
+        book.recordArrivedAtHub(diamonds, 3);
+        book.recordDeliveredToEdge(diamonds, 99);
+
+        assertThat(book.get(order.requestId()).deliveredToEdge()).isEqualTo(3);
+        assertThat(book.get(order.requestId()).state()).isNotEqualTo(RemoteOrder.State.ARRIVED_AT_EDGE);
+    }
+
+    @Test
+    @DisplayName("hub arrival draws down the oldest open order first")
+    void recordArrivedAtHub_drawsDownOldest() {
+        RemoteOrder first = book.submitOrGet(UUID.randomUUID(), diamonds, 4);
+        book.submitOrGet(UUID.randomUUID(), diamonds, 6);
+
+        assertThat(book.recordArrivedAtHub(diamonds, 5)).isEqualTo(5);
+
+        assertThat(book.get(first.requestId()).receivedAtHub()).isEqualTo(4);
+        assertThat(book.outstandingAtHubFor(diamonds)).isEqualTo(5);
+        assertThat(book.outstandingToEdgeFor(diamonds)).isEqualTo(10);
+    }
+
+    @Test
+    @DisplayName("arrival never exceeds what was requested")
+    void recordArrivedAtHub_neverOverRecords() {
         book.submitOrGet(UUID.randomUUID(), diamonds, 3);
 
-        assertThat(book.consumeOutstanding(diamonds, 100)).isEqualTo(3);
-        assertThat(book.outstandingFor(diamonds)).isZero();
-        assertThat(book.open()).isEmpty();
+        assertThat(book.recordArrivedAtHub(diamonds, 100)).isEqualTo(3);
+        assertThat(book.outstandingAtHubFor(diamonds)).isZero();
+        assertThat(book.recordArrivedAtHub(diamonds, 5)).isZero();
     }
 
     @Test
@@ -83,7 +120,20 @@ class RemoteOrderBookTest extends MinecraftTestEnvironment {
         book.put(order.withState(RemoteOrder.State.CANCELLED));
 
         assertThat(book.open()).isEmpty();
-        assertThat(book.consumeOutstanding(diamonds, 5)).isZero();
+        assertThat(book.recordArrivedAtHub(diamonds, 5)).isZero();
+        assertThat(book.recordDeliveredToEdge(diamonds, 5)).isZero();
+    }
+
+    @Test
+    @DisplayName("pending work blocks a pair change, a finished book does not")
+    void hasPendingWork_tracksOpenOrders() {
+        RemoteOrder order = book.submitOrGet(UUID.randomUUID(), diamonds, 2);
+        assertThat(book.hasPendingWork()).isTrue();
+
+        book.recordArrivedAtHub(diamonds, 2);
+        book.recordDeliveredToEdge(diamonds, 2);
+        assertThat(book.hasPendingWork()).isFalse();
+        assertThat(order.requestId()).isNotNull();
     }
 
     @Test
