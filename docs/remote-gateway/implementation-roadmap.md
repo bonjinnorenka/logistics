@@ -346,3 +346,51 @@ docs/remote-gateway/
 ├─ test-plan.md                既存環境の検証結果 + 追加テスト計画
 └─ implementation-roadmap.md   本ファイル（段取り・侵襲度・ブロッカー）
 ```
+
+---
+
+## 15. 実装状況（Phase 1・2 完了時点）
+
+方針改訂（`proposed-design.md` §18）を反映した結果、当初のフェーズ順を組み替えた。
+**物理転送を Phase 2 として先行**させ、在庫公開・注文委譲・クラフト・専用 Supplier は Phase 3 以降へ。
+
+| Phase | 当初 | 実施状況 |
+|---|---|---|
+| 1 Gateway 基盤 | ブロック/BE/登録/ペアリング/隣接検出/重複拒否/チャンク/次元識別/コマンド | **完了** |
+| 2 基本アイテム転送 | 双方向転送/有界バッファ/NBT/バックプレッシャ/切断時停止/破壊時回収/誤配送禁止 | **完了** |
+| 3 | 在庫公開と検索 | 未着手 |
+| 4 | 注文委譲・中央クラフト | 未着手 |
+| 5 | （Phase 2 に前倒しで実施） | 上記に統合 |
+| 6 | ライフサイクル | 破壊時回収・NBT 永続は **Phase 2 で完了**。再起動跨ぎの注文復帰は Phase 4 で必要 |
+| 7 | GUI | 未着手（コマンドで代替） |
+| 8 | Requester/Supplier 透過 | 未着手。遠隔自動補充は Phase 3 の専用 Remote Supplier として実装予定 |
+
+### 実装で確定した設計判断
+
+- **Gateway はパイプではない。** `PipeBlockEntity` を継承せず、`BaseBlockEntity` +
+  `PipeConnection`（`INVENTORY` 面）として隣接パイプに在庫として見える。グラフには参加しない。
+- **`IItemStorage` が公開するのは受領済みの 9 スロットのみ。** Hub 在庫を仮想棚として
+  extract 可能にしない（方針 7）。
+- **所有権は `TransferEntry.owner` のみ。** `takeOwnedBy` は所有者以外を拒否し、取り出した
+  エントリはバッファから消えるため二重転送は構造的に起きない。実際に insert が成功した分だけ
+  転送済みとし、失敗・部分受領の残りは `handOver` で送信側に戻す。
+- **バッファに期限を持たせない。** 転送不能でも保持し、破壊時のみドロップする（方針 4・8）。
+- **同一次元のペアは本番では拒否する。** 同じネットワーク上で循環するため。GameTest は
+  構造物が 1 次元に閉じるので `linkForTesting` でこのガードのみを外して検証する
+  （レジストリの他の検証＝重複拒否・片側欠落は本番と同じ経路を通る）。
+- **上流への変更は最小。** `LogisticsPipe`（登録追記）、`LogisticsCommandTree`（1 行）、
+  `MinecraftTestEnvironment`（テスト用 `registries()` 追加）、`BlockMapColorTest`（分類追記）のみ。
+  `pipe/network/*` と `core/lib/network/*` のロジックは無変更。
+
+### 残存する課題（Phase 3 以降への引き継ぎ）
+
+1. **配送完了の購読 API が無い。** Hub が「ネットワークの注文として出した分」の完了を
+   知る手段は `getOrderedAmountFor` の観測しかない。Phase 4 で必要になった時点で、
+   上流に小さな listener を追加するか（案 B の部分採用）、Gateway 自身が隣接インベントリ
+   受け取りで完結させるかを決める。
+2. **クラフト可否の列挙ができない。** `getAllAvailableItems` はクラフタを 0 として混ぜるため、
+   「作れるアイテム一覧」は検索時の `getAvailableAmount` で判定する（Phase 3）。
+3. **GUI が無い。** ペアリングは `/logistics gateway pair ...` のみ。
+4. **同一次元ペアを許可しない**ため、1 次元サーバでは検証できない（意図的）。
+5. **`unitTest` の並列 fork フレークは未解決。** 既知の `CrashReportNotifier` はベース
+   コミットでも失敗することを確認済み（`stash` して再現）。今回のブロッカーではない。

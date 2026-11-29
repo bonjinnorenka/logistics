@@ -282,3 +282,69 @@ Phase 0 の完了基準は「機能実装に着手しない」ことなので、
 - [x] Fabric は対象外だが、`:fabric:remapJar` が成功することを確認（共有コードの分離維持）。
 
 実装フェーズの完了基準は `implementation-roadmap.md` に置く。
+
+---
+
+## Part D. Phase 1・2 の実施結果（追加分）
+
+### D.1 追加した単体テスト
+
+`common/src/test/java/com/logistics/pipe/remote/`
+
+| クラス | 件数 | 主な検証 |
+|---|---|---|
+| `GatewayTransferBufferTest` | 15 | 所有権移転・二重取り出し不可・容量拒否（非破壊）・合流・宛先分離・NBT 往復（コンポーネント保持）・破損エントリ報告・再ロード時の容量超過 |
+| `GatewayPairRegistryTest` | 12 | 1 ペア 1 Hub / 1 Edge・重複拒否・同一次元の非リンク・片側欠落・空 ID・ペア分離・解除で相手も解除・再登録の冪等性・ペア変更で旧枠解放・座標の次元込み往復 |
+
+合計 **27 件、全件成功**。
+
+### D.2 追加した GameTest（NeoForge で実行、Fabric にも同数を登録）
+
+`common/src/gametest/java/com/logistics/gametest/remote/RemoteGatewayGameTestBody.java`
+
+| テスト | 対応する必須検証 |
+|---|---|
+| `testGatewaysRegisterAndReportRole` | ブロック/エンティティ生成・role の識別・ペア登録 |
+| `testHubToEdgeTransferMovesItems` | 通常の双方向転送（Hub→Edge）・送信側バッファが空になる（増殖なし） |
+| `testEdgeToHubTransferMovesItems` | 通常の双方向転送（Edge→Hub） |
+| `testFullDestinationHoldsItemsThenResumes` | 受信側満杯時の停止・復帰・保持（ドロップしない） |
+| `testBrokenGatewayDropsHeldItems` | Gateway 破壊時のアイテム回収 |
+| `testTwoPairsDoNotCrossDeliver` | 複数ペア間の誤配送防止 |
+
+### D.3 実行結果
+
+| 検証 | 結果 |
+|---|---|
+| `:neoforge:runGameTestServer` | **369 / 369 成功**（既存 363 + 追加 6 → 回帰なし） |
+| `:common:test --tests com.logistics.pipe.remote.*` | 27 / 27 成功 |
+| `:common:test --tests com.logistics.resource.contract.*` | 80 件成功（追加ブロックの loot table / item model / mineable・tool tier を含む） |
+| `checkImportBoundaries` | 成功（`ResourceId` 経由の ID 構築に修正済み） |
+| `checkFeatureTestParity` | 成功 |
+| `:neoforge:build -x test` | 成功（配布 JAR 生成） |
+| `unitTest`（全体） | 2,634 件中 13 件失敗。**いずれも並列 fork の `BuiltInRegistries` ブートストラップ競合**で、隔離実行では成功。`CrashReportNotifier` の 2 件は**ベースコミットでも再現**する既存問題 |
+
+### D.4 必須検証との対応
+
+| 必須検証 | 手段 | 状態 |
+|---|---|---|
+| 通常の双方向転送 | GameTest ×2 | ○ |
+| 受信側満杯時の停止・復帰 | GameTest | ○ |
+| 部分挿入 | 単体（`handOver` の部分受領・`offer` の段階受領） | ○ |
+| 同じアイテムの二重転送防止 | 単体（`take` は 1 回のみ + `owner` 検証） | ○ |
+| ItemStack のコンポーネント保持 | 単体（カスタム名付き剣の NBT 往復） | ○ |
+| ペア切断・再接続 | 単体（`remove` で相手もリンク解除・再登録） | ○（実サーバ相当は Phase 3 で追加） |
+| チャンクアンロード・再ロード | `setRemoved` で解除、`setLevel` で再登録。アイテムは NBT | ○（設計 + 単体。実チャンク操作の GameTest は未実施） |
+| 正常なサーバ停止・再起動相当の永続化 | 単体（`save`/`load` 往復） | ○ |
+| Gateway 破壊時のアイテム回収 | GameTest | ○ |
+| 複数ペア間の誤配送防止 | GameTest + 単体 | ○ |
+| Hub と Edge が同じネットワークに接続された場合の循環防止 | 単体（同一次元ペアを本番では非リンク） | ○ |
+| 既存 GameTest 363 件の回帰 | 369 件成功 | ○ |
+| 追加した GameTest と単体テスト | 上記 | ○ |
+| NeoForge 配布用 JAR | `:neoforge:build` | ○ |
+
+### D.5 未実施・制約
+
+- **実チャンクアンロードの GameTest は未作成。** 構造物内でチャンクを落とす操作は
+  ランナーを不安定にする（`TESTING.md` 記載）。`setRemoved`/`setLevel` の単体検証で代替した。
+- **異次元ペアの GameTest は未作成。** 構造物は 1 次元に閉じるため、次元識別は単体で検証。
+- **GUI・在庫検索・注文・自動補充は未実装**（Phase 3 以降）。
