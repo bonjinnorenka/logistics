@@ -184,4 +184,34 @@ public final class RemoteGatewayGameTestRegistration {
     public static void testControlTwoStepCraftWithoutGateway(GameTestHelper context) {
         RemoteGatewayGameTestBody.testControlTwoStepCraftWithoutGateway(context);
     }
+
+    @GameTest(template = "empty", timeoutTicks = 320)
+    public static void testRemoteOrderConservesItems(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testRemoteOrderConservesItems(context);
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 420)
+    public static void testRemoteOrderDoesNotDuplicateOverTime(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testRemoteOrderDoesNotDuplicateOverTime(context);
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 320)
+    public static void testFullEdgeDoesNotDuplicateWhileWaiting(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testFullEdgeDoesNotDuplicateWhileWaiting(context);
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 160)
+    public static void testBrokenHubDropsBothStores(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testBrokenHubDropsBothStores(context);
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 180)
+    public static void testOrderedGoodsAreNotExternallyExtractable(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testOrderedGoodsAreNotExternallyExtractable(context);
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 160)
+    public static void testHubSimulateMatchesRealInsert(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testHubSimulateMatchesRealInsert(context);
+    }
 }

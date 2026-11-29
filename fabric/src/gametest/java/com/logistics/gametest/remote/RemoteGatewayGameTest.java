@@ -172,4 +172,34 @@ public class RemoteGatewayGameTest {
     public void testControlTwoStepCraftWithoutGateway(GameTestHelper context) {
         RemoteGatewayGameTestBody.testControlTwoStepCraftWithoutGateway(context);
     }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 320)
+    public void testRemoteOrderConservesItems(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testRemoteOrderConservesItems(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 420)
+    public void testRemoteOrderDoesNotDuplicateOverTime(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testRemoteOrderDoesNotDuplicateOverTime(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 320)
+    public void testFullEdgeDoesNotDuplicateWhileWaiting(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testFullEdgeDoesNotDuplicateWhileWaiting(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 160)
+    public void testBrokenHubDropsBothStores(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testBrokenHubDropsBothStores(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 180)
+    public void testOrderedGoodsAreNotExternallyExtractable(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testOrderedGoodsAreNotExternallyExtractable(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 160)
+    public void testHubSimulateMatchesRealInsert(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testHubSimulateMatchesRealInsert(context);
+    }
 }

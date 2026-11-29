@@ -82,6 +82,22 @@ public final class GatewayTransferBuffer {
     }
 
     /**
+     * How much of {@code key} is already crossing from {@code here} to {@code destination}.
+     *
+     * <p>Used so an order is not reserved twice: goods in flight are already spoken for.
+     */
+    public long totalFor(GatewayPos here, GatewayPos destination, com.logistics.core.lib.storage.IItemKey key) {
+        long total = 0;
+        for (TransferEntry entry : entries) {
+            if (!entry.owner().equals(here)) continue;
+            if (!entry.destination().equals(destination)) continue;
+            if (!entry.key().equals(key)) continue;
+            total += entry.count();
+        }
+        return total;
+    }
+
+    /**
      * Room left for this stack, in items, without changing anything.
      *
      * <p>Bounded by the item cap, and — when the stack would merge into a waiting entry — by what

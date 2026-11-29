@@ -104,36 +104,15 @@ public final class RemoteOrderPlacement {
     }
 
     /**
-     * The pipe that should receive ordered goods on the hub's behalf.
+     * The pipe ordered goods are delivered to: the hub's own neighbour.
      *
-     * <p>Always the hub's own adjacent pipe: the goods must arrive where the hub can collect them,
-     * and that is the pipe it is attached to. Only a provider is unsuitable — it would be asked to
-     * deliver to itself — so that case falls back to the nearest non-provider on the same network.
+     * <p>Only an adjacent pipe qualifies. A pipe elsewhere on the network may be reachable, but the
+     * goods would then arrive where the hub cannot collect them, so the hub refuses to order instead
+     * of relying on a delivery point it does not control.
      */
     @Nullable
     private static BlockPos deliveryTarget(ServerLevel level, BlockPos hubPos, PipeBlockEntity attached) {
-        if (!isProvider(attached)) return attached.getBlockPos();
-
-        ILogisticsNetwork network = attached.getNetwork();
-        if (network == null) return null;
-
-        java.util.ArrayDeque<BlockPos> frontier = new java.util.ArrayDeque<>();
-        java.util.Set<BlockPos> seen = new java.util.HashSet<>();
-        frontier.add(attached.getBlockPos());
-        seen.add(attached.getBlockPos());
-
-        while (!frontier.isEmpty() && seen.size() <= MAX_SEARCH) {
-            BlockPos current = frontier.poll();
-            for (Direction direction : Direction.values()) {
-                BlockPos next = current.relative(direction);
-                if (!seen.add(next) || !level.hasChunkAt(next)) continue;
-                if (!(level.getBlockEntity(next) instanceof PipeBlockEntity candidate)) continue;
-                if (candidate.getNetwork() != network) continue;
-                if (!isProvider(candidate)) return next;
-                frontier.add(next);
-            }
-        }
-        return null;
+        return attached.getBlockPos();
     }
 
     /**

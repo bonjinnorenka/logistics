@@ -134,8 +134,9 @@ public class HubGatewayBlockEntity extends AbstractGatewayBlockEntity {
     /**
      * What a neighbouring pipe sees.
      *
-     * <p>Insert means "these are ordered goods"; extract and contents cover both stores, because
-     * both hold real items present at the hub.
+     * <p>Insert accepts goods on their way to the branch. Extraction deliberately exposes <b>only
+     * the deposit slots</b>: goods in the order slots are already promised to an edge, and letting a
+     * local pipe pull them back would break that promise while the order still expects them.
      */
     @Override
     public @Nullable com.logistics.core.lib.storage.IItemStorage itemStorage(
@@ -145,26 +146,32 @@ public class HubGatewayBlockEntity extends AbstractGatewayBlockEntity {
 
     private final com.logistics.core.lib.storage.IItemStorage externalStorage =
             new com.logistics.core.lib.storage.IItemStorage() {
+                /**
+                 * Simulate and the real insert answer the same question: exactly what
+                 * {@link #acceptOrderedGoods} will take. A simulate that disagrees makes callers
+                 * plan transfers that then half-fail.
+                 */
                 @Override
                 public long insert(com.logistics.core.lib.storage.IItemKey item, long maxAmount, boolean simulate) {
                     if (maxAmount <= 0) return 0;
-                    if (simulate) return orderSlotStorage.insert(item, maxAmount, true);
-                    return acceptOrderedGoods(item.toStack((int) Math.min(maxAmount, Integer.MAX_VALUE)));
+                    var probe = item.toStack((int) Math.min(maxAmount, Integer.MAX_VALUE));
+                    if (simulate) {
+                        long capacity = orders.outstandingAtHubFor(item) > 0
+                                ? orderSlotStorage.insert(item, maxAmount, true)
+                                : depositSlotStorage.insert(item, maxAmount, true);
+                        return Math.min(maxAmount, capacity);
+                    }
+                    return acceptOrderedGoods(probe);
                 }
 
                 @Override
                 public long extract(com.logistics.core.lib.storage.IItemKey item, long maxAmount, boolean simulate) {
-                    long fromOrders = orderSlotStorage.extract(item, maxAmount, simulate);
-                    if (fromOrders >= maxAmount) return fromOrders;
-                    return fromOrders + depositSlotStorage.extract(item, maxAmount - fromOrders, simulate);
+                    return depositSlotStorage.extract(item, maxAmount, simulate);
                 }
 
                 @Override
                 public Iterable<com.logistics.core.lib.storage.IItemView> contents() {
-                    var all = new java.util.ArrayList<com.logistics.core.lib.storage.IItemView>();
-                    orderSlotStorage.contents().forEach(all::add);
-                    depositSlotStorage.contents().forEach(all::add);
-                    return all;
+                    return depositSlotStorage.contents();
                 }
             };
 
@@ -188,6 +195,13 @@ public class HubGatewayBlockEntity extends AbstractGatewayBlockEntity {
             rehydrateOrders(serverLevel);
         }
 
+        // Housekeeping once a second: reclaim goods nobody is owed any more, and keep the finished
+        // order history bounded so a long-lived hub does not grow a save forever.
+        if (level.getGameTime() % 20 == 0) {
+            releaseOrphanedOrderGoods();
+            orders.pruneCompleted(com.logistics.pipe.remote.RemoteOrderBook.DEFAULT_HISTORY);
+        }
+
 
         int budget = DRAIN_PER_TICK;
 
@@ -196,17 +210,45 @@ public class HubGatewayBlockEntity extends AbstractGatewayBlockEntity {
         for (int slot = 0; slot < orderSlots.getContainerSize() && budget > 0; slot++) {
             var stack = orderSlots.getItem(slot);
             if (stack.isEmpty()) continue;
-            if (forwardToEdgeIfOrdered(stack) > 0) budget--;
+
+            // offer() copies the stack into the buffer, so the slot must give up exactly what the
+            // buffer took. Without this the same items exist in both places and every tick adds more.
+            int moved = forwardToEdgeIfOrdered(stack);
+            if (moved <= 0) continue;
+            takeFromSlot(orderSlots, slot, moved);
+            budget--;
         }
 
-        // Deposits go into the central network.
+        // Deposits go into the central network. inject() hands over a copy, so subtract likewise.
         for (int slot = 0; slot < depositSlots.getContainerSize() && budget > 0; slot++) {
             var stack = depositSlots.getItem(slot);
             if (stack.isEmpty()) continue;
+
             NetworkInjection.Result result = NetworkInjection.inject(serverLevel, worldPosition, stack);
             if (!result.isSuccess()) continue; // no sink, no power, or backed up: hold and retry
+            takeFromSlot(depositSlots, slot, result.injected());
             budget--;
         }
+    }
+
+    /**
+     * Remove {@code amount} from a slot, emptying it when that takes everything.
+     *
+     * <p>The only way items leave a hub slot, so no path can hand a copy out while leaving the
+     * original behind.
+     */
+    private void takeFromSlot(com.logistics.core.lib.items.ItemInventoryComponent slots, int slot, long amount) {
+        if (amount <= 0) return;
+        ItemStack stack = slots.getItem(slot);
+        if (stack.isEmpty()) return;
+        int taken = (int) Math.min(amount, stack.getCount());
+        stack.shrink(taken);
+        if (stack.isEmpty()) {
+            slots.setItem(slot, ItemStack.EMPTY);
+        } else {
+            slots.setItem(slot, stack);
+        }
+        setChanged();
     }
 
     /**
@@ -225,7 +267,13 @@ public class HubGatewayBlockEntity extends AbstractGatewayBlockEntity {
         long owed = orders.outstandingToEdgeFor(key);
         if (owed <= 0) return 0;
 
-        int amount = (int) Math.min(Math.min(owed, stack.getCount()), Integer.MAX_VALUE);
+        // Cargo already in the buffer is owed goods too. Counting it again would put more items in
+        // flight than the order asked for, so only the remainder may be moved.
+        long alreadyCrossing = getBuffer().totalFor(where(), partner.where(), key);
+        long stillNeeded = owed - alreadyCrossing;
+        if (stillNeeded <= 0) return 0;
+
+        int amount = (int) Math.min(Math.min(stillNeeded, stack.getCount()), Integer.MAX_VALUE);
         long accepted = getBuffer().offer(stack, amount, where(), partner.where());
         if (accepted <= 0) return 0;
 
@@ -256,6 +304,23 @@ public class HubGatewayBlockEntity extends AbstractGatewayBlockEntity {
             orders.put(order.withNetworkOrder(null)
                     .withState(com.logistics.pipe.remote.RemoteOrder.State.CANCELLED));
         }
+
+        // Anything left in the order slots now belongs to no order, so move it to the deposit side
+        // where it is ordinary stock again — and therefore extractable. Leaving it there would
+        // strand those items inside the hub forever.
+        releaseOrphanedOrderGoods();
+    }
+
+    /** Move order-slot stock that no open order is waiting for into the deposit slots. */
+    private void releaseOrphanedOrderGoods() {
+        for (int slot = 0; slot < orderSlots.getContainerSize(); slot++) {
+            ItemStack stack = orderSlots.getItem(slot);
+            if (stack.isEmpty()) continue;
+            if (orders.outstandingAtHubFor(ItemStorageLookup.of(stack)) > 0) continue;
+
+            long moved = depositSlotStorage.insert(ItemStorageLookup.of(stack), stack.getCount(), false);
+            takeFromSlot(orderSlots, slot, moved);
+        }
     }
 
     /**
@@ -271,6 +336,42 @@ public class HubGatewayBlockEntity extends AbstractGatewayBlockEntity {
         long recorded = orders.recordDeliveredToEdge(ItemStorageLookup.of(stack), accepted);
         if (recorded > 0) markDirtyAndSync();
         return recorded;
+    }
+
+    /**
+     * Both hub stores are dropped when the block is broken.
+     *
+     * <p>The inherited drain only knows the shared received slots; a hub keeps its stock in two
+     * dedicated components, and forgetting them would destroy whatever was waiting.
+     */
+    @Override
+    protected java.util.List<ItemStack> drainRoleStores() {
+        java.util.List<ItemStack> out = new java.util.ArrayList<>(super.drainRoleStores());
+        drainComponentInto(orderSlots, out);
+        drainComponentInto(depositSlots, out);
+        return out;
+    }
+
+    private static void drainComponentInto(
+            com.logistics.core.lib.items.ItemInventoryComponent slots, java.util.List<ItemStack> out) {
+        for (int slot = 0; slot < slots.getContainerSize(); slot++) {
+            ItemStack stack = slots.getItem(slot);
+            if (stack.isEmpty()) continue;
+            out.add(stack.copy());
+            slots.setItem(slot, ItemStack.EMPTY);
+        }
+    }
+
+    /** Items held in the hub-only stores, so diagnostics and drop totals see everything. */
+    @Override
+    protected long roleHeldTotal() {
+        return super.roleHeldTotal() + countSlots(orderSlots) + countSlots(depositSlots);
+    }
+
+    private static long countSlots(com.logistics.core.lib.items.ItemInventoryComponent slots) {
+        long total = 0;
+        for (int slot = 0; slot < slots.getContainerSize(); slot++) total += slots.getItem(slot).getCount();
+        return total;
     }
 
     /** Whether any order is still owed goods anywhere in the chain. */

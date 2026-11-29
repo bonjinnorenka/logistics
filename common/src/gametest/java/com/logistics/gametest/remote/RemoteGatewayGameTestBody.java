@@ -1592,6 +1592,295 @@ public class RemoteGatewayGameTestBody {
         });
     }
 
+    /**
+     * Every item of one type anywhere in a structure: gateways' stores and buffers, chests, items in
+     * pipes, and items on the ground.
+     *
+     * <p>The point of counting all of them together is that a bug which duplicates or destroys items
+     * shows up as a total that does not match, wherever on the chain it happened.
+     */
+    private static long auditTotal(GameTestHelper context, net.minecraft.world.item.Item item) {
+        long total = 0;
+        var level = context.getLevel();
+        var origin = context.absolutePos(BlockPos.ZERO);
+
+        // Gateways: every store plus the transport buffer.
+        for (int x = -1; x <= 12; x++) {
+            for (int y = -1; y <= 3; y++) {
+                for (int z = -1; z <= 2; z++) {
+                    var be = level.getBlockEntity(origin.offset(x, y, z));
+                    if (be instanceof AbstractGatewayBlockEntity gateway) {
+                        total += itemsIn(gateway.receivedInventory(), item);
+                        if (gateway instanceof com.logistics.pipe.remote.entity.HubGatewayBlockEntity hub) {
+                            total += itemsIn(hub.orderSlots(), item) + itemsIn(hub.depositSlots(), item);
+                        }
+                        for (var entry : gateway.getBuffer().entries()) {
+                            if (entry.stack().is(item)) total += entry.count();
+                        }
+                        if (gateway instanceof com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity edge) {
+                            for (var queued : edge.getSendQueue().entries()) {
+                                if (queued.stack().is(item)) total += queued.stack().getCount();
+                            }
+                        }
+                    } else if (be instanceof net.minecraft.world.Container container) {
+                        total += itemsIn(container, item);
+                    }
+                }
+            }
+        }
+
+        // Items still travelling inside pipes.
+        for (int x = -1; x <= 12; x++) {
+            for (int y = -1; y <= 3; y++) {
+                for (int z = -1; z <= 2; z++) {
+                    var be = level.getBlockEntity(origin.offset(x, y, z));
+                    if (be instanceof com.logistics.pipe.block.entity.PipeBlockEntity pipe) {
+                        for (var travelling : pipe.getTravelingItems()) {
+                            if (travelling.getStack().is(item)) total += travelling.getStack().getCount();
+                        }
+                    }
+                }
+            }
+        }
+
+        // Items on the ground.
+        for (var entity : level.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class,
+                new net.minecraft.world.phys.AABB(net.minecraft.world.phys.Vec3.atLowerCornerOf(origin), net.minecraft.world.phys.Vec3.atLowerCornerOf(origin.offset(14, 6, 6))).inflate(6))) {
+            if (entity.getItem().is(item)) total += entity.getItem().getCount();
+        }
+        return total;
+    }
+
+    private static long itemsIn(net.minecraft.world.Container container, net.minecraft.world.item.Item item) {
+        long total = 0;
+        for (int slot = 0; slot < container.getContainerSize(); slot++) {
+            var stack = container.getItem(slot);
+            if (stack.is(item)) total += stack.getCount();
+        }
+        return total;
+    }
+
+
+    /**
+     * Ordered goods must leave the hub exactly once: the branch receives the amount asked for, the
+     * provider loses exactly that many, and the world total never grows.
+     */
+    public static void testRemoteOrderConservesItems(GameTestHelper context) {
+        BlockPos hubPos = new BlockPos(3, Y, 0);
+        BlockPos edgePos = new BlockPos(6, Y, 0);
+        placeOrderChain(context, 8);
+
+        linkChain(context, hubPos, edgePos, () -> {
+            var edge = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) gatewayAt(context, edgePos);
+            var hub = (com.logistics.pipe.remote.entity.HubGatewayBlockEntity) gatewayAt(context, hubPos);
+
+            whenStocked(context, hub, Items.DIAMOND, () -> {
+                long before = auditTotal(context, Items.DIAMOND);
+                if (before != 8) {
+                    context.fail("setup should hold exactly 8 diamonds, audit found " + before);
+                    return;
+                }
+
+                var order = edge.request(UUID.randomUUID(), new ItemStack(Items.DIAMOND), 5);
+                if (order == null) {
+                    context.fail("the hub refused the request");
+                    return;
+                }
+
+                context.succeedWhen(() -> {
+                    int atEdge = countOf(edge, Items.DIAMOND);
+                    if (atEdge < 5) {
+                        context.assertTrue(false, "edge holds " + atEdge + "/5 diamonds");
+                        return;
+                    }
+                    long after = auditTotal(context, Items.DIAMOND);
+                    if (after != before) {
+                        context.fail("items were " + (after > before ? "created" : "destroyed") + ": "
+                                + before + " -> " + after);
+                    }
+                });
+            });
+        });
+    }
+
+    /**
+     * The bug this guards: moving from a hub slot without subtracting duplicates the goods, so the
+     * total climbs every tick. Here the count must stay put for a while after the order settles.
+     */
+    public static void testRemoteOrderDoesNotDuplicateOverTime(GameTestHelper context) {
+        BlockPos hubPos = new BlockPos(3, Y, 0);
+        BlockPos edgePos = new BlockPos(6, Y, 0);
+        placeOrderChain(context, 8);
+
+        linkChain(context, hubPos, edgePos, () -> {
+            var edge = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) gatewayAt(context, edgePos);
+            var hub = (com.logistics.pipe.remote.entity.HubGatewayBlockEntity) gatewayAt(context, hubPos);
+
+            whenStocked(context, hub, Items.DIAMOND, () -> {
+                edge.request(UUID.randomUUID(), new ItemStack(Items.DIAMOND), 3);
+
+                context.succeedWhen(() -> {
+                    if (countOf(edge, Items.DIAMOND) < 3) {
+                        context.assertTrue(false, "edge holds " + countOf(edge, Items.DIAMOND) + "/3");
+                        return;
+                    }
+                    long settled = auditTotal(context, Items.DIAMOND);
+                    context.runAfterDelay(60, () -> {
+                        long later = auditTotal(context, Items.DIAMOND);
+                        if (later != settled) {
+                            context.fail("total drifted from " + settled + " to " + later
+                                    + " (items were " + (later > settled ? "created" : "lost") + ")");
+                            return;
+                        }
+                        if (countOf(edge, Items.DIAMOND) != 3) {
+                            context.fail("the edge should still hold exactly 3, holds "
+                                    + countOf(edge, Items.DIAMOND));
+                            return;
+                        }
+                        unregister(context, hubPos, edgePos);
+                        context.succeed();
+                    });
+                });
+            });
+        });
+    }
+
+    /**
+     * With the branch full, the goods wait at the hub without being cloned while they wait.
+     */
+    public static void testFullEdgeDoesNotDuplicateWhileWaiting(GameTestHelper context) {
+        BlockPos hubPos = new BlockPos(3, Y, 0);
+        BlockPos edgePos = new BlockPos(6, Y, 0);
+        placeOrderChain(context, 8);
+
+        linkChain(context, hubPos, edgePos, () -> {
+            var edge = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) gatewayAt(context, edgePos);
+            var hub = (com.logistics.pipe.remote.entity.HubGatewayBlockEntity) gatewayAt(context, hubPos);
+
+            var received = edge.receivedInventory();
+            for (int slot = 0; slot < received.getContainerSize(); slot++) {
+                received.setItem(slot, new ItemStack(Items.COBBLESTONE, 64));
+            }
+
+            whenStocked(context, hub, Items.DIAMOND, () -> {
+                edge.request(UUID.randomUUID(), new ItemStack(Items.DIAMOND), 4);
+
+                context.runAfterDelay(80, () -> {
+                    long held = auditTotal(context, Items.DIAMOND);
+                    if (held != 8) {
+                        context.fail("a full edge must not change the total, audit found " + held);
+                        return;
+                    }
+                    if (countOf(edge, Items.DIAMOND) != 0) {
+                        context.fail("a full edge must not receive diamonds");
+                        return;
+                    }
+                    unregister(context, hubPos, edgePos);
+                    context.succeed();
+                });
+            });
+        });
+    }
+
+
+    /** Breaking a hub drops both of its stores, not just the shared slots. */
+    public static void testBrokenHubDropsBothStores(GameTestHelper context) {
+        BlockPos hubPos = new BlockPos(0, Y, 0);
+        BlockPos edgePos = new BlockPos(3, Y, 0);
+        placeHub(context, hubPos);
+        placeEdge(context, edgePos);
+
+        whenGatewaysReady(context, hubPos, edgePos, () -> {
+            var hub = (com.logistics.pipe.remote.entity.HubGatewayBlockEntity) gatewayAt(context, hubPos);
+            hub.depositDirect(new ItemStack(Items.DIAMOND, 3));
+            hub.acceptOrderedGoods(new ItemStack(Items.DIAMOND, 2));
+
+            long before = hub.heldTotal();
+            if (before != 5) {
+                context.fail("the hub should hold 5 across its stores, counts " + before);
+                return;
+            }
+
+            context.setBlock(hubPos, Blocks.AIR);
+            context.runAfterDelay(2, () -> {
+                int dropped = countItemEntitiesNear(context, hubPos, 5.0);
+                if (dropped != 5) {
+                    context.fail("breaking the hub should drop all 5 items, dropped " + dropped);
+                    return;
+                }
+                unregister(context, hubPos, edgePos);
+                context.succeed();
+            });
+        });
+    }
+
+    /** Goods promised to an edge cannot be pulled out by a local pipe. */
+    public static void testOrderedGoodsAreNotExternallyExtractable(GameTestHelper context) {
+        BlockPos hubPos = new BlockPos(0, Y, 0);
+        BlockPos edgePos = new BlockPos(6, Y, 0);
+        placeHub(context, hubPos);
+        placeEdge(context, edgePos);
+
+        whenGatewaysReady(context, hubPos, edgePos, () -> {
+            var edge = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) gatewayAt(context, edgePos);
+            var hub = (com.logistics.pipe.remote.entity.HubGatewayBlockEntity) gatewayAt(context, hubPos);
+            String id = pairId(context);
+            hub.setPairId(id);
+            edge.setPairId(id);
+
+            // Put goods in the order slots as if an order had reserved them.
+            var key = com.logistics.core.lib.storage.ItemStorageLookup.of(new ItemStack(Items.DIAMOND));
+            hub.orderSlots().setItem(0, new ItemStack(Items.DIAMOND, 4));
+
+            var external = hub.itemStorage(null);
+            long pulled = external.extract(key, 64, false);
+            if (pulled != 0) {
+                context.fail("reserved goods must not be extractable, pulled " + pulled);
+                return;
+            }
+            // A deposit, by contrast, is ordinary stock and stays available.
+            hub.depositDirect(new ItemStack(Items.IRON_INGOT, 2));
+            var iron = com.logistics.core.lib.storage.ItemStorageLookup.of(new ItemStack(Items.IRON_INGOT));
+            if (external.extract(iron, 64, false) != 2) {
+                context.fail("deposited stock should remain extractable");
+                return;
+            }
+            unregister(context, hubPos, edgePos);
+            context.succeed();
+        });
+    }
+
+    /** Simulating an insert predicts exactly what the real insert does. */
+    public static void testHubSimulateMatchesRealInsert(GameTestHelper context) {
+        BlockPos hubPos = new BlockPos(0, Y, 0);
+        BlockPos edgePos = new BlockPos(3, Y, 0);
+        placeHub(context, hubPos);
+        placeEdge(context, edgePos);
+
+        whenGatewaysReady(context, hubPos, edgePos, () -> {
+            var hub = (com.logistics.pipe.remote.entity.HubGatewayBlockEntity) gatewayAt(context, hubPos);
+            var external = hub.itemStorage(null);
+            var key = com.logistics.core.lib.storage.ItemStorageLookup.of(new ItemStack(Items.DIAMOND));
+
+            long simulated = external.insert(key, 5, true);
+            if (simulated != 5) {
+                context.fail("simulate should predict 5 accepted, predicted " + simulated);
+                return;
+            }
+            if (hub.heldTotal() != 0) {
+                context.fail("simulate must not change anything, hub holds " + hub.heldTotal());
+                return;
+            }
+            long real = external.insert(key, 5, false);
+            if (real != simulated) {
+                context.fail("simulate said " + simulated + " but the insert took " + real);
+                return;
+            }
+            unregister(context, hubPos, edgePos);
+            context.succeed();
+        });
+    }
+
     // ==================== Phase 2: transfer ====================
 
     /**

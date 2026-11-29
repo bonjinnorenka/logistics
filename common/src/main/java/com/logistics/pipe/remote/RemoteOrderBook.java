@@ -178,7 +178,9 @@ public final class RemoteOrderBook {
     /**
      * Drop the oldest finished orders once more than {@code keep} have completed.
      *
-     * <p>Open orders are never pruned: they are still owed goods.
+     * <p>Open orders are never pruned: they are still owed goods. Finished ones are kept long enough
+     * that a retried request still gets "already handled" rather than a fresh order, which is why
+     * pruning is bounded rather than immediate.
      */
     public void pruneCompleted(int keep) {
         while (completedAt.size() > keep) {
@@ -188,10 +190,6 @@ public final class RemoteOrderBook {
             if (order == null || order.isOpen()) continue;
             orders.remove(oldest);
         }
-    }
-
-    public void markTick(long gameTime) {
-        for (UUID id : completedAt.keySet()) completedAt.put(id, gameTime);
     }
 
     // ==================== NBT ====================
