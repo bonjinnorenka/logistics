@@ -1,0 +1,129 @@
+package com.logistics.pipe.remote;
+
+import com.logistics.LogisticsConfigHost;
+import com.logistics.LogisticsPipe;
+import com.logistics.core.lib.block.capability.PipeConnection;
+import com.logistics.core.lib.network.ILogisticsNetwork;
+import com.logistics.core.lib.pipe.TravelingItem;
+import com.logistics.pipe.block.entity.PipeBlockEntity;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.item.ItemStack;
+import org.jetbrains.annotations.Nullable;
+
+/**
+ * Injects a stack into the logistics network a gateway is attached to, as ordinary unrouted cargo.
+ *
+ * <h2>Why the network's own router decides where it goes</h2>
+ * The hub must not choose a destination, because that would need knowledge of the far side's sinks —
+ * the very integration this feature refuses. Instead the item enters an adjacent pipe with no
+ * destination and no delivery id, and the existing {@code NetworkRouterModule} assigns it a sink or
+ * default route. Storage therefore behaves exactly as if the item had arrived from a chest.
+ *
+ * <h2>Ambiguity</h2>
+ * Only when the gateway resolves to exactly one network is anything injected. With two networks
+ * attached there is no defensible answer about which should receive the item, so it stays held.
+ */
+public final class NetworkInjection {
+
+    /**
+     * Outcome of one injection attempt.
+     *
+     * @param injected how many items entered the network (0 when refused)
+     * @param reason why nothing could be injected; {@code null} on success
+     */
+    public record Result(int injected, @Nullable String reason) {
+        public boolean isSuccess() {
+            return injected > 0;
+        }
+
+        static Result refused(String reason) {
+            return new Result(0, reason);
+        }
+
+        static Result accepted(int amount) {
+            return new Result(amount, null);
+        }
+    }
+
+    private NetworkInjection() {}
+
+    /**
+     * Try to put {@code stack} into the logistics network at {@code gatewayPos}.
+     *
+     * <p>Never force-loads a chunk: only the gateway's own loaded neighbours are considered. A refusal
+     * is not an error — the caller keeps the items and retries, which is how backpressure works.
+     */
+    public static Result inject(@Nullable ServerLevel level, BlockPos gatewayPos, ItemStack stack) {
+        if (level == null || stack.isEmpty()) return Result.refused("no world");
+
+        GatewayNetworkResolver.Resolution network = GatewayNetworkResolver.resolve(level, gatewayPos);
+        if (network.status() == GatewayNetworkResolver.Status.AMBIGUOUS) {
+            return Result.refused("gateway is adjacent to more than one logistics network");
+        }
+        if (!network.isConnected()) {
+            return Result.refused("gateway is not attached to a logistics network");
+        }
+
+        PipeBlockEntity pipe = injectionPipe(level, gatewayPos);
+        if (pipe == null) return Result.refused("no adjacent pipe to accept the item");
+
+        Direction pipeFace = faceToward(pipe.getBlockPos(), gatewayPos);
+        // Bypass ingress so a filter on the pipe cannot silently swallow central storage; the item is
+        // already ours and must reach a sink rather than be refused at the doorway.
+        if (!pipe.canAcceptEntireStack(stack, pipeFace, true)) {
+            return Result.refused("adjacent pipe cannot accept the whole stack right now");
+        }
+
+        // Routing picks a sink WITHOUT requiring room, and a pipe drops what its destination refuses.
+        // So an injected item with nowhere to go would be destroyed in transit. Confirm a sink can
+        // actually hold it first; if not, the caller keeps the item and retries.
+        ILogisticsNetwork pipeNetwork = pipe.getNetwork();
+        if (pipeNetwork == null) return Result.refused("adjacent pipe has no network yet");
+        if (pipeNetwork.findSinkWithRoomFor(stack, pipe.getBlockPos(), null) == null) {
+            return Result.refused("no sink with room for this stack");
+        }
+
+        // No destination, no delivery id: unrouted cargo the network's router will place.
+        TravelingItem item = new TravelingItem(
+                stack.copy(), pipeFace.getOpposite(),
+                LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_MIN_SPEED));
+        pipe.forceAddItem(item, pipeFace);
+        return Result.accepted(stack.getCount());
+    }
+
+    /** Whether the gateway currently has somewhere to inject into. */
+    public static boolean canInject(@Nullable ServerLevel level, BlockPos gatewayPos) {
+        return level != null
+                && injectionPipe(level, gatewayPos) != null
+                && GatewayNetworkResolver.resolve(level, gatewayPos).isConnected();
+    }
+
+    /**
+     * The first adjacent pipe connected to this gateway.
+     *
+     * <p>Direction ordinals give a deterministic choice, so repeated ticks agree and a test can
+     * predict which pipe is used when a gateway touches several.
+     */
+    @Nullable
+    private static PipeBlockEntity injectionPipe(ServerLevel level, BlockPos gatewayPos) {
+        for (Direction direction : Direction.values()) {
+            BlockPos neighbor = gatewayPos.relative(direction);
+            if (!level.hasChunkAt(neighbor)) continue;
+            if (!(level.getBlockEntity(neighbor) instanceof PipeBlockEntity pipe)) continue;
+            if (pipe.getCachedConnectionType(direction.getOpposite()) == PipeConnection.Type.NONE) continue;
+            return pipe;
+        }
+        return null;
+    }
+
+    /** The direction from {@code fromPos} to an orthogonally adjacent {@code toPos}. */
+    @Nullable
+    private static Direction faceToward(BlockPos fromPos, BlockPos toPos) {
+        for (Direction direction : Direction.values()) {
+            if (fromPos.relative(direction).equals(toPos)) return direction;
+        }
+        return null;
+    }
+}

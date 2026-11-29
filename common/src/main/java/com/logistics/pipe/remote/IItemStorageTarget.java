@@ -66,6 +66,21 @@ public final class IItemStorageTarget {
         return where;
     }
 
+    /**
+     * The hub block entity at {@code where}, or {@code null} when it is not loaded or not a hub.
+     *
+     * <p>Used by the edge to hand items straight to its partner on the same thread: there is no
+     * network hop, so resolving the object and calling it in one go is the whole protocol.
+     */
+    @Nullable
+    public static com.logistics.pipe.remote.entity.HubGatewayBlockEntity hubAt(
+            MinecraftServer server, GatewayPos where) {
+        ServerLevel level = levelOn(server, where);
+        if (level == null || !level.hasChunkAt(where.pos())) return null;
+        return level.getBlockEntity(where.pos())
+                instanceof com.logistics.pipe.remote.entity.HubGatewayBlockEntity hub ? hub : null;
+    }
+
     /** The level named by {@code where}, matched on dimension key, or {@code null} when not loaded. */
     @Nullable
     public static ServerLevel levelOn(@Nullable MinecraftServer server, GatewayPos where) {

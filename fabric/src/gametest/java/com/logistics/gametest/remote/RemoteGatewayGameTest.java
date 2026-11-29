@@ -52,4 +52,29 @@ public class RemoteGatewayGameTest {
     public void testUnpairRemovesRegistration(GameTestHelper context) {
         RemoteGatewayGameTestBody.testUnpairRemovesRegistration(context);
     }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 160)
+    public void testEdgeSendReachesCentralChest(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testEdgeSendReachesCentralChest(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 160)
+    public void testCentralStorageFullHoldsItems(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testCentralStorageFullHoldsItems(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 180)
+    public void testMultipleStacksReachCentralChest(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testMultipleStacksReachCentralChest(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 100)
+    public void testSendPortAcceptsAndRefusesCorrectly(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testSendPortAcceptsAndRefusesCorrectly(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 160)
+    public void testLoopedPairDoesNotSendOutward(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testLoopedPairDoesNotSendOutward(context);
+    }
 }

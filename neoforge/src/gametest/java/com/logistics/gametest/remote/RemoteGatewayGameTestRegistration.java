@@ -64,4 +64,29 @@ public final class RemoteGatewayGameTestRegistration {
     public static void testUnpairRemovesRegistration(GameTestHelper context) {
         RemoteGatewayGameTestBody.testUnpairRemovesRegistration(context);
     }
+
+    @GameTest(template = "empty", batch = BATCH, timeoutTicks = 160)
+    public static void testEdgeSendReachesCentralChest(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testEdgeSendReachesCentralChest(context);
+    }
+
+    @GameTest(template = "empty", batch = BATCH, timeoutTicks = 160)
+    public static void testCentralStorageFullHoldsItems(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testCentralStorageFullHoldsItems(context);
+    }
+
+    @GameTest(template = "empty", batch = BATCH, timeoutTicks = 180)
+    public static void testMultipleStacksReachCentralChest(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testMultipleStacksReachCentralChest(context);
+    }
+
+    @GameTest(template = "empty", batch = BATCH, timeoutTicks = 100)
+    public static void testSendPortAcceptsAndRefusesCorrectly(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testSendPortAcceptsAndRefusesCorrectly(context);
+    }
+
+    @GameTest(template = "empty", batch = BATCH, timeoutTicks = 160)
+    public static void testLoopedPairDoesNotSendOutward(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testLoopedPairDoesNotSendOutward(context);
+    }
 }

@@ -232,7 +232,11 @@ public abstract class AbstractGatewayBlockEntity extends BaseBlockEntity
 
     protected void serverTick() {
         moveOutboundItems();
+        serverTickExtra();
     }
+
+    /** Role-specific per-tick work; the base gateway has none. */
+    protected void serverTickExtra() {}
 
     /**
      * Hand items this end still owns to the partner, one entry at a time.
