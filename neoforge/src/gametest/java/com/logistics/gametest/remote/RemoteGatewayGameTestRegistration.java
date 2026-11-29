@@ -1,0 +1,52 @@
+package com.logistics.gametest.remote;
+
+import net.minecraft.gametest.framework.GameTest;
+import net.minecraft.gametest.framework.GameTestHelper;
+import net.neoforged.neoforge.gametest.GameTestHolder;
+import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
+
+/**
+ * Wires {@link RemoteGatewayGameTestBody}'s methods into NeoForge's GameTest discovery.
+ *
+ * <p>MC 1.21.1 predates the data-driven test registry, so this is the legacy reflection model:
+ * {@link GameTestHolder} makes NeoForge scan this type, and {@code @PrefixGameTestTemplate(false)}
+ * keeps the class name out of the template id so every test can share {@code empty}.
+ */
+@GameTestHolder("logistics_gametest")
+@PrefixGameTestTemplate(false)
+public final class RemoteGatewayGameTestRegistration {
+
+    private RemoteGatewayGameTestRegistration() {}
+
+    private static final String BATCH = "remotegateway";
+
+    @GameTest(template = "empty", batch = BATCH, timeoutTicks = 60)
+    public static void testGatewaysRegisterAndReportRole(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testGatewaysRegisterAndReportRole(context);
+    }
+
+    @GameTest(template = "empty", batch = BATCH, timeoutTicks = 80)
+    public static void testHubToEdgeTransferMovesItems(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testHubToEdgeTransferMovesItems(context);
+    }
+
+    @GameTest(template = "empty", batch = BATCH, timeoutTicks = 80)
+    public static void testEdgeToHubTransferMovesItems(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testEdgeToHubTransferMovesItems(context);
+    }
+
+    @GameTest(template = "empty", batch = BATCH, timeoutTicks = 120)
+    public static void testFullDestinationHoldsItemsThenResumes(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testFullDestinationHoldsItemsThenResumes(context);
+    }
+
+    @GameTest(template = "empty", batch = BATCH, timeoutTicks = 100)
+    public static void testBrokenGatewayDropsHeldItems(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testBrokenGatewayDropsHeldItems(context);
+    }
+
+    @GameTest(template = "empty", batch = BATCH, timeoutTicks = 80)
+    public static void testTwoPairsDoNotCrossDeliver(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testTwoPairsDoNotCrossDeliver(context);
+    }
+}
