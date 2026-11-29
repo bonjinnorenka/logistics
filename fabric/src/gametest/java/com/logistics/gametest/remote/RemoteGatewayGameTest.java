@@ -69,12 +69,52 @@ public class RemoteGatewayGameTest {
     }
 
     @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 100)
-    public void testSendPortAcceptsAndRefusesCorrectly(GameTestHelper context) {
-        RemoteGatewayGameTestBody.testSendPortAcceptsAndRefusesCorrectly(context);
+    public void testEdgeStorageContractIsUnified(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testEdgeStorageContractIsUnified(context);
     }
 
     @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 160)
     public void testLoopedPairDoesNotSendOutward(GameTestHelper context) {
         RemoteGatewayGameTestBody.testLoopedPairDoesNotSendOutward(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 320)
+    public void testChestThroughPipeReachesCentralChest(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testChestThroughPipeReachesCentralChest(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 120)
+    public void testBrokenEdgeDropsAllThreeStores(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testBrokenEdgeDropsAllThreeStores(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 140)
+    public void testAmbiguousEdgeStopsTransfer(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testAmbiguousEdgeStopsTransfer(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 220)
+    public void testMergingNetworksStopsAndSplittingResumes(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testMergingNetworksStopsAndSplittingResumes(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 90)
+    public void testPairChangeRefusedWithQueuedItems(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testPairChangeRefusedWithQueuedItems(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 220)
+    public void testUnpoweredNetworkHoldsThenResumes(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testUnpoweredNetworkHoldsThenResumes(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 260)
+    public void testConsecutiveStacksAllArrive(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testConsecutiveStacksAllArrive(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 260)
+    public void testFullCentralChestRecoversWhenEmptied(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testFullCentralChestRecoversWhenEmptied(context);
     }
 }

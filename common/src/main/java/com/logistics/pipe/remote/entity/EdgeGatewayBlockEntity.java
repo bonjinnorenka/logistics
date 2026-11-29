@@ -4,13 +4,20 @@ import com.logistics.pipe.remote.EdgeSendQueue;
 import com.logistics.pipe.remote.GatewayPairRegistry;
 import com.logistics.pipe.remote.GatewayRole;
 import com.logistics.pipe.remote.IItemStorageTarget;
-import com.logistics.pipe.remote.GatewayNetworkResolver;
+import com.logistics.pipe.remote.RemoteLinkSafety;
+import com.logistics.core.lib.storage.IItemKey;
+import com.logistics.core.lib.storage.IItemStorage;
+import com.logistics.core.lib.storage.IItemView;
+import com.logistics.core.lib.storage.ItemStorageLookup;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.state.BlockState;
+import java.util.ArrayList;
+import java.util.List;
 import org.jetbrains.annotations.Nullable;
 
 /**
@@ -35,7 +42,6 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity {
     private static final int SEND_PER_TICK = 4;
 
     private final EdgeSendQueue sendQueue = new EdgeSendQueue();
-    private final SendPortStorage sendPort = new SendPortStorage();
 
     public EdgeGatewayBlockEntity(BlockPos pos, BlockState state) {
         super(pos, state);
@@ -47,41 +53,73 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity {
         return GatewayRole.EDGE;
     }
 
-    // ==================== Send port ====================
+    // ==================== Public storage contract ====================
 
     /**
-     * The inventory pipes push produce into.
+     * What the outside world sees as this gateway's inventory.
      *
-     * <p>Exposed on every side (the gateway is not face-selective) because a player's machine can be
-     * pointing at any of them. The base class's received slots are deliberately <em>not</em> part of
-     * this port: they belong to inbound traffic.
+     * <p>One storage, two directions, stated once so no other path can disagree with it:
+     * <ul>
+     *   <li><b>insert</b> queues the item for the central network (the local network's produce).</li>
+     *   <li><b>extract</b> and <b>contents</b> expose only items the hub has actually delivered here,
+     *       so a local pipe pulling from an edge can never pull something that does not exist.</li>
+     * </ul>
+     *
+     * <p>Items the hub sends are placed by the gateway itself through
+     * {@link #acceptFromHub(ItemStack)}, never through {@code insert} — otherwise a delivery would be
+     * queued straight back to the hub it came from.
      */
-    public com.logistics.core.lib.storage.IItemStorage sendPort() {
-        return sendPort;
+    @Override
+    public @Nullable IItemStorage itemStorage(@Nullable Direction side) {
+        return externalStorage;
     }
 
+    /**
+     * Push path used by adjacent pipes.
+     *
+     * <p>Routes through the same storage contract as everything else: a pipe handing an item over is
+     * indistinguishable from any other insert, so it lands in the send queue.
+     */
+    @Override
+    public boolean addItem(Direction from, ItemStack stack) {
+        long inserted = externalStorage.insert(ItemStorageLookup.of(stack), stack.getCount(), false);
+        if (inserted <= 0) return false;
+        stack.shrink((int) inserted);
+        markDirtyAndSync();
+        return true;
+    }
+
+    /** The send queue, for diagnostics, tests and the future supplier. */
     public EdgeSendQueue getSendQueue() {
         return sendQueue;
     }
 
-    /**
-     * Accept a stack into the send queue.
-     *
-     * <p>Refuses when the queue is full rather than evicting, so backpressure reaches whatever is
-     * feeding the port instead of items silently disappearing.
-     *
-     * @return how many items were queued (0 when full)
-     */
+    /** Queue items for the hub. Equivalent to an external insert; kept for callers that hold a stack. */
     public long enqueueForHub(ItemStack stack) {
-        if (stack.isEmpty()) return 0;
-        long accepted = sendQueue.offer(stack, stack.getCount());
-        if (accepted > 0) markDirtyAndSync();
-        return accepted;
+        return externalStorage.insert(ItemStorageLookup.of(stack), stack.getCount(), false);
     }
 
-    private final class SendPortStorage implements com.logistics.core.lib.storage.IItemStorage {
+    /**
+     * Deliver a stack from the paired hub into this gateway's received slots.
+     *
+     * <p>This is the only way inbound items enter an edge. It is deliberately not the external
+     * {@code insert}, which would send them back to the hub.
+     *
+     * @return how many items were accepted (0 when the received slots are full)
+     */
+    public long acceptFromHub(ItemStack stack) {
+        return acceptFromPartner(stack);
+    }
+
+    /** Storage for items the hub has delivered, as read by local pipes. */
+    private IItemStorage receivedStorage() {
+        return super.itemStorage(null);
+    }
+
+    /** The one storage this block entity exposes; see the class contract above. */
+    private final IItemStorage externalStorage = new IItemStorage() {
         @Override
-        public long insert(com.logistics.core.lib.storage.IItemKey item, long maxAmount, boolean simulate) {
+        public long insert(IItemKey item, long maxAmount, boolean simulate) {
             if (maxAmount <= 0) return 0;
             ItemStack stack = item.toStack((int) Math.min(maxAmount, Integer.MAX_VALUE));
             long room = Math.min(sendQueue.roomFor(stack), maxAmount);
@@ -90,31 +128,19 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity {
             return sendQueue.offer(stack, (int) room);
         }
 
-        /** Extraction is not offered: the queue belongs to the hub, not to local pipes. */
         @Override
-        public long extract(com.logistics.core.lib.storage.IItemKey item, long maxAmount, boolean simulate) {
-            return 0;
+        public long extract(IItemKey item, long maxAmount, boolean simulate) {
+            return receivedStorage().extract(item, maxAmount, simulate);
         }
 
         @Override
-        public Iterable<com.logistics.core.lib.storage.IItemView> contents() {
-            java.util.List<com.logistics.core.lib.storage.IItemView> views = new java.util.ArrayList<>();
-            for (EdgeSendQueue.Entry entry : sendQueue.entries()) {
-                views.add(new com.logistics.core.lib.storage.IItemView() {
-                    @Override
-                    public com.logistics.core.lib.storage.IItemKey resource() {
-                        return entry.key();
-                    }
-
-                    @Override
-                    public long amount() {
-                        return entry.stack().getCount();
-                    }
-                });
-            }
-            return views;
+        public Iterable<IItemView> contents() {
+            // Only real items physically present here. The send queue is not visible: its contents
+            // are on their way out, and reporting them as extractable would let a local pipe pull
+            // back what it just handed over.
+            return receivedStorage().contents();
         }
-    }
+    };
 
     // ==================== Tick ====================
 
@@ -131,9 +157,10 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity {
         GatewayPairRegistry.Endpoint partner = counterpart();
         if (partner == null) return;
 
-        // A looped pair would hand the same item back and forth; hold instead.
+        // A looped pair would hand the same item back and forth; an ambiguous edge cannot say which
+        // network it serves. Either way nothing crosses until the wiring is unambiguous again.
         ServerLevel partnerLevel = IItemStorageTarget.levelOn(serverLevel.getServer(), partner.where());
-        if (partnerLevel != null && GatewayNetworkResolver.wouldLoop(
+        if (partnerLevel != null && !RemoteLinkSafety.isSafeToTransfer(
                 serverLevel, worldPosition, partnerLevel, partner.where().pos())) {
             return;
         }
@@ -181,5 +208,36 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity {
     public ItemStack peekOutgoing() {
         EdgeSendQueue.Entry head = sendQueue.peek();
         return head == null ? null : head.stack();
+    }
+
+    // ==================== Lifecycle hooks ====================
+
+    @Override
+    protected List<ItemStack> drainRoleStores() {
+        List<ItemStack> out = new ArrayList<>();
+        for (EdgeSendQueue.Entry entry : sendQueue.drainAll()) {
+            out.add(entry.stack().copy());
+        }
+        return out;
+    }
+
+    @Override
+    protected long roleHeldTotal() {
+        return sendQueue.totalItems();
+    }
+
+    /**
+     * A pair change would leave queued produce with no destination, so it is refused while anything
+     * is waiting — the same rule the transport buffer applies to its own cargo.
+     */
+    @Override
+    protected @Nullable String pairChangeBlocker() {
+        String buffered = super.pairChangeBlocker();
+        if (buffered != null) return buffered;
+        long queued = sendQueue.totalItems();
+        if (queued > 0) {
+            return queued + " item(s) still queued to be sent to the hub";
+        }
+        return null;
     }
 }

@@ -76,20 +76,33 @@ public final class NetworkInjection {
             return Result.refused("adjacent pipe cannot accept the whole stack right now");
         }
 
-        // Routing picks a sink WITHOUT requiring room, and a pipe drops what its destination refuses.
-        // So an injected item with nowhere to go would be destroyed in transit. Confirm a sink can
-        // actually hold it first; if not, the caller keeps the item and retries.
         ILogisticsNetwork pipeNetwork = pipe.getNetwork();
         if (pipeNetwork == null) return Result.refused("adjacent pipe has no network yet");
+
+        // Routing an unrouted item costs RF, and the router DROPS the item outright when it cannot
+        // pay. Checking here turns "silently destroyed in transit" into "kept and retried".
+        if (!pipeNetwork.isPowered()) {
+            return Result.refused("network has no stored power for routing");
+        }
+
+        // The router resolves the destination WITHOUT requiring room and the pipe discards what its
+        // destination refuses. Ask the same question the router will — a sink that has room — so the
+        // pre-check and the actual choice agree instead of it landing on a full sink.
         if (pipeNetwork.findSinkWithRoomFor(stack, pipe.getBlockPos(), null) == null) {
             return Result.refused("no sink with room for this stack");
         }
 
         // No destination, no delivery id: unrouted cargo the network's router will place.
+        //
+        // The pipe's own addItem drops any part it cannot take onto the floor and returns false for a
+        // partial accept, so the whole stack is offered only after canAcceptEntireStack agreed. A
+        // false here therefore means NOTHING entered the pipe, and the caller still owns every item.
         TravelingItem item = new TravelingItem(
                 stack.copy(), pipeFace.getOpposite(),
                 LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_MIN_SPEED));
-        pipe.forceAddItem(item, pipeFace);
+        if (!pipe.forceAddItem(item, pipeFace)) {
+            return Result.refused("adjacent pipe refused the item");
+        }
         return Result.accepted(stack.getCount());
     }
 

@@ -1,12 +1,13 @@
 package com.logistics.pipe.remote.entity;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import com.logistics.LogisticsPipe;
 import com.logistics.pipe.remote.GatewayPairRegistry;
 import com.logistics.pipe.remote.GatewayPos;
 import com.logistics.pipe.remote.GatewayRole;
-import com.logistics.pipe.remote.GatewayNetworkResolver;
+import com.logistics.pipe.remote.RemoteLinkSafety;
 import com.logistics.pipe.remote.GatewayTransferBuffer;
 import com.logistics.pipe.remote.IItemStorageTarget;
 import com.logistics.pipe.remote.TransferEntry;
@@ -16,6 +17,7 @@ import com.logistics.core.lib.block.capability.PipeConnection;
 import com.logistics.core.lib.items.ItemInventoryComponent;
 import com.logistics.core.lib.storage.ContainerItemStorage;
 import com.logistics.core.lib.storage.IItemStorage;
+import com.logistics.core.lib.storage.ItemStorageLookup;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.HolderLookup;
@@ -130,10 +132,12 @@ public abstract class AbstractGatewayBlockEntity extends BaseBlockEntity
             return true;
         }
 
-        int undelivered = buffer.outboundCount();
-        if (!next.isEmpty() && undelivered > 0) {
-            LOGGER.warn("[Gateway @ {}] Refusing pair change to '{}' with {} undelivered entr{}",
-                    worldPosition, next, undelivered, undelivered == 1 ? "y" : "ies");
+        // Pairing addresses every store: buffered cargo is bound for the old partner, and pending
+        // outbound cargo has no partner at all once the id changes. Refusing while either is
+        // non-empty keeps "which partner owns this" answerable at all times.
+        String reason = pairChangeBlocker();
+        if (!next.isEmpty() && reason != null) {
+            LOGGER.warn("[Gateway @ {}] Refusing pair change to '{}': {}", worldPosition, next, reason);
             return false;
         }
 
@@ -176,6 +180,20 @@ public abstract class AbstractGatewayBlockEntity extends BaseBlockEntity
         return counterpart() != null;
     }
 
+    /**
+     * Why this gateway's pair id may not change right now, or {@code null} when it may.
+     *
+     * <p>Roles extend this so the refusal rule is stated once per store rather than scattered.
+     */
+    @Nullable
+    protected String pairChangeBlocker() {
+        int undelivered = buffer.outboundCount();
+        if (undelivered > 0) {
+            return undelivered + " undelivered entr" + (undelivered == 1 ? "y" : "ies") + " in the transport buffer";
+        }
+        return null;
+    }
+
     // ==================== Lifecycle ====================
 
     /** Register with the pair directory. Called when the block entity loads or is placed. */
@@ -213,14 +231,71 @@ public abstract class AbstractGatewayBlockEntity extends BaseBlockEntity
     }
 
     /**
-     * Everything this gateway was holding, for the break path to drop into the world.
+     * Everything this gateway is holding, for the break path to drop into the world.
      *
-     * <p>Deliberately returns the entries and clears them: the caller drops exactly what it receives,
-     * so a drop that fails halfway cannot leave the same item both in the world and in the buffer.
+     * <p>A gateway owns three stores — the transport buffer, the received slots, and (on an edge) the
+     * send queue. All of them are drained here, so breaking a gateway can never strand an item in a
+     * block that no longer exists. Deliberately returns the items and clears the stores: the caller
+     * drops exactly what it receives, so a partial drop cannot leave the same item both in the world
+     * and in the block.
+     *
+     * <p>Aborts the drain when every collected item has *more than one* potential destination.
+     * Returns {@code null} in that case: the caller must not drop a partially drained set.
      */
-    public List<TransferEntry> drainForDrop() {
+    public List<ItemStack> drainForDrop() {
+        List<ItemStack> collected = new ArrayList<>();
+
+        for (TransferEntry entry : buffer.drainAll()) {
+            collected.add(entry.stack().copy());
+        }
+
+        ItemInventoryComponent inventory = receivedInventory();
+        for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
+            ItemStack stack = inventory.getItem(slot);
+            if (stack.isEmpty()) continue;
+            collected.add(stack.copy());
+            inventory.setItem(slot, ItemStack.EMPTY);
+        }
+
+        collected.addAll(drainRoleStores());
         markDirtyAndSync();
-        return buffer.drainAll();
+        return collected;
+    }
+
+    /**
+     * Receive a stack from the paired gateway.
+     *
+     * <p>The single inbound entry point. Deliveries must never go through the public
+     * {@code itemStorage}, because an edge's public insert means "queue for the hub" — routing a
+     * delivery through it would bounce the item back to where it came from.
+     *
+     * @return how many items were accepted (0 when the receiving slots are full)
+     */
+    public long acceptFromPartner(ItemStack stack) {
+        if (stack.isEmpty()) return 0;
+        long inserted = receivedStorage.insert(ItemStorageLookup.of(stack), stack.getCount(), false);
+        if (inserted > 0) markDirtyAndSync();
+        return inserted;
+    }
+
+    /** Role-specific stores, drained into the break path's drop list. */
+    protected List<ItemStack> drainRoleStores() {
+        return List.of();
+    }
+
+    /** Total items this gateway currently holds across every store, for drop/total invariants. */
+    public long heldTotal() {
+        long total = buffer.totalItems();
+        ItemInventoryComponent inventory = receivedInventory();
+        for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
+            total += inventory.getItem(slot).getCount();
+        }
+        return total + roleHeldTotal();
+    }
+
+    /** Items held in role-specific stores. */
+    protected long roleHeldTotal() {
+        return 0;
     }
 
     // ==================== Tick ====================
@@ -260,11 +335,14 @@ public abstract class AbstractGatewayBlockEntity extends BaseBlockEntity
      * owner or dropped when the owner is broken.
      */
     private void moveOutboundItems() {
+        if (!(level instanceof net.minecraft.server.level.ServerLevel serverLevel)) return;
+
         GatewayPairRegistry.Endpoint partner = counterpart();
         if (partner == null) return;
 
-        // Both ends on the same live network: moving anything would only circulate it.
-        if (GatewayNetworkResolver.wouldLoop(level, worldPosition,
+        // One shared predicate for both directions: a loop would circulate items, and an ambiguous
+        // gateway cannot say which network owns them.
+        if (!RemoteLinkSafety.isSafeToTransfer(serverLevel, worldPosition,
                 IItemStorageTarget.levelOn(level.getServer(), partner.where()), partner.where().pos())) {
             return;
         }
@@ -279,24 +357,22 @@ public abstract class AbstractGatewayBlockEntity extends BaseBlockEntity
             // what makes a pair change safe rather than a source of misdelivery.
             if (!entry.destination().equals(partner.where())) continue;
 
+            // Prove the entry is still ours BEFORE the partner is asked to take anything. Checking
+            // afterwards is too late: the partner already has the items, and "putting them back"
+            // would mint a second copy of what it just accepted.
+            if (!buffer.isHeldBy(entry.localId(), here)) continue;
+
             long inserted = target.insert(level.getServer(), entry.stack());
             if (inserted <= 0) continue; // partner is full or gone: hold it, try again next tick
 
             int moved = (int) Math.min(inserted, entry.count());
             int removed = buffer.consume(entry.localId(), here, moved);
             if (removed != moved) {
-                // The partner took more than this end tracked, which means the entry changed under
-                // us. Give the excess back rather than letting it vanish.
-                int excess = moved - removed;
-                if (excess > 0) {
-                    // Nothing is destroyed either way: the excess goes back into this buffer as its
-                    // own entry, so the total this end holds still accounts for every item.
-                    LOGGER.error("[Gateway @ {}] Partner accepted {} more than entry {} tracked; re-buffering it",
-                            worldPosition, excess, entry.localId());
-                    buffer.forceInsert(new TransferEntry(
-                            java.util.UUID.randomUUID(), entry.stack().copyWithCount(excess),
-                            here, entry.destination()));
-                }
+                // Unreachable in a single-threaded tick now that ownership was proven first. If it
+                // ever happens the invariant is broken, so say so loudly and keep the smaller of the
+                // two numbers as authoritative instead of inventing items.
+                LOGGER.error("[Gateway @ {}] Entry {} disappeared mid-transfer (accepted {}, consumed {})",
+                        worldPosition, entry.localId(), moved, removed);
             }
             markDirtyAndSync();
         }

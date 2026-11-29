@@ -3,8 +3,6 @@ package com.logistics.pipe.remote.block;
 import com.logistics.LogisticsPipe;
 import com.logistics.pipe.remote.GatewayPos;
 import com.logistics.pipe.remote.GatewayRole;
-import com.logistics.core.lib.items.ItemInventoryComponent;
-import com.logistics.pipe.remote.TransferEntry;
 import com.logistics.pipe.remote.entity.AbstractGatewayBlockEntity;
 import com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity;
 import com.logistics.pipe.remote.entity.HubGatewayBlockEntity;
@@ -66,23 +64,18 @@ public abstract class RemoteGatewayBlock extends BaseEntityBlock {
     /**
      * Scatter everything the gateway was holding into the world.
      *
-     * <p>Both halves are covered: the in-flight buffer (drained, so nothing can be delivered twice
-     * from a removed block) and the received slots. The block entity is still present at this point,
-     * which is why the drain happens here rather than in {@code setRemoved} — that also fires on a
-     * plain chunk unload, where the items must stay put.
+     * <p>Every store is drained before anything is dropped: the transport buffer, the received slots
+     * and — on an edge — the send queue. The block entity is still present here, which is why the
+     * drain happens now rather than in {@code setRemoved}; that also fires on a plain chunk unload,
+     * where the items must stay put.
      */
     @Override
     public void onRemove(BlockState state, net.minecraft.world.level.Level level, BlockPos pos,
             BlockState newState, boolean movedByPiston) {
         if (!state.is(newState.getBlock())
                 && level.getBlockEntity(pos) instanceof AbstractGatewayBlockEntity gateway) {
-            for (TransferEntry entry : gateway.drainForDrop()) {
-                dropStack(level, pos, entry.stack());
-            }
-            ItemInventoryComponent inventory = gateway.receivedInventory();
-            for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
-                ItemStack stack = inventory.getItem(slot);
-                if (!stack.isEmpty()) dropStack(level, pos, stack);
+            for (ItemStack stack : gateway.drainForDrop()) {
+                dropStack(level, pos, stack);
             }
         }
         super.onRemove(state, level, pos, newState, movedByPiston);

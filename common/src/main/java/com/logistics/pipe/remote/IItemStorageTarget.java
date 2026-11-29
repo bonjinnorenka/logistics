@@ -1,9 +1,6 @@
 package com.logistics.pipe.remote;
 
-import com.logistics.core.lib.block.capability.HasItemStorage;
 import com.logistics.pipe.remote.entity.AbstractGatewayBlockEntity;
-import com.logistics.core.lib.storage.IItemStorage;
-import com.logistics.core.lib.storage.ItemStorageLookup;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.item.ItemStack;
@@ -54,12 +51,12 @@ public final class IItemStorageTarget {
         if (level == null || !level.hasChunkAt(where.pos())) return 0;
 
         BlockEntity be = level.getBlockEntity(where.pos());
-        if (!(be instanceof HasItemStorage holder)) return 0;
+        if (!(be instanceof AbstractGatewayBlockEntity gateway)) return 0;
 
-        IItemStorage storage = holder.itemStorage(null);
-        if (storage == null) return 0;
-
-        return storage.insert(ItemStorageLookup.of(stack), stack.getCount(), false);
+        // Delivery goes through the partner's INBOUND entry point, never its public storage.
+        // An edge's public insert queues for the hub, so using it here would send a delivery
+        // straight back where it came from; the inbound path puts it in the received slots instead.
+        return gateway.acceptFromPartner(stack);
     }
 
     public GatewayPos where() {

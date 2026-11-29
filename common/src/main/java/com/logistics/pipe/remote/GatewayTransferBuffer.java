@@ -165,6 +165,14 @@ public final class GatewayTransferBuffer {
         return accepted;
     }
 
+    /** Whether {@code holder} still owns the entry — checked before any item leaves for good. */
+    public boolean isHeldBy(UUID localId, GatewayPos holder) {
+        for (TransferEntry entry : entries) {
+            if (entry.localId().equals(localId)) return entry.isOutboundFrom(holder);
+        }
+        return false;
+    }
+
     /** How many entries are waiting at all, whichever end owns them. */
     public int outboundCount() {
         return entries.size();

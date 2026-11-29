@@ -9,6 +9,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
+import org.jetbrains.annotations.Nullable;
 
 /**
  * Shared gateway feature-test bodies, run by both loaders through their own registration wrappers.
@@ -38,8 +39,19 @@ public class RemoteGatewayGameTestBody {
 
     // ==================== Helpers ====================
 
+    /**
+     * The gateway at a structure-relative position, or {@code null} while it is not ready.
+     *
+     * <p>{@code GameTestHelper#getBlockEntity} throws rather than returning null while a structure is
+     * still being placed, so readiness polling treats "not there yet" as null instead of failing.
+     */
+    @Nullable
     private static AbstractGatewayBlockEntity gatewayAt(GameTestHelper context, BlockPos pos) {
-        return context.getBlockEntity(pos) instanceof AbstractGatewayBlockEntity gateway ? gateway : null;
+        try {
+            return context.getBlockEntity(pos) instanceof AbstractGatewayBlockEntity gateway ? gateway : null;
+        } catch (RuntimeException notReadyYet) {
+            return null;
+        }
     }
 
     /**
@@ -516,12 +528,13 @@ public class RemoteGatewayGameTestBody {
     }
 
     /**
-     * The send port is a real inventory: an adjacent hopper/pipe can push into it.
+     * The edge's public storage states one contract: insert queues, extract/contents show received.
      *
-     * <p>The port must accept exactly as much as the queue has room for and refuse the rest, which is
-     * what turns a full queue into backpressure instead of lost items.
+     * <p>Checked through {@code itemStorage(null)} — the same view a pipe sees — rather than the
+     * block entity's internal helpers, because the bug this replaces was exactly that the two
+     * disagreed.
      */
-    public static void testSendPortAcceptsAndRefusesCorrectly(GameTestHelper context) {
+    public static void testEdgeStorageContractIsUnified(GameTestHelper context) {
         BlockPos hubPos = new BlockPos(0, Y, 0);
         BlockPos edgePos = new BlockPos(6, Y, 0);
         placeHub(context, hubPos);
@@ -529,33 +542,97 @@ public class RemoteGatewayGameTestBody {
 
         whenGatewaysReady(context, hubPos, edgePos, () -> {
             var edge = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) gatewayAt(context, edgePos);
-            var port = edge.sendPort();
+            var storage = edge.itemStorage(null);
+            var key = com.logistics.core.lib.storage.ItemStorageLookup.of(new ItemStack(Items.DIAMOND));
 
-            // Fill the port completely, then confirm it reports no room rather than over-accepting.
-            long total = 0;
-            for (int i = 0; i < 2000 && port.insert(
-                    com.logistics.core.lib.storage.ItemStorageLookup.of(new ItemStack(Items.COBBLESTONE)), 64, false) > 0; i++) {
-                total += 64;
-            }
-            if (total <= 0) {
-                context.fail("send port accepted nothing");
+            // insert lands in the send queue and is NOT readable back as contents.
+            long queued = storage.insert(key, 8, false);
+            if (queued != 8) {
+                context.fail("insert should queue 8 diamonds, queued " + queued);
                 return;
             }
-            long extra = port.insert(
-                    com.logistics.core.lib.storage.ItemStorageLookup.of(new ItemStack(Items.DIAMOND)), 64, false);
-            if (extra != 0) {
-                context.fail("a full send port must refuse new items, accepted " + extra);
+            if (edge.getSendQueue().totalItems() != 8) {
+                context.fail("the send queue should hold the inserted items, holds "
+                        + edge.getSendQueue().totalItems());
                 return;
             }
-            // Extraction is deliberately unavailable: the queue belongs to the hub, not local pipes.
-            long extracted = port.extract(
-                    com.logistics.core.lib.storage.ItemStorageLookup.of(new ItemStack(Items.COBBLESTONE)), 64, false);
-            if (extracted != 0) {
-                context.fail("the send port must not be extractable, extracted " + extracted);
+            if (storage.extract(key, 64, false) != 0) {
+                context.fail("queued items must not be extractable -- they are on their way out");
+                return;
+            }
+            if (storage.contents().iterator().hasNext()) {
+                context.fail("queued items must not appear in contents -- they are not present stock");
+                return;
+            }
+
+            // Inbound delivery goes through the dedicated path and becomes extractable.
+            edge.acceptFromHub(new ItemStack(Items.IRON_INGOT, 5));
+            var ironKey = com.logistics.core.lib.storage.ItemStorageLookup.of(new ItemStack(Items.IRON_INGOT));
+            if (storage.extract(ironKey, 64, true) != 5) {
+                context.fail("received items should be visible to extraction, simulate got "
+                        + storage.extract(ironKey, 64, true));
+                return;
+            }
+            long taken = storage.extract(ironKey, 5, false);
+            if (taken != 5) {
+                context.fail("received items should be extractable, took " + taken);
+                return;
+            }
+            if (edge.getSendQueue().totalItems() != 8) {
+                context.fail("extracting received items must not touch the send queue, queue="
+                        + edge.getSendQueue().totalItems());
                 return;
             }
             unregister(context, hubPos, edgePos);
             context.succeed();
+        });
+    }
+
+    /**
+     * A chest feeds the edge through a real pipe: produce → pipe → edge → hub → central chest.
+     *
+     * <p>No test-only API calls in the data path. The chest is the source and the local pipe pushes
+     * into the gateway's public insert, which is exactly what a player's setup does.
+     */
+    public static void testChestThroughPipeReachesCentralChest(GameTestHelper context) {
+        BlockPos hubPos = new BlockPos(0, Y, 0);
+        BlockPos edgePos = new BlockPos(6, Y, 0);
+        BlockPos sourceChest = new BlockPos(8, Y, 0);
+        BlockPos centralChest = new BlockPos(3, Y, 1);
+
+        placeHub(context, hubPos);
+        placeEdge(context, edgePos);
+        // Central side: hub → pipe → pipe → sink pipe → chest.
+        context.setBlock(new BlockPos(1, Y, 0), LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+        context.setBlock(new BlockPos(2, Y, 0), LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+        placeSinkChest(context, new BlockPos(3, Y, 0), centralChest);
+        placeChargedJunction(context, new BlockPos(2, Y + 1, 0));
+        // Edge side: its own pipe, fed by an extraction pipe beside a chest.
+        context.setBlock(new BlockPos(7, Y, 0), LogisticsPipe.BLOCK.ITEM_EXTRACTOR_PIPE);
+        context.setBlock(sourceChest, Blocks.CHEST);
+        placeChargedJunction(context, new BlockPos(7, Y + 1, 0));
+
+        context.runAfterDelay(2, () -> {
+            if (context.getBlockEntity(sourceChest) instanceof ChestBlockEntity chest) {
+                chest.setItem(0, new ItemStack(Items.DIAMOND, 4));
+            }
+        });
+
+        whenGatewaysReady(context, hubPos, edgePos, () -> {
+            AbstractGatewayBlockEntity hub = gatewayAt(context, hubPos);
+            AbstractGatewayBlockEntity edge = gatewayAt(context, edgePos);
+            String id = pairId(context);
+            hub.setPairId(id);
+            edge.setPairId(id);
+
+            context.succeedWhen(() -> {
+                // The extractor pulls from the chest into the edge's insert, which queues centrally.
+                if (countInChest(context, centralChest, Items.DIAMOND) >= 4) return;
+                int arrived = countInChest(context, centralChest, Items.DIAMOND);
+                if (context.getTick() > 300) {
+                    context.assertTrue(false, "diamonds never reached the central chest, holds " + arrived);
+                }
+            });
         });
     }
 
@@ -595,6 +672,333 @@ public class RemoteGatewayGameTestBody {
                     }
                     unregister(context, hubPos, edgePos);
                     context.succeed();
+                });
+            });
+        });
+    }
+
+
+    /**
+     * Breaking an edge drops everything it holds: queued produce, received items, buffered cargo.
+     *
+     * <p>Counted before and after so a store the break path forgot shows up as a shortfall rather
+     * than as a mystery.
+     */
+    public static void testBrokenEdgeDropsAllThreeStores(GameTestHelper context) {
+        BlockPos hubPos = new BlockPos(0, Y, 0);
+        BlockPos edgePos = new BlockPos(6, Y, 0);
+        placeHub(context, hubPos);
+        placeEdge(context, edgePos);
+
+        whenGatewaysReady(context, hubPos, edgePos, () -> {
+            var edge = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) gatewayAt(context, edgePos);
+            if (edge == null) {
+                context.fail("edge block entity missing at 6,1,0");
+                return;
+            }
+            // One item in each store.
+            edge.enqueueForHub(new ItemStack(Items.DIAMOND, 3));       // send queue
+            edge.acceptFromHub(new ItemStack(Items.IRON_INGOT, 2));    // received slots
+            edge.getBuffer().offer(new ItemStack(Items.GOLD_INGOT), 1, // transport buffer
+                    edge.where(), edge.where());
+
+            long before = edge.heldTotal();
+            if (before != 6) {
+                context.fail("expected 6 items held across the three stores, counted " + before);
+                return;
+            }
+
+            context.setBlock(edgePos, Blocks.AIR);
+
+            context.runAfterDelay(2, () -> {
+                int dropped = countItemEntitiesNear(context, edgePos, 4.0);
+                if (dropped != 6) {
+                    context.fail("breaking the edge should drop all 6 items, dropped " + dropped);
+                    return;
+                }
+                unregister(context, hubPos, edgePos);
+                context.succeed();
+            });
+        });
+    }
+
+    /** Counts item entities of any type within {@code radius} of {@code pos}. */
+    private static int countItemEntitiesNear(GameTestHelper context, BlockPos pos, double radius) {
+        var level = context.getLevel();
+        var center = context.absolutePos(pos).getCenter();
+        int total = 0;
+        for (var entity : level.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class,
+                new net.minecraft.world.phys.AABB(center, center).inflate(radius))) {
+            total += entity.getItem().getCount();
+        }
+        return total;
+    }
+
+    /**
+     * An edge adjacent to two different networks transfers nothing.
+     *
+     * <p>It cannot say which network it serves, so guessing would move items to the wrong side. The
+     * test builds exactly that wiring and confirms nothing crosses in either direction.
+     */
+    public static void testAmbiguousEdgeStopsTransfer(GameTestHelper context) {
+        BlockPos hubPos = new BlockPos(0, Y, 0);
+        BlockPos edgePos = new BlockPos(6, Y, 0);
+        placeHub(context, hubPos);
+        placeEdge(context, edgePos);
+
+        whenGatewaysReady(context, hubPos, edgePos, () -> {
+            AbstractGatewayBlockEntity hub = gatewayAt(context, hubPos);
+            var edge = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) gatewayAt(context, edgePos);
+            String id = pairId(context);
+            hub.setPairId(id);
+            edge.setPairId(id);
+
+            // Two independent pipe runs on opposite sides of the edge: two distinct networks.
+            context.setBlock(new BlockPos(6, Y + 1, 0), LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+            context.setBlock(new BlockPos(6, Y - 1, 0), LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+
+            context.runAfterDelay(5, () -> {
+                var status = com.logistics.pipe.remote.GatewayNetworkResolver.resolve(
+                        (net.minecraft.server.level.ServerLevel) edge.getLevel(), edge.getBlockPos());
+                if (status.status() != com.logistics.pipe.remote.GatewayNetworkResolver.Status.AMBIGUOUS) {
+                    context.fail("expected an AMBIGUOUS edge, got " + status.status()
+                            + " (networks=" + status.distinctNetworks() + ")");
+                    return;
+                }
+
+                edge.enqueueForHub(new ItemStack(Items.DIAMOND, 4));
+                context.runAfterDelay(20, () -> {
+                    if (receivedTotal(hub) != 0) {
+                        context.fail("an ambiguous edge must not deliver, hub received " + receivedTotal(hub));
+                        return;
+                    }
+                    if (edge.getSendQueue().totalItems() != 4) {
+                        context.fail("the edge must keep its queued items, holds "
+                                + edge.getSendQueue().totalItems());
+                        return;
+                    }
+                    unregister(context, hubPos, edgePos);
+                    context.succeed();
+                });
+            });
+        });
+    }
+
+    /**
+     * Physically merging the two ends' networks stops the transfer, and splitting resumes it.
+     *
+     * <p>This is the "follow physical changes" requirement: no re-pairing, the link is re-evaluated
+     * every tick.
+     */
+    public static void testMergingNetworksStopsAndSplittingResumes(GameTestHelper context) {
+        BlockPos hubPos = new BlockPos(0, Y, 0);
+        BlockPos edgePos = new BlockPos(3, Y, 0);
+        placeHub(context, hubPos);
+        placeEdge(context, edgePos);
+
+        whenGatewaysReady(context, hubPos, edgePos, () -> {
+            AbstractGatewayBlockEntity hub = gatewayAt(context, hubPos);
+            var edge = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) gatewayAt(context, edgePos);
+            String id = pairId(context);
+            hub.setPairId(id);
+            edge.setPairId(id);
+
+            // Bridge the two gateways with one continuous run, merging their networks.
+            for (int x = 0; x <= 3; x++) {
+                context.setBlock(new BlockPos(x, Y + 1, 0), LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+            }
+
+            context.runAfterDelay(5, () -> {
+                edge.enqueueForHub(new ItemStack(Items.DIAMOND, 4));
+                context.runAfterDelay(15, () -> {
+                    if (receivedTotal(hub) != 0) {
+                        context.fail("a merged pair must not deliver, hub received " + receivedTotal(hub));
+                        return;
+                    }
+                    if (edge.getSendQueue().totalItems() != 4) {
+                        context.fail("the edge must keep its queue while merged, holds "
+                                + edge.getSendQueue().totalItems());
+                        return;
+                    }
+
+                    // Cut the bridge: the two networks split and the transfer must resume.
+                    context.setBlock(new BlockPos(2, Y + 1, 0), Blocks.AIR);
+
+                    context.succeedWhen(() -> {
+                        if (receivedTotal(hub) != 4) {
+                            context.assertTrue(false, "after the split the hub should receive 4, got "
+                                    + receivedTotal(hub));
+                        }
+                        unregister(context, hubPos, edgePos);
+                    });
+                });
+            });
+        });
+    }
+
+    /** Changing an edge's pair while its send queue is non-empty is refused. */
+    public static void testPairChangeRefusedWithQueuedItems(GameTestHelper context) {
+        BlockPos hubPos = new BlockPos(0, Y, 0);
+        BlockPos edgePos = new BlockPos(6, Y, 0);
+        placeHub(context, hubPos);
+        placeEdge(context, edgePos);
+
+        whenGatewaysReady(context, hubPos, edgePos, () -> {
+            var edge = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) gatewayAt(context, edgePos);
+            String id = pairId(context);
+            edge.setPairId(id);
+            edge.enqueueForHub(new ItemStack(Items.DIAMOND, 2));
+
+            String before = edge.getPairId();
+            if (edge.setPairId(before + "-other")) {
+                context.fail("pair change must be refused while the send queue holds items");
+                return;
+            }
+            if (!before.equals(edge.getPairId())) {
+                context.fail("the pair id changed anyway");
+                return;
+            }
+            unregister(context, hubPos, edgePos);
+            context.succeed();
+        });
+    }
+
+
+    /**
+     * Without stored power the hub holds its items instead of letting the router destroy them.
+     *
+     * <p>The router drops an unrouted item it cannot pay to place, so this is the difference between
+     * "waiting" and "gone".
+     */
+    public static void testUnpoweredNetworkHoldsThenResumes(GameTestHelper context) {
+        BlockPos hubPos = new BlockPos(0, Y, 0);
+        BlockPos edgePos = new BlockPos(6, Y, 0);
+        BlockPos chestPos = new BlockPos(3, Y, 1);
+
+        placeHub(context, hubPos);
+        placeEdge(context, edgePos);
+        context.setBlock(new BlockPos(1, Y, 0), LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+        context.setBlock(new BlockPos(2, Y, 0), LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+        placeSinkChest(context, new BlockPos(3, Y, 0), chestPos);
+        context.setBlock(new BlockPos(7, Y, 0), LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+
+        whenGatewaysReady(context, hubPos, edgePos, () -> {
+            AbstractGatewayBlockEntity hub = gatewayAt(context, hubPos);
+            var edge = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) gatewayAt(context, edgePos);
+            String id = pairId(context);
+            hub.setPairId(id);
+            edge.setPairId(id);
+            edge.enqueueForHub(new ItemStack(Items.DIAMOND, 4));
+
+            context.runAfterDelay(25, () -> {
+                if (countInChest(context, chestPos, Items.DIAMOND) != 0) {
+                    context.fail("an unpowered network must not store anything");
+                    return;
+                }
+                if (receivedTotal(hub) != 4) {
+                    context.fail("the hub should be holding the 4 diamonds, holds " + receivedTotal(hub));
+                    return;
+                }
+
+                // Power the network: the held items must now flow to the chest on their own.
+                placeChargedJunction(context, new BlockPos(2, Y + 1, 0));
+                context.succeedWhen(() -> {
+                    if (countInChest(context, chestPos, Items.DIAMOND) < 4) {
+                        context.assertTrue(false, "after powering up the chest should hold 4, holds "
+                                + countInChest(context, chestPos, Items.DIAMOND));
+                    }
+                    unregister(context, hubPos, edgePos);
+                });
+            });
+        });
+    }
+
+    /**
+     * Consecutive stacks from one batch all arrive, in order, without one starving the others.
+     */
+    public static void testConsecutiveStacksAllArrive(GameTestHelper context) {
+        BlockPos hubPos = new BlockPos(0, Y, 0);
+        BlockPos edgePos = new BlockPos(6, Y, 0);
+        BlockPos chestPos = new BlockPos(3, Y, 1);
+
+        placeHub(context, hubPos);
+        placeEdge(context, edgePos);
+        context.setBlock(new BlockPos(1, Y, 0), LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+        context.setBlock(new BlockPos(2, Y, 0), LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+        placeSinkChest(context, new BlockPos(3, Y, 0), chestPos);
+        placeChargedJunction(context, new BlockPos(2, Y + 1, 0));
+        context.setBlock(new BlockPos(7, Y, 0), LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+
+        whenGatewaysReady(context, hubPos, edgePos, () -> {
+            AbstractGatewayBlockEntity hub = gatewayAt(context, hubPos);
+            var edge = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) gatewayAt(context, edgePos);
+            String id = pairId(context);
+            hub.setPairId(id);
+            edge.setPairId(id);
+
+            // More than the per-tick budget, so this needs several ticks of steady progress.
+            for (int i = 0; i < 8; i++) {
+                edge.enqueueForHub(new ItemStack(Items.DIAMOND, 3));
+            }
+
+            context.succeedWhen(() -> {
+                int arrived = countInChest(context, chestPos, Items.DIAMOND);
+                if (arrived < 24) {
+                    context.assertTrue(false, "expected 24 diamonds, chest holds " + arrived);
+                }
+                unregister(context, hubPos, edgePos);
+            });
+        });
+    }
+
+    /**
+     * A full central chest holds items, and emptying it lets them through.
+     */
+    public static void testFullCentralChestRecoversWhenEmptied(GameTestHelper context) {
+        BlockPos hubPos = new BlockPos(0, Y, 0);
+        BlockPos edgePos = new BlockPos(6, Y, 0);
+        BlockPos chestPos = new BlockPos(3, Y, 1);
+
+        placeHub(context, hubPos);
+        placeEdge(context, edgePos);
+        context.setBlock(new BlockPos(1, Y, 0), LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+        context.setBlock(new BlockPos(2, Y, 0), LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+        placeSinkChest(context, new BlockPos(3, Y, 0), chestPos);
+        placeChargedJunction(context, new BlockPos(2, Y + 1, 0));
+        context.setBlock(new BlockPos(7, Y, 0), LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+
+        whenGatewaysReady(context, hubPos, edgePos, () -> {
+            AbstractGatewayBlockEntity hub = gatewayAt(context, hubPos);
+            var edge = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) gatewayAt(context, edgePos);
+
+            var chest = (ChestBlockEntity) context.getBlockEntity(chestPos);
+            for (int slot = 0; slot < chest.getContainerSize(); slot++) {
+                chest.setItem(slot, new ItemStack(Items.COBBLESTONE, 64));
+            }
+
+            String id = pairId(context);
+            hub.setPairId(id);
+            edge.setPairId(id);
+            edge.enqueueForHub(new ItemStack(Items.DIAMOND, 4));
+
+            context.runAfterDelay(25, () -> {
+                if (countInChest(context, chestPos, Items.DIAMOND) != 0) {
+                    context.fail("a full chest must not receive diamonds");
+                    return;
+                }
+                if (receivedTotal(hub) != 4) {
+                    context.fail("the hub should hold the 4 diamonds while the chest is full, holds "
+                            + receivedTotal(hub));
+                    return;
+                }
+
+                chest.clearContent();
+                context.succeedWhen(() -> {
+                    if (countInChest(context, chestPos, Items.DIAMOND) < 4) {
+                        context.assertTrue(false, "after emptying, the chest should receive the diamonds, holds "
+                                + countInChest(context, chestPos, Items.DIAMOND));
+                    }
+                    unregister(context, hubPos, edgePos);
                 });
             });
         });

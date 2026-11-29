@@ -81,12 +81,52 @@ public final class RemoteGatewayGameTestRegistration {
     }
 
     @GameTest(template = "empty", batch = BATCH, timeoutTicks = 100)
-    public static void testSendPortAcceptsAndRefusesCorrectly(GameTestHelper context) {
-        RemoteGatewayGameTestBody.testSendPortAcceptsAndRefusesCorrectly(context);
+    public static void testEdgeStorageContractIsUnified(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testEdgeStorageContractIsUnified(context);
     }
 
     @GameTest(template = "empty", batch = BATCH, timeoutTicks = 160)
     public static void testLoopedPairDoesNotSendOutward(GameTestHelper context) {
         RemoteGatewayGameTestBody.testLoopedPairDoesNotSendOutward(context);
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 320)
+    public static void testChestThroughPipeReachesCentralChest(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testChestThroughPipeReachesCentralChest(context);
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 120)
+    public static void testBrokenEdgeDropsAllThreeStores(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testBrokenEdgeDropsAllThreeStores(context);
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 140)
+    public static void testAmbiguousEdgeStopsTransfer(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testAmbiguousEdgeStopsTransfer(context);
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 220)
+    public static void testMergingNetworksStopsAndSplittingResumes(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testMergingNetworksStopsAndSplittingResumes(context);
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 90)
+    public static void testPairChangeRefusedWithQueuedItems(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testPairChangeRefusedWithQueuedItems(context);
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 220)
+    public static void testUnpoweredNetworkHoldsThenResumes(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testUnpoweredNetworkHoldsThenResumes(context);
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 260)
+    public static void testConsecutiveStacksAllArrive(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testConsecutiveStacksAllArrive(context);
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 260)
+    public static void testFullCentralChestRecoversWhenEmptied(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testFullCentralChestRecoversWhenEmptied(context);
     }
 }
