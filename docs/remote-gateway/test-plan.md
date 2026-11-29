@@ -348,3 +348,56 @@ Phase 0 の完了基準は「機能実装に着手しない」ことなので、
   ランナーを不安定にする（`TESTING.md` 記載）。`setRemoved`/`setLevel` の単体検証で代替した。
 - **異次元ペアの GameTest は未作成。** 構造物は 1 次元に閉じるため、次元識別は単体で検証。
 - **GUI・在庫検索・注文・自動補充は未実装**（Phase 3 以降）。
+
+---
+
+## Part E. レビュー対応と Phase 3 の検証（追記）
+
+### E.1 追加・更新したテスト
+
+| クラス / ボディ | 件数 | 主な検証 |
+|---|---|---|
+| `GatewayTransferBufferTest` | 22 | その場減算・二重取り出し不可・部分転送（64+60 中 10）での総量保存・混在スタック・変更通知 |
+| `EdgeSendQueueTest` | 12 | 送信キュー上限・部分受領・コンポーネント分離・NBT 往復・読めないタグの保持 |
+| `GatewayPairRegistryTest` | 12 | 同一次元の許可・重複拒否・片側欠落・解除・登録の冪等性・次元込み座標 |
+| `RemoteGatewayGameTestBody`（GameTest） | 14 | Phase 1/2 の 6 件 + 同一次元リンク・循環・ペア変更拒否・解除・Phase 3 の収納/満杯/複数/送信ポート/循環 |
+
+### E.2 実行結果
+
+| 検証 | 結果 |
+|---|---|
+| `:neoforge:runGameTestServer` | **377 / 377 成功**（2 回連続） |
+| `com.logistics.pipe.remote.*`（単体） | 46 件成功 |
+| resource contract / `checkImportBoundaries` / `checkFeatureTestParity` | 成功 |
+| `:neoforge:build -x test` | 成功 |
+
+### E.3 レビュー指摘への回帰テスト対応表
+
+| 指摘 | テスト |
+|---|---|
+| 同一次元・別ネットワーク間の接続許可 | GameTest `testHubToEdgeTransferMovesItems`（専用ネットワークを与え本番経路でリンク） |
+| 同一ネットワーク間の転送停止 | GameTest `testSharedNetworkPairDoesNotTransfer` |
+| 部分転送でのアイテム消失 | 単体 `partialTransferAcrossTwoEntries_preservesTotal`、`partialTransfers_preserveEveryDistinctStack` |
+| ペア変更時の誤配送 | GameTest `testPairChangeIsRefusedWithUndeliveredCargo`、`testUnpairRemovesRegistration` |
+| Registry 登録の冪等性 | 単体 `reRegisterIsIdempotent`、`changingPairReleasesOldSlot` |
+| 変更通知 | 単体 `everyMutationNotifies`、`refusedMutationDoesNotNotify`、`EdgeSendQueueTest#everyMutationNotifies` |
+| 読めない NBT の保持 | 単体 `load_reportsUnreadableEntries`、`EdgeSendQueueTest#load_preservesUnreadableEntries` |
+| Edge→Hub→Sink→中央チェスト | GameTest `testEdgeSendReachesCentralChest` |
+| 中央満杯時の保持 | GameTest `testCentralStorageFullHoldsItems` |
+| 複数アイテム | GameTest `testMultipleStacksReachCentralChest` |
+| バッファ満杯時の受入停止 | GameTest `testSendPortAcceptsAndRefusesCorrectly` |
+| 無限循環の防止（Phase 3 方向） | GameTest `testLoopedPairDoesNotSendOutward` |
+
+### E.4 実装中に判明した落とし穴（テストで固定済み）
+
+1. **電力が無いと未経路アイテムは破棄される。** `NetworkRouterModule` が `consumeEnergy` に失敗すると
+   `RoutePlan.drop()` を返す。Hub 側ネットワークに Power Junction が無いと、投入したアイテムが消える。
+2. **Sink は「空きが無くても」選ばれる。** `SinkResolver` は空き優先で探した後、満杯でも
+   フォールバックする。投入前に `findSinkWithRoomFor` で確認しないと、到着先で破棄される。
+3. **読み込み直後は接続キャッシュが未確定。** 新規パイプは最初の tick まで全方向 NONE を持つため、
+   近傍の確定を待ってから操作する（`whenGatewaysReady` によるポーリング）。
+
+### E.5 延期した検証
+
+- 実チャンクアンロード / 再ロード
+- 異次元間の実機テスト
