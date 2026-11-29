@@ -49,4 +49,19 @@ public final class RemoteGatewayGameTestRegistration {
     public static void testTwoPairsDoNotCrossDeliver(GameTestHelper context) {
         RemoteGatewayGameTestBody.testTwoPairsDoNotCrossDeliver(context);
     }
+
+    @GameTest(template = "empty", batch = BATCH, timeoutTicks = 140)
+    public static void testSharedNetworkPairDoesNotTransfer(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testSharedNetworkPairDoesNotTransfer(context);
+    }
+
+    @GameTest(template = "empty", batch = BATCH, timeoutTicks = 100)
+    public static void testPairChangeIsRefusedWithUndeliveredCargo(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testPairChangeIsRefusedWithUndeliveredCargo(context);
+    }
+
+    @GameTest(template = "empty", batch = BATCH, timeoutTicks = 80)
+    public static void testUnpairRemovesRegistration(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testUnpairRemovesRegistration(context);
+    }
 }

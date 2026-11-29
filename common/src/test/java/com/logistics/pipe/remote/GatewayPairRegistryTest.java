@@ -79,16 +79,17 @@ class GatewayPairRegistryTest {
     }
 
     @Test
-    @DisplayName("two gateways in one dimension are not linked -- they would share a network and cycle")
-    void sameDimensionPairIsNotLinked() {
+    @DisplayName("two gateways in one dimension are linked -- a branch base in the same world is normal")
+    void sameDimensionPairIsLinked() {
         GatewayPos hub = new GatewayPos(OVERWORLD, new BlockPos(0, 64, 0));
         GatewayPos edge = new GatewayPos(OVERWORLD, new BlockPos(40, 64, 0));
         register(GatewayRole.HUB, hub, "p1");
         register(GatewayRole.EDGE, edge, "p1");
 
-        assertThat(registry.safeCounterpart(hub, GatewayRole.HUB)).isNull();
-        assertThat(registry.safeCounterpart(edge, GatewayRole.EDGE)).isNull();
-        assertThat(registry.counterpartOf(hub, GatewayRole.HUB)).isNull();
+        // Same dimension is allowed here; whether they share one live network is judged per tick by
+        // GatewayNetworkResolver, not by coordinates.
+        assertThat(registry.counterpartOf(hub, GatewayRole.HUB)).isNotNull();
+        assertThat(registry.counterpartOf(edge, GatewayRole.EDGE)).isNotNull();
     }
 
     @Test
@@ -157,27 +158,6 @@ class GatewayPairRegistryTest {
 
         assertThat(registry.endpoint(HUB).pairId()).isEqualTo("p2");
         assertThat(registry.counterpartOf(hub2, GatewayRole.HUB)).isNotNull();
-    }
-
-    @Test
-    @DisplayName("linkForTesting lifts only the same-dimension guard, nothing else")
-    void linkForTestingLiftsOnlyTheDimensionGuard() {
-        GatewayPos hub = new GatewayPos(OVERWORLD, new BlockPos(0, 64, 0));
-        GatewayPos edge = new GatewayPos(OVERWORLD, new BlockPos(20, 64, 0));
-        register(GatewayRole.HUB, hub, "p1");
-        register(GatewayRole.EDGE, edge, "p1");
-
-        assertThat(registry.counterpartOf(hub, GatewayRole.HUB)).isNull();
-
-        registry.linkForTesting(hub);
-        registry.linkForTesting(edge);
-
-        assertThat(registry.counterpartOf(hub, GatewayRole.HUB)).isNotNull();
-        assertThat(registry.counterpartOf(edge, GatewayRole.EDGE)).isNotNull();
-
-        // Still refuses a missing partner.
-        registry.remove(edge);
-        assertThat(registry.counterpartOf(hub, GatewayRole.HUB)).isNull();
     }
 
     @Test

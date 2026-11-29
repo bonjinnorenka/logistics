@@ -38,9 +38,14 @@ public final class GatewayTransferBuffer {
 
     private static final String TAG_ENTRIES = "entries";
 
+    /** Tags from a save that could not be read, kept verbatim so the next save does not erase them. */
+    private static final String TAG_UNREADABLE = "unreadable";
+
     private final int maxEntries;
     private final long maxItems;
     private final List<TransferEntry> entries = new ArrayList<>();
+    private final List<CompoundTag> unreadable = new ArrayList<>();
+    private Runnable changeListener = () -> {};
 
     public GatewayTransferBuffer() {
         this(DEFAULT_MAX_ENTRIES, DEFAULT_MAX_ITEMS);
@@ -51,6 +56,21 @@ public final class GatewayTransferBuffer {
         if (maxItems <= 0) throw new IllegalArgumentException("maxItems must be positive");
         this.maxEntries = maxEntries;
         this.maxItems = maxItems;
+    }
+
+    /**
+     * Called after every mutation, so the owner can mark itself dirty.
+     *
+     * <p>The buffer cannot reach the block entity by itself, and a change that never reaches
+     * {@code setChanged} is a change that is not saved — which shows up much later as items that
+     * quietly revert after a restart.
+     */
+    public void onChange(Runnable listener) {
+        this.changeListener = listener == null ? () -> {} : listener;
+    }
+
+    private void notifyChanged() {
+        changeListener.run();
     }
 
     // ==================== Capacity ====================
@@ -141,7 +161,13 @@ public final class GatewayTransferBuffer {
             accepted += take;
         }
 
+        if (accepted > 0) notifyChanged();
         return accepted;
+    }
+
+    /** How many entries are waiting at all, whichever end owns them. */
+    public int outboundCount() {
+        return entries.size();
     }
 
     /** Entries held by {@code here}, oldest first — the only ones this end may try to deliver. */
@@ -154,11 +180,48 @@ public final class GatewayTransferBuffer {
     }
 
     /**
-     * Remove the entry from this buffer so the caller can attempt delivery.
+     * Subtract {@code amount} from an entry held by {@code holder}, in place.
      *
-     * <p>The caller now owns the items outright: if the insert fails it must call
-     * {@link #handOver(TransferEntry, GatewayPos)} to put them back, or drop them. Nothing here can
-     * hand the same entry out twice, which is what makes a double transfer impossible.
+     * <p>This is the only way items leave the buffer, and it is deliberately a partial decrement
+     * rather than take-then-return. Taking the whole entry and handing the remainder back can lose
+     * the remainder: the buffer may refuse it (full, or the entry cap reached), or its merge target
+     * may have vanished, and the items are gone with nothing owning them. Decrementing in place has
+     * no such window — the entry keeps its identity, its owner and its destination throughout, and
+     * the count only ever falls by what the caller confirms actually moved.
+     *
+     * @param localId the entry to draw down
+     * @param holder  the gateway drawing it down; must currently own the entry
+     * @param amount  how many items actually left, as reported by the insert
+     * @return how many were subtracted (0 when the entry is gone, not owned by {@code holder}, or
+     *         {@code amount} is not positive); never more than the entry held
+     */
+    public int consume(UUID localId, GatewayPos holder, int amount) {
+        if (amount <= 0) return 0;
+
+        for (int i = 0; i < entries.size(); i++) {
+            TransferEntry entry = entries.get(i);
+            if (!entry.localId().equals(localId) || !entry.isOutboundFrom(holder)) continue;
+
+            int taken = Math.min(amount, entry.count());
+            int remaining = entry.count() - taken;
+            if (remaining <= 0) {
+                entries.remove(i);
+            } else {
+                // Same id, same owner, same destination: only the count moves.
+                entries.set(i, new TransferEntry(
+                        entry.localId(), entry.stack().copyWithCount(remaining), entry.owner(), entry.destination()));
+            }
+            notifyChanged();
+            return taken;
+        }
+        return 0;
+    }
+
+    /**
+     * Remove the entry entirely so the caller owns it outright.
+     *
+     * <p>Prefer {@link #consume} for delivery: this leaves the caller responsible for putting back
+     * whatever does not fit. It is kept for callers that move whole entries (a break, a migration).
      *
      * @param localId the entry to take
      * @param holder  the gateway taking it; must be the current owner
@@ -169,54 +232,38 @@ public final class GatewayTransferBuffer {
             TransferEntry entry = entries.get(i);
             if (!entry.localId().equals(localId) || !entry.isOutboundFrom(holder)) continue;
             entries.remove(i);
+            notifyChanged();
             return Optional.of(entry);
         }
         return Optional.empty();
     }
 
     /**
-     * Put {@code entry} back into this buffer owned by {@code newOwner} (typically because delivery to
-     * the partner failed). When the buffer has no room for it, it is refused and the caller keeps it.
+     * Put a whole entry back under {@code newOwner} (re-homing during a break or a pair change).
+     *
+     * <p>Refused, and left with the caller, when there is no room. Unlike the delivery path this is
+     * not used for partial results — {@link #consume} avoids the problem entirely there.
      *
      * @return {@code true} when the entry is back in the buffer
      */
     public boolean handOver(TransferEntry entry, GatewayPos newOwner) {
         if (entry.isEmpty()) return true;
-
-        long room = roomFor(entry.stack(), entry.destination());
-        if (room < entry.count()) {
-            // Partial room is still worth taking: the kept remainder stays with the caller, and
-            // neither half is lost because both halves have an owner.
-            if (room <= 0) return false;
-            int kept = (int) room;
-            insertRaw(entry.split(kept).withOwner(newOwner));
-            return false;
-        }
+        if (roomFor(entry.stack(), entry.destination()) < entry.count()) return false;
         insertRaw(entry.withOwner(newOwner));
+        notifyChanged();
         return true;
     }
 
-    /** Insert without a capacity check, for an entry whose room the caller already established. */
-    private void insertRaw(TransferEntry entry) {
-        Optional<TransferEntry> mergeTarget = findMergeTarget(entry.stack(), entry.destination());
-        if (mergeTarget.isPresent()) {
-            TransferEntry target = mergeTarget.get();
-            int capacity = target.stack().getMaxStackSize();
-            int merged = Math.min(capacity - target.count(), entry.count());
-            entries.set(entries.indexOf(target), new TransferEntry(
-                    target.localId(), target.stack().copyWithCount(target.count() + merged),
-                    target.owner(), target.destination()));
-            int leftover = entry.count() - merged;
-            if (leftover > 0) {
-                entries.add(new TransferEntry(entry.localId(), entry.stack().copyWithCount(leftover),
-                        entry.owner(), entry.destination()));
-            }
-            return;
-        }
-        // A fresh entry needs a slot of its own; without one it is refused rather than pushed over
-        // the entry cap, which is the bound that keeps a stuck link from growing without limit.
-        if (entries.size() >= maxEntries) return;
-        entries.add(entry);
+    /**
+     * Add an entry exactly, bypassing the capacity checks.
+     *
+     * <p>For re-adding a remainder that was never removed from the world, such as an entry restored
+     * from a save that did not fit. Such a call must never silently drop the stack.
+     */
+    public void forceInsert(TransferEntry entry) {
+        if (entry.isEmpty()) return;
+        insertRaw(entry);
+        notifyChanged();
     }
 
     // ==================== Queries ====================
@@ -246,11 +293,47 @@ public final class GatewayTransferBuffer {
     /** Remove everything, returning it so the caller can drop it in the world. */
     public List<TransferEntry> drainAll() {
         List<TransferEntry> out = new ArrayList<>(entries);
+        if (out.isEmpty()) return out;
         entries.clear();
+        notifyChanged();
         return out;
     }
 
+    /** How many saved tags are being carried without being understood. */
+    public int unreadableCount() {
+        return unreadable.size();
+    }
+
     // ==================== Internals ====================
+
+    /**
+     * Add an entry, merging into a waiting one when possible.
+     *
+     * <p>Callers have already established that {@link #roomFor} fits the whole entry, so this never
+     * has to refuse part of it. When the stack does not fit its merge target, the remainder becomes
+     * its own entry rather than being dropped.
+     */
+    private void insertRaw(TransferEntry entry) {
+        Optional<TransferEntry> mergeTarget = findMergeTarget(entry.stack(), entry.destination());
+        if (mergeTarget.isEmpty()) {
+            entries.add(entry);
+            return;
+        }
+
+        TransferEntry target = mergeTarget.get();
+        int capacity = target.stack().getMaxStackSize();
+        int merged = Math.min(capacity - target.count(), entry.count());
+        entries.set(entries.indexOf(target), new TransferEntry(
+                target.localId(), target.stack().copyWithCount(target.count() + merged),
+                target.owner(), target.destination()));
+
+        int leftover = entry.count() - merged;
+        if (leftover > 0) {
+            // Same id and owner: only what did not fit the target moves into its own slot.
+            entries.add(new TransferEntry(entry.localId(), entry.stack().copyWithCount(leftover),
+                    entry.owner(), entry.destination()));
+        }
+    }
 
     private Optional<TransferEntry> findMergeTarget(ItemStack stack, GatewayPos destination) {
         for (TransferEntry entry : entries) {
@@ -265,29 +348,51 @@ public final class GatewayTransferBuffer {
 
     public void save(CompoundTag parent, HolderLookup.Provider registries) {
         parent.put(TAG_ENTRIES, TransferEntry.saveAll(entries, registries));
+        if (!unreadable.isEmpty()) {
+            // Written back verbatim. A tag this build could not parse may be readable by a later one
+            // (a newer item format, a mod removed and re-added), so dropping it on save would destroy
+            // the player's items in a way nothing reports.
+            ListTag preserved = new ListTag();
+            for (CompoundTag tag : unreadable) preserved.add(tag.copy());
+            parent.put(TAG_UNREADABLE, preserved);
+        }
     }
 
     /**
      * Restore from NBT, replacing current contents.
      *
-     * @return the number of saved entries that could not be read or did not fit; the caller should
-     *         report these rather than silently discard them
+     * <p>Entries that do not fit, and entries whose tags cannot be read, are counted in the return
+     * value and kept, so {@link #save} writes them straight back.
+     *
+     * @return the number of saved entries that could not be restored into the buffer
      */
     public int load(@Nullable CompoundTag parent, HolderLookup.Provider registries) {
         entries.clear();
-        if (parent == null || !parent.contains(TAG_ENTRIES)) return 0;
+        unreadable.clear();
+        if (parent == null) return 0;
 
+        ListTag carried = parent.getList(TAG_UNREADABLE, CompoundTag.TAG_COMPOUND);
+        for (int i = 0; i < carried.size(); i++) {
+            if (carried.get(i) instanceof CompoundTag compound) unreadable.add(compound.copy());
+        }
+
+        int problems = 0;
         ListTag list = parent.getList(TAG_ENTRIES, CompoundTag.TAG_COMPOUND);
-        List<TransferEntry> parsed = TransferEntry.loadAll(list, registries);
-
-        int skipped = list.size() - parsed.size();
-        for (TransferEntry entry : parsed) {
-            if (entries.size() >= maxEntries || totalItems() >= maxItems) {
-                skipped++;
+        for (int i = 0; i < list.size(); i++) {
+            if (!(list.get(i) instanceof CompoundTag compound)) {
+                problems++;
+                continue;
+            }
+            TransferEntry entry = TransferEntry.load(compound, registries);
+            if (entry == null || entries.size() >= maxEntries || totalItems() >= maxItems) {
+                // Kept as unreadable rather than dropped: it is still real cargo, just more than this
+                // buffer is configured to hold, and the next save must not erase it.
+                unreadable.add(compound.copy());
+                problems++;
                 continue;
             }
             insertRaw(entry);
         }
-        return skipped;
+        return problems;
     }
 }

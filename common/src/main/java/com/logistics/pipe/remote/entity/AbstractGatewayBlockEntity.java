@@ -6,6 +6,7 @@ import com.logistics.LogisticsPipe;
 import com.logistics.pipe.remote.GatewayPairRegistry;
 import com.logistics.pipe.remote.GatewayPos;
 import com.logistics.pipe.remote.GatewayRole;
+import com.logistics.pipe.remote.GatewayNetworkResolver;
 import com.logistics.pipe.remote.GatewayTransferBuffer;
 import com.logistics.pipe.remote.IItemStorageTarget;
 import com.logistics.pipe.remote.TransferEntry;
@@ -23,6 +24,8 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 import org.jetbrains.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Shared behaviour of both gateway ends: the pair id it belongs to, its in-flight buffer, and the
@@ -39,6 +42,8 @@ import org.jetbrains.annotations.Nullable;
 public abstract class AbstractGatewayBlockEntity extends BaseBlockEntity
         implements HasItemStorage, PipeConnection {
 
+    private static final Logger LOGGER = LoggerFactory.getLogger("logistics/remote-gateway");
+
     private static final String TAG_PAIR = "pair";
     private static final String TAG_BUFFER = "buffer";
     private static final String TAG_RECEIVED = "received";
@@ -53,6 +58,9 @@ public abstract class AbstractGatewayBlockEntity extends BaseBlockEntity
 
     protected AbstractGatewayBlockEntity(BlockPos pos, BlockState state) {
         super(LogisticsPipe.ENTITY.REMOTE_GATEWAY_BLOCK_ENTITY, pos, state);
+        // Every buffer mutation must mark the block entity dirty, or the change is not saved: the
+        // player would see items revert after a restart, long after the cause.
+        buffer.onChange(this::setChanged);
     }
 
     // ==================== Item storage ====================
@@ -105,22 +113,41 @@ public abstract class AbstractGatewayBlockEntity extends BaseBlockEntity
     }
 
     /**
-     * Set the pair id. An empty id unlinks. The block re-registers under the new id and syncs, because
-     * the pair id is the setting a player inspects.
+     * Set the pair id. An empty id unlinks.
+     *
+     * <p>Refused while this gateway still holds undelivered cargo: those entries are addressed to the
+     * old partner, and re-pairing would leave them stranded (at best) or send them somewhere they were
+     * never meant to go. The player gets the pair id back as it was and can empty the gateway first.
+     *
+     * @return {@code true} when the id was applied
      */
-    public void setPairId(String pairId) {
+    public boolean setPairId(String pairId) {
         String next = pairId == null ? "" : pairId.trim();
         if (next.equals(this.pairId)) {
-            // Registering anyway keeps this idempotent: a freshly placed gateway may already carry
+            // Registering anyway makes this idempotent: a freshly placed gateway may already carry
             // the id it was about to be given, and must still appear in the directory.
             reRegister();
-            return;
+            return true;
         }
+
+        int undelivered = buffer.outboundCount();
+        if (!next.isEmpty() && undelivered > 0) {
+            LOGGER.warn("[Gateway @ {}] Refusing pair change to '{}' with {} undelivered entr{}",
+                    worldPosition, next, undelivered, undelivered == 1 ? "y" : "ies");
+            return false;
+        }
+
+        String previous = this.pairId;
+        // Unregister under the old id first: an entry left behind under 'previous' would still hold
+        // this gateway's role, blocking any future pairing and pointing the old partner at nothing.
+        if (!previous.isEmpty()) unregister();
+
         this.pairId = next;
         if (level != null && !level.isClientSide()) {
             reRegister();
             markDirtyAndSync();
         }
+        return true;
     }
 
     public GatewayTransferBuffer getBuffer() {
@@ -130,6 +157,12 @@ public abstract class AbstractGatewayBlockEntity extends BaseBlockEntity
     /** Where this gateway is, in a form that names its dimension. */
     public GatewayPos where() {
         return GatewayPos.of(level.dimension(), worldPosition);
+    }
+
+    /** {@link #where()} for paths that may run before a level is attached. */
+    @Nullable
+    private GatewayPos whereOrNull() {
+        return level == null ? null : where();
     }
 
     /** The gateway on the other end of this one's pair, or {@code null} when the pair is incomplete. */
@@ -205,36 +238,63 @@ public abstract class AbstractGatewayBlockEntity extends BaseBlockEntity
      * Hand items this end still owns to the partner, one entry at a time.
      *
      * <p>Delivery is synchronous in the same tick: the partner's storage is on the same server, so
-     * there is no acknowledgement to wait for. An entry only leaves the buffer once the insert has
-     * actually moved items, which is what keeps both ends from believing they own the same item.
+     * there is no acknowledgement to wait for and no in-flight state to reconcile.
      *
-     * <p>Nothing here expires. An item that cannot cross yet waits, and is only ever recovered at the
+     * <h2>What can go wrong, and why it cannot here</h2>
+     * <ul>
+     *   <li><b>Partial acceptance.</b> The insert reports how many items it actually took, and only
+     *       that many are subtracted from the entry ({@link GatewayTransferBuffer#consume}). The
+     *       entry is never removed and re-added, so there is no window in which its remainder has
+     *       no owner — which is how a remainder used to escape.</li>
+     *   <li><b>Misdelivery.</b> An entry is only offered to the partner its own destination names.
+     *       Changing a pair id therefore cannot send already-buffered items to a new partner.</li>
+     *   <li><b>Circulation.</b> A same-dimension pair whose two ends sit on one live network would
+     *       shuttle items forever, so it is checked every tick rather than once at pairing.</li>
+     * </ul>
+     *
+     * <p>Nothing here expires: an item that cannot cross yet waits, and is only ever recovered at the
      * owner or dropped when the owner is broken.
      */
     private void moveOutboundItems() {
         GatewayPairRegistry.Endpoint partner = counterpart();
         if (partner == null) return;
 
+        // Both ends on the same live network: moving anything would only circulate it.
+        if (GatewayNetworkResolver.wouldLoop(level, worldPosition,
+                IItemStorageTarget.levelOn(level.getServer(), partner.where()), partner.where().pos())) {
+            return;
+        }
+
         IItemStorageTarget target = IItemStorageTarget.resolve(level.getServer(), partner.where());
         if (target == null) return;
 
-        for (TransferEntry entry : buffer.outboundFrom(where())) {
+        GatewayPos here = where();
+        for (TransferEntry entry : buffer.outboundFrom(here)) {
             if (entry.isEmpty()) continue;
+            // Buffered cargo is addressed. Anything for a different destination stays put; that is
+            // what makes a pair change safe rather than a source of misdelivery.
+            if (!entry.destination().equals(partner.where())) continue;
 
-            ItemStack toSend = entry.stack();
-            long inserted = target.insert(level.getServer(), toSend);
+            long inserted = target.insert(level.getServer(), entry.stack());
             if (inserted <= 0) continue; // partner is full or gone: hold it, try again next tick
 
-            TransferEntry taken = buffer.takeOwnedBy(entry.localId(), where()).orElse(null);
-            if (taken == null) continue;
-
-            int moved = (int) Math.min(inserted, taken.count());
-            int remainder = taken.count() - moved;
-            if (remainder > 0) {
-                // Part of the entry found room. The rest goes back under this end, never lost.
-                buffer.handOver(new TransferEntry(
-                        taken.localId(), taken.stack().copyWithCount(remainder), where(), taken.destination()), where());
+            int moved = (int) Math.min(inserted, entry.count());
+            int removed = buffer.consume(entry.localId(), here, moved);
+            if (removed != moved) {
+                // The partner took more than this end tracked, which means the entry changed under
+                // us. Give the excess back rather than letting it vanish.
+                int excess = moved - removed;
+                if (excess > 0) {
+                    // Nothing is destroyed either way: the excess goes back into this buffer as its
+                    // own entry, so the total this end holds still accounts for every item.
+                    LOGGER.error("[Gateway @ {}] Partner accepted {} more than entry {} tracked; re-buffering it",
+                            worldPosition, excess, entry.localId());
+                    buffer.forceInsert(new TransferEntry(
+                            java.util.UUID.randomUUID(), entry.stack().copyWithCount(excess),
+                            here, entry.destination()));
+                }
             }
+            markDirtyAndSync();
         }
     }
 

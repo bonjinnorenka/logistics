@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 
 import com.logistics.test.MinecraftTestEnvironment;
 import com.logistics.test.TestItemKey;
@@ -134,19 +135,151 @@ class GatewayTransferBufferTest extends MinecraftTestEnvironment {
     }
 
     @Test
-    @DisplayName("handing over to a full buffer keeps what fits and reports the rest as not stored")
-    void handOver_keepsThePartItCanHold() {
+    @DisplayName("consume subtracts exactly what moved and leaves the rest in the same entry")
+    void consume_isAnInPlaceDecrement() {
+        buffer.offer(new ItemStack(Items.DIAMOND), 64, HUB, EDGE);
+        UUID id = buffer.entries().getFirst().localId();
+
+        int taken = buffer.consume(id, HUB, 10);
+
+        assertThat(taken).isEqualTo(10);
+        assertThat(buffer.entryCount()).isEqualTo(1);
+        assertThat(buffer.entries().getFirst().localId()).isEqualTo(id);
+        assertThat(buffer.entries().getFirst().count()).isEqualTo(54);
+    }
+
+    @Test
+    @DisplayName("consuming the whole entry removes it")
+    void consume_removesAtZero() {
+        buffer.offer(new ItemStack(Items.DIAMOND), 8, HUB, EDGE);
+        UUID id = buffer.entries().getFirst().localId();
+
+        assertThat(buffer.consume(id, HUB, 8)).isEqualTo(8);
+        assertThat(buffer.isEmpty()).isTrue();
+    }
+
+    @Test
+    @DisplayName("a failed insert consumes nothing, so the entry is untouched")
+    void consume_zeroChangesNothing() {
+        buffer.offer(new ItemStack(Items.DIAMOND), 64, HUB, EDGE);
+
+        assertThat(buffer.consume(buffer.entries().getFirst().localId(), HUB, 0)).isZero();
+        assertThat(buffer.entries().getFirst().count()).isEqualTo(64);
+    }
+
+    @Test
+    @DisplayName("only the owner may consume, so the far end cannot drain another end's cargo")
+    void consume_rejectsNonOwner() {
+        buffer.offer(new ItemStack(Items.DIAMOND), 64, HUB, EDGE);
+
+        assertThat(buffer.consume(buffer.entries().getFirst().localId(), EDGE, 10)).isZero();
+        assertThat(buffer.entries().getFirst().count()).isEqualTo(64);
+    }
+
+    /**
+     * The regression this guards: 64 + 60 diamonds with room for only 10.
+     *
+     * <p>The old take-and-put-back path removed both entries, merged 4 into the leftover target and
+     * lost the other 50. In-place consumption cannot: each entry falls only by what was accepted.
+     */
+    @Test
+    @DisplayName("a partial transfer across two entries preserves the total")
+    void partialTransferAcrossTwoEntries_preservesTotal() {
+        buffer.offer(new ItemStack(Items.DIAMOND), 64, HUB, EDGE);
+        buffer.offer(new ItemStack(Items.DIAMOND), 60, HUB, EDGE);
+        long before = buffer.totalItems();
+        assertThat(before).isEqualTo(124);
+
+        // Accept 10 across the entries the way the block entity does it: insert, then consume that much.
+        int accepted = 10;
+        for (TransferEntry entry : buffer.outboundFrom(HUB)) {
+            if (accepted <= 0) break;
+            int moved = Math.min(accepted, entry.count());
+            buffer.consume(entry.localId(), HUB, moved);
+            accepted -= moved;
+        }
+
+        assertThat(buffer.totalItems()).isEqualTo(before - 10);
+        assertThat(buffer.totalItems()).isEqualTo(114);
+        assertThat(buffer.outboundFrom(HUB)).isNotEmpty();
+    }
+
+    @Test
+    @DisplayName("mixed items and components survive a series of partial transfers")
+    void partialTransfers_preserveEveryDistinctStack() {
+        ItemStack named = new ItemStack(Items.DIAMOND_SWORD);
+        named.set(net.minecraft.core.component.DataComponents.CUSTOM_NAME,
+                net.minecraft.network.chat.Component.literal("Blade"));
+
+        buffer.offer(new ItemStack(Items.DIAMOND), 20, HUB, EDGE);
+        buffer.offer(named, 1, HUB, EDGE);
+        buffer.offer(new ItemStack(Items.IRON_INGOT), 30, HUB, EDGE);
+
+        // Drain the bulk items 5 at a time; the one-off named sword is left alone, which is what
+        // "identity is preserved" has to mean here. 20 + 30 = 50 items is exactly ten rounds of 5.
+        long totalBefore = buffer.totalItems();
+        for (int round = 0; round < 10; round++) {
+            for (TransferEntry entry : buffer.outboundFrom(HUB)) {
+                if (entry.stack().is(Items.DIAMOND_SWORD)) continue;
+                buffer.consume(entry.localId(), HUB, Math.min(5, entry.count()));
+            }
+        }
+
+        assertThat(buffer.heldBy(HUB, new TestItemKey(Items.DIAMOND))).isZero();
+        assertThat(buffer.heldBy(HUB, new TestItemKey(Items.IRON_INGOT))).isZero();
+
+        // The named sword is a different key from a plain one and must still be there, untouched.
+        assertThat(buffer.totalItems()).isEqualTo(totalBefore - 50);
+        TransferEntry blade = buffer.entries().getFirst();
+        assertThat(blade.stack().is(Items.DIAMOND_SWORD)).isTrue();
+        assertThat(blade.stack().getHoverName().getString()).isEqualTo("Blade");
+        assertThat(blade.count()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("every mutation notifies the change listener, so nothing goes unsaved")
+    void everyMutationNotifies() {
+        int[] changes = {0};
+        buffer.onChange(() -> changes[0]++);
+
+        buffer.offer(new ItemStack(Items.DIAMOND), 4, HUB, EDGE);
+        assertThat(changes[0]).isEqualTo(1);
+
+        UUID id = buffer.entries().getFirst().localId();
+        buffer.consume(id, HUB, 1);
+        assertThat(changes[0]).isEqualTo(2);
+
+        buffer.consume(id, HUB, 3);
+        assertThat(changes[0]).isEqualTo(3);
+
+        buffer.offer(new ItemStack(Items.IRON_INGOT), 1, HUB, EDGE);
+        buffer.drainAll();
+        assertThat(changes[0]).isEqualTo(5);
+    }
+
+    @Test
+    @DisplayName("a refused change does not notify")
+    void refusedMutationDoesNotNotify() {
+        GatewayTransferBuffer tiny = new GatewayTransferBuffer(1, 512);
+        tiny.offer(new ItemStack(Items.DIAMOND), 1, HUB, EDGE);
+
+        int[] changes = {0};
+        tiny.onChange(() -> changes[0]++);
+        tiny.offer(new ItemStack(Items.GOLD_INGOT), 4, HUB, EDGE);
+
+        assertThat(changes[0]).isZero();
+    }
+
+    @Test
+    @DisplayName("a full buffer keeps a handed-over entry with its caller rather than taking part of it")
+    void handOver_refusesRatherThanPartiallyStoring() {
         GatewayTransferBuffer roomy = new GatewayTransferBuffer(8, 512);
         roomy.offer(new ItemStack(Items.DIAMOND), 512, HUB, EDGE);
 
         TransferEntry stray = new TransferEntry(
                 java.util.UUID.randomUUID(), new ItemStack(Items.GOLD_INGOT, 32), HUB, EDGE);
 
-        boolean restored = roomy.handOver(stray, HUB);
-
-        // A fresh entry cannot start when the item cap is already met, so nothing is taken and the
-        // caller keeps all 32 -- which is the point: the buffer refuses rather than discarding.
-        assertThat(restored).isFalse();
+        assertThat(roomy.handOver(stray, HUB)).isFalse();
         assertThat(roomy.totalItems()).isEqualTo(512);
     }
 

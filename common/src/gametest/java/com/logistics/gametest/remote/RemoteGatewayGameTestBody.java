@@ -12,16 +12,11 @@ import net.minecraft.world.level.block.Blocks;
 /**
  * Shared gateway feature-test bodies, run by both loaders through their own registration wrappers.
  *
- * <p>Everything here uses a <b>same-dimension</b> pair. That is not how a pair is played — a complete
- * pair requires two dimensions — but it is the only arrangement a GameTest structure permits, and it
- * exercises exactly the transport code that matters: offer, backpressure, partial acceptance,
- * ownership, break recovery. The cross-dimension rule itself is pinned by
- * {@code GatewayPairRegistryTest} instead, where a fake dimension is trivially available.
- *
- * <p>Production pairing refuses two gateways in one dimension (they would share a network and cycle).
- * Because a structure cannot span dimensions, these tests opt in with
- * {@code GatewayPairRegistry.linkForTesting}, which bypasses only that guard — the transport code
- * under test is the same one production runs.
+ * <p>Everything here uses a <b>same-dimension</b> pair, which production allows: what production
+ * refuses is a pair whose two ends sit on one live logistics network, because items would circulate.
+ * The tests therefore give each gateway its own short pipe run, separated by plain blocks, so the two
+ * ends are on distinct networks — exactly the arrangement a player builds. No test-only bypass is
+ * used; the same {@code GatewayNetworkResolver} path production takes decides whether they link.
  */
 public class RemoteGatewayGameTestBody {
 
@@ -110,15 +105,25 @@ public class RemoteGatewayGameTestBody {
      * lifts only that guard. Registration, duplicate rejection and the unmatched-partner check all
      * still run.
      */
+    /**
+     * Give {@code gatewayPos} a one-pipe logistics network of its own.
+     *
+     * <p>A single pipe on the gateway's free side is enough: it forms its own network on its first
+     * tick, and the gap between the two structures keeps the ends apart.
+     */
+    private static void giveOwnNetwork(GameTestHelper context, BlockPos gatewayPos) {
+        context.setBlock(gatewayPos.above(), LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+    }
+
     private static void pairBoth(GameTestHelper context, BlockPos hubPos, BlockPos edgePos) {
         pair(context, hubPos, edgePos, pairId(context));
     }
 
     private static void pair(GameTestHelper context, BlockPos hubPos, BlockPos edgePos, String id) {
+        giveOwnNetwork(context, hubPos);
+        giveOwnNetwork(context, edgePos);
         AbstractGatewayBlockEntity hub = gatewayAt(context, hubPos);
         AbstractGatewayBlockEntity edge = gatewayAt(context, edgePos);
-        GatewayPairRegistry.get().linkForTesting(hub.where());
-        GatewayPairRegistry.get().linkForTesting(edge.where());
         hub.setPairId(id);
         edge.setPairId(id);
     }
@@ -174,6 +179,132 @@ public class RemoteGatewayGameTestBody {
             }
             unregister(context, hubPos, edgePos);
             context.succeed();
+        });
+    }
+
+    /**
+     * A pair whose two ends share one live network moves nothing.
+     *
+     * <p>Both gateways are wired onto the same pipe run, so a transfer would shuttle an item back and
+     * forth forever. The item must stay where it was put.
+     */
+    public static void testSharedNetworkPairDoesNotTransfer(GameTestHelper context) {
+        BlockPos hubPos = new BlockPos(0, Y, 0);
+        BlockPos edgePos = new BlockPos(3, Y, 0);
+        placeHub(context, hubPos);
+        placeEdge(context, edgePos);
+
+        whenGatewaysReady(context, hubPos, edgePos, () -> {
+            // One continuous pipe run above both gateways: they now sit on the same network.
+            for (int x = 0; x <= 3; x++) {
+                context.setBlock(new BlockPos(x, Y + 1, 0), LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+            }
+            AbstractGatewayBlockEntity hub = gatewayAt(context, hubPos);
+            AbstractGatewayBlockEntity edge = gatewayAt(context, edgePos);
+
+            context.runAfterDelay(3, () -> {
+                hub.setPairId(pairId(context));
+                edge.setPairId(pairId(context));
+                long offered = hub.offerForTesting(new ItemStack(Items.DIAMOND), 4);
+                if (offered != 4) {
+                    context.fail("hub should have accepted the item locally, accepted " + offered);
+                    return;
+                }
+
+                context.runAfterDelay(10, () -> {
+                    if (receivedTotal(edge) != 0) {
+                        context.fail("a looped pair must not deliver; edge received " + receivedTotal(edge));
+                        return;
+                    }
+                    if (hub.getBuffer().totalItems() != 4) {
+                        context.fail("the item should still be held at the hub, hub holds "
+                                + hub.getBuffer().totalItems());
+                        return;
+                    }
+                    unregister(context, hubPos, edgePos);
+                    context.succeed();
+                });
+            });
+        });
+    }
+
+    /**
+     * Changing the pair id is refused while cargo is still waiting to cross.
+     *
+     * <p>Those entries are addressed to the old partner; letting the id change would strand them or
+     * send them somewhere they were never meant to go.
+     */
+    public static void testPairChangeIsRefusedWithUndeliveredCargo(GameTestHelper context) {
+        BlockPos hubPos = new BlockPos(HUB_X, Y, 0);
+        BlockPos edgePos = new BlockPos(EDGE_X, Y, 0);
+        placeHub(context, hubPos);
+        placeEdge(context, edgePos);
+
+        whenGatewaysReady(context, hubPos, edgePos, () -> {
+            pairBoth(context, hubPos, edgePos);
+            AbstractGatewayBlockEntity hub = gatewayAt(context, hubPos);
+            AbstractGatewayBlockEntity edge = gatewayAt(context, edgePos);
+
+            // Fill the edge so the hub's cargo cannot cross and stays buffered.
+            var inventory = edge.receivedInventory();
+            for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
+                inventory.setItem(slot, new ItemStack(Items.COBBLESTONE, 64));
+            }
+            hub.offerForTesting(new ItemStack(Items.DIAMOND), 6);
+
+            context.runAfterDelay(5, () -> {
+                if (hub.getBuffer().totalItems() != 6) {
+                    context.fail("cargo should still be waiting at the hub");
+                    return;
+                }
+                String before = hub.getPairId();
+                boolean changed = hub.setPairId(before + "-moved");
+                if (changed) {
+                    context.fail("the pair id must not change while cargo is undelivered");
+                    return;
+                }
+                if (!before.equals(hub.getPairId())) {
+                    context.fail("the pair id changed anyway");
+                    return;
+                }
+                unregister(context, hubPos, edgePos);
+                context.succeed();
+            });
+        });
+    }
+
+    /**
+     * Unpairing clears the directory entry, so the old partner no longer sees this gateway.
+     */
+    public static void testUnpairRemovesRegistration(GameTestHelper context) {
+        BlockPos hubPos = new BlockPos(HUB_X, Y, 0);
+        BlockPos edgePos = new BlockPos(EDGE_X, Y, 0);
+        placeHub(context, hubPos);
+        placeEdge(context, edgePos);
+
+        whenGatewaysReady(context, hubPos, edgePos, () -> {
+            pairBoth(context, hubPos, edgePos);
+            AbstractGatewayBlockEntity hub = gatewayAt(context, hubPos);
+            AbstractGatewayBlockEntity edge = gatewayAt(context, edgePos);
+
+            if (hub.counterpart() == null) {
+                context.fail("the pair should be linked before the test unlinks it");
+                return;
+            }
+
+            edge.setPairId("");
+            context.runAfterDelay(2, () -> {
+                if (GatewayPairRegistry.get().endpoint(edge.where()) != null) {
+                    context.fail("an unpaired gateway must not stay in the directory");
+                    return;
+                }
+                if (hub.counterpart() != null) {
+                    context.fail("the hub must stop resolving a counterpart once the edge unlinks");
+                    return;
+                }
+                unregister(context, hubPos, edgePos);
+                context.succeed();
+            });
         });
     }
 
@@ -346,9 +477,8 @@ public class RemoteGatewayGameTestBody {
                 () -> gatewayAt(context, hubA) != null && gatewayAt(context, edgeA) != null
                         && gatewayAt(context, hubB) != null && gatewayAt(context, edgeB) != null,
                 () -> {
-            GatewayPairRegistry registry = GatewayPairRegistry.get();
             for (BlockPos pos : new BlockPos[]{hubA, edgeA, hubB, edgeB}) {
-                registry.linkForTesting(gatewayAt(context, pos).where());
+                giveOwnNetwork(context, pos);
             }
             String idA = pairId(context) + "-a";
             String idB = pairId(context) + "-b";

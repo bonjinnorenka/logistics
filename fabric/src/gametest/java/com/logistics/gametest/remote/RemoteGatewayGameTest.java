@@ -37,4 +37,19 @@ public class RemoteGatewayGameTest {
     public void testTwoPairsDoNotCrossDeliver(GameTestHelper context) {
         RemoteGatewayGameTestBody.testTwoPairsDoNotCrossDeliver(context);
     }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 140)
+    public void testSharedNetworkPairDoesNotTransfer(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testSharedNetworkPairDoesNotTransfer(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 100)
+    public void testPairChangeIsRefusedWithUndeliveredCargo(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testPairChangeIsRefusedWithUndeliveredCargo(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 80)
+    public void testUnpairRemovesRegistration(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testUnpairRemovesRegistration(context);
+    }
 }
