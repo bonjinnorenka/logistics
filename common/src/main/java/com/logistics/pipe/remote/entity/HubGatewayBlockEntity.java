@@ -8,6 +8,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.world.item.ItemStack;
+import org.jetbrains.annotations.Nullable;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.state.BlockState;
 
@@ -34,6 +35,22 @@ public class HubGatewayBlockEntity extends AbstractGatewayBlockEntity {
     private static final int DRAIN_PER_TICK = 9;
 
     private static final String TAG_ORDERS = "orders";
+    private static final String TAG_DEPOSIT = "deposit";
+    private static final String TAG_ORDER_STOCK = "orderStock";
+
+    /** Set after the first tick, which is when restored orders are reconciled once. */
+    private boolean ordersReconciled;
+
+    /** Slots for goods the edge sent to the central network. */
+    public static final int DEPOSIT_SLOTS = 9;
+
+    /** Slots for goods the central network delivered against remote orders. */
+    public static final int ORDER_SLOTS = 9;
+
+    private final com.logistics.core.lib.items.ItemInventoryComponent depositSlots =
+            new com.logistics.core.lib.items.ItemInventoryComponent(DEPOSIT_SLOTS, this::setChanged);
+    private final com.logistics.core.lib.items.ItemInventoryComponent orderSlots =
+            new com.logistics.core.lib.items.ItemInventoryComponent(ORDER_SLOTS, this::setChanged);
 
     private final com.logistics.pipe.remote.RemoteOrderBook orders = new com.logistics.pipe.remote.RemoteOrderBook();
 
@@ -46,6 +63,110 @@ public class HubGatewayBlockEntity extends AbstractGatewayBlockEntity {
     public com.logistics.pipe.remote.RemoteOrderBook orderBook() {
         return orders;
     }
+
+    /** The slots holding what the edge sent for central storage. */
+    public com.logistics.core.lib.items.ItemInventoryComponent depositSlots() {
+        return depositSlots;
+    }
+
+    /** The slots holding goods the central network delivered against remote orders. */
+    public com.logistics.core.lib.items.ItemInventoryComponent orderSlots() {
+        return orderSlots;
+    }
+
+    private final com.logistics.core.lib.storage.IItemStorage depositSlotStorage =
+            new com.logistics.core.lib.storage.ContainerItemStorage(depositSlots);
+    private final com.logistics.core.lib.storage.IItemStorage orderSlotStorage =
+            new com.logistics.core.lib.storage.ContainerItemStorage(orderSlots);
+
+    /**
+     * Accept a stack the paired edge is sending for central storage.
+     *
+     * @return how many items were accepted into the deposit slots
+     */
+    public long acceptFromEdge(ItemStack stack) {
+        if (stack.isEmpty() || !belongsToPartner()) return 0;
+        return depositDirect(stack);
+    }
+
+    /**
+     * Put stock into the deposit slots.
+     *
+     * <p>Separate from {@link #acceptFromEdge} because that one answers "did my paired edge's
+     * delivery land" and must refuse an unpaired caller, while this one is plain storage that any
+     * arrival may use.
+     */
+    public long depositDirect(ItemStack stack) {
+        if (stack.isEmpty()) return 0;
+        long inserted = depositSlotStorage.insert(ItemStorageLookup.of(stack), stack.getCount(), false);
+        if (inserted > 0) markDirtyAndSync();
+        return inserted;
+    }
+
+    /**
+     * Accept goods the central network delivered against a remote order.
+     *
+     * <p>A pipe hands them over through {@link #itemStorage}, so this is where the generic insert
+     * path lands. They must never enter the deposit slots: receipt at the hub is then a hub-side
+     * fact, recorded here, and stays distinct from delivery to the branch.
+     *
+     * @return how many items were accepted (0 when the order slots are full)
+     */
+    public long acceptOrderedGoods(ItemStack stack) {
+        if (stack.isEmpty()) return 0;
+
+        var key = ItemStorageLookup.of(stack);
+        // Only goods that a remote order is actually waiting for belong in the order slots. Anything
+        // else arriving through a pipe is ordinary stock and goes to the deposit side, so an
+        // unordered delivery can never be mistaken for an ordered one.
+        if (orders.outstandingAtHubFor(key) <= 0) {
+            return depositDirect(stack);
+        }
+
+        long inserted = orderSlotStorage.insert(key, stack.getCount(), false);
+        if (inserted <= 0) return 0;
+
+        orders.recordArrivedAtHub(key, inserted);
+        markDirtyAndSync();
+        return inserted;
+    }
+
+    /**
+     * What a neighbouring pipe sees.
+     *
+     * <p>Insert means "these are ordered goods"; extract and contents cover both stores, because
+     * both hold real items present at the hub.
+     */
+    @Override
+    public @Nullable com.logistics.core.lib.storage.IItemStorage itemStorage(
+            @Nullable net.minecraft.core.Direction side) {
+        return externalStorage;
+    }
+
+    private final com.logistics.core.lib.storage.IItemStorage externalStorage =
+            new com.logistics.core.lib.storage.IItemStorage() {
+                @Override
+                public long insert(com.logistics.core.lib.storage.IItemKey item, long maxAmount, boolean simulate) {
+                    if (maxAmount <= 0) return 0;
+                    if (simulate) return orderSlotStorage.insert(item, maxAmount, true);
+                    return acceptOrderedGoods(item.toStack((int) Math.min(maxAmount, Integer.MAX_VALUE)));
+                }
+
+                @Override
+                public long extract(com.logistics.core.lib.storage.IItemKey item, long maxAmount, boolean simulate) {
+                    long fromOrders = orderSlotStorage.extract(item, maxAmount, simulate);
+                    if (fromOrders >= maxAmount) return fromOrders;
+                    return fromOrders + depositSlotStorage.extract(item, maxAmount - fromOrders, simulate);
+                }
+
+                @Override
+                public Iterable<com.logistics.core.lib.storage.IItemView> contents() {
+                    var all = new java.util.ArrayList<com.logistics.core.lib.storage.IItemView>();
+                    orderSlotStorage.contents().forEach(all::add);
+                    depositSlotStorage.contents().forEach(all::add);
+                    return all;
+                }
+            };
 
     @Override
     public GatewayRole role() {
@@ -62,32 +183,28 @@ public class HubGatewayBlockEntity extends AbstractGatewayBlockEntity {
     protected void serverTickExtra() {
         if (!(level instanceof ServerLevel serverLevel)) return;
 
-        rehydrateOrders(serverLevel);
+        if (!ordersReconciled) {
+            ordersReconciled = true;
+            rehydrateOrders(serverLevel);
+        }
 
-        var inventory = receivedInventory();
+
         int budget = DRAIN_PER_TICK;
-        for (int slot = 0; slot < inventory.getContainerSize() && budget > 0; slot++) {
-            var stack = inventory.getItem(slot);
+
+        // Ordered goods go to the edge, never to central storage: a full branch must leave the
+        // order waiting rather than quietly turning it into stock.
+        for (int slot = 0; slot < orderSlots.getContainerSize() && budget > 0; slot++) {
+            var stack = orderSlots.getItem(slot);
             if (stack.isEmpty()) continue;
+            if (forwardToEdgeIfOrdered(stack) > 0) budget--;
+        }
 
-            int moved = forwardToEdgeIfOrdered(stack);
-            if (moved > 0) {
-                stack.shrink(moved);
-                if (stack.isEmpty()) inventory.setItem(slot, ItemStack.EMPTY);
-                setChanged();
-                budget--;
-                continue;
-            }
-
+        // Deposits go into the central network.
+        for (int slot = 0; slot < depositSlots.getContainerSize() && budget > 0; slot++) {
+            var stack = depositSlots.getItem(slot);
+            if (stack.isEmpty()) continue;
             NetworkInjection.Result result = NetworkInjection.inject(serverLevel, worldPosition, stack);
-            if (!result.isSuccess()) {
-                // No sink, no power, or the pipe is backed up. Hold and retry; do not drop.
-                continue;
-            }
-
-            stack.shrink(result.injected());
-            if (stack.isEmpty()) inventory.setItem(slot, ItemStack.EMPTY);
-            setChanged();
+            if (!result.isSuccess()) continue; // no sink, no power, or backed up: hold and retry
             budget--;
         }
     }
@@ -105,39 +222,73 @@ public class HubGatewayBlockEntity extends AbstractGatewayBlockEntity {
         if (partner == null || partner.role() != GatewayRole.EDGE) return 0;
 
         var key = ItemStorageLookup.of(stack);
-        long owed = orders.outstandingFor(key);
+        long owed = orders.outstandingToEdgeFor(key);
         if (owed <= 0) return 0;
 
         int amount = (int) Math.min(Math.min(owed, stack.getCount()), Integer.MAX_VALUE);
         long accepted = getBuffer().offer(stack, amount, where(), partner.where());
         if (accepted <= 0) return 0;
 
-        orders.consumeOutstanding(key, accepted);
+        // Holding it is not delivery: only the edge's acceptance completes the order.
         return (int) accepted;
     }
 
     /**
-     * Re-ask the network for orders that exist in the register but have no live network order.
+     * Reconcile restored orders with the network after a restart.
      *
-     * <p>That happens after a restart: the register is on disk, but {@code NetworkController}'s order
-     * table is memory-only and starts empty. Re-placing restores the obligation instead of leaving a
-     * restored order owed forever.
+     * <p>{@code NetworkController}'s order table is memory-only, so a restored {@code networkOrderId}
+     * refers to nothing: skipping those orders would strand them forever, which is the bug this
+     * replaces. Re-issuing blindly is wrong too — a delivery may already be in a pipe or in a
+     * provider's persisted queue, and ordering again would duplicate it.
+     *
+     * <p>So an interrupted order is cancelled, not resumed: whatever physically exists stays where it
+     * is (order slots keep their items, the buffer keeps its cargo, and the edge keeps what arrived),
+     * and the player can ask again. Anything already delivered is still counted.
      */
     private void rehydrateOrders(ServerLevel serverLevel) {
-        for (var order : orders.open()) {
-            if (order.networkOrderId() != null) continue;
+        for (var order : new java.util.ArrayList<>(orders.open())) {
+            if (order.deliveredToEdge() >= order.requested()) continue;
 
-            ItemStack stack = order.item().toStack(1);
-            var result = com.logistics.pipe.remote.RemoteOrderPlacement.place(
-                    serverLevel, worldPosition, stack, order.outstanding());
-            if (result.placed()) {
-                orders.put(order.withNetworkOrder(result.orderId()).withState(
-                        com.logistics.pipe.remote.RemoteOrder.State.PLACED));
-            } else if (result.outcome() == com.logistics.pipe.remote.RemoteOrderPlacement.Outcome.UNSATISFIABLE) {
-                // Nothing can fill it any more. Keep what already arrived and close the rest.
-                orders.put(order.withState(com.logistics.pipe.remote.RemoteOrder.State.CANCELLED));
-            }
+            com.logistics.LogisticsMod.LOGGER.warn(
+                    "[Hub gateway @ {}] Interrupting restored remote order {} ({}/{} delivered): "
+                            + "the central order accounting does not survive a restart",
+                    worldPosition, order.requestId(), order.deliveredToEdge(), order.requested());
+            orders.put(order.withNetworkOrder(null)
+                    .withState(com.logistics.pipe.remote.RemoteOrder.State.CANCELLED));
         }
+    }
+
+    /**
+     * Record goods the edge accepted, which is the only thing that completes an order.
+     *
+     * <p>Reported by the edge after its own insertion succeeded, so the count reflects what the
+     * branch actually holds rather than what the hub hoped to send.
+     *
+     * @return how much was recorded
+     */
+    public long recordDeliveredToEdge(ItemStack stack, long accepted) {
+        if (stack.isEmpty() || accepted <= 0) return 0;
+        long recorded = orders.recordDeliveredToEdge(ItemStorageLookup.of(stack), accepted);
+        if (recorded > 0) markDirtyAndSync();
+        return recorded;
+    }
+
+    /** Whether any order is still owed goods anywhere in the chain. */
+    public boolean hasPendingOrders() {
+        return orders.hasPendingWork();
+    }
+
+    /**
+     * A pair change while an order is in flight would send the goods to the wrong branch.
+     */
+    @Override
+    protected @Nullable String pairChangeBlocker() {
+        String buffered = super.pairChangeBlocker();
+        if (buffered != null) return buffered;
+        if (orders.hasPendingWork()) {
+            return orders.open().size() + " remote order(s) still being fulfilled";
+        }
+        return null;
     }
 
     // ==================== Phase 4: remote ordering ====================
@@ -153,6 +304,19 @@ public class HubGatewayBlockEntity extends AbstractGatewayBlockEntity {
      */
     public com.logistics.pipe.remote.RemoteOrder requestFromEdge(java.util.UUID requestId,
             ItemStack item, long amount) {
+        // An order is only meaningful from a linked, unambiguous pair: accepting one while the link
+        // is unsafe would promise goods that could never legally cross.
+        var partner = counterpart();
+        if (partner == null) return null;
+        if (level instanceof ServerLevel gateLevel
+                && !com.logistics.pipe.remote.RemoteLinkSafety.isSafeToTransfer(
+                        gateLevel, worldPosition,
+                        com.logistics.pipe.remote.IItemStorageTarget.levelOn(
+                                gateLevel.getServer(), partner.where()),
+                        partner.where().pos())) {
+            return null;
+        }
+
         var key = ItemStorageLookup.of(item);
 
         com.logistics.pipe.remote.RemoteOrder existing = orders.get(requestId);
@@ -196,11 +360,48 @@ public class HubGatewayBlockEntity extends AbstractGatewayBlockEntity {
         CompoundTag orderTag = new CompoundTag();
         orders.save(orderTag, registries);
         tag.put(TAG_ORDERS, orderTag);
+        tag.put(TAG_DEPOSIT, saveSlots(depositSlots, registries));
+        tag.put(TAG_ORDER_STOCK, saveSlots(orderSlots, registries));
+    }
+
+    /** Serialise a slot component under its own key, so the two stores never merge in the save. */
+    private static CompoundTag saveSlots(
+            com.logistics.core.lib.items.ItemInventoryComponent slots, HolderLookup.Provider registries) {
+        CompoundTag out = new CompoundTag();
+        net.minecraft.nbt.ListTag list = new net.minecraft.nbt.ListTag();
+        for (int slot = 0; slot < slots.getContainerSize(); slot++) {
+            ItemStack stack = slots.getItem(slot);
+            CompoundTag entry = new CompoundTag();
+            entry.putInt("Slot", slot);
+            if (!stack.isEmpty()) {
+                entry.put("Item", stack.save(registries));
+            }
+            list.add(entry);
+        }
+        out.put("slots", list);
+        return out;
+    }
+
+    private static void loadSlots(
+            com.logistics.core.lib.items.ItemInventoryComponent slots, CompoundTag tag,
+            HolderLookup.Provider registries) {
+        slots.clearContent();
+        net.minecraft.nbt.ListTag list = tag.getList("slots", CompoundTag.TAG_COMPOUND);
+        for (int i = 0; i < list.size(); i++) {
+            CompoundTag entry = list.getCompound(i);
+            int slot = entry.getInt("Slot");
+            if (slot < 0 || slot >= slots.getContainerSize()) continue;
+            if (!entry.contains("Item")) continue;
+            ItemStack stack = ItemStack.parseOptional(registries, entry.getCompound("Item"));
+            if (!stack.isEmpty()) slots.setItem(slot, stack);
+        }
     }
 
     @Override
     protected void loadLogisticsData(CompoundTag tag, HolderLookup.Provider registries) {
         super.loadLogisticsData(tag, registries);
+        loadSlots(depositSlots, tag.getCompound(TAG_DEPOSIT), registries);
+        loadSlots(orderSlots, tag.getCompound(TAG_ORDER_STOCK), registries);
         int problems = orders.load(tag.getCompound(TAG_ORDERS), registries);
         if (problems > 0) {
             com.logistics.LogisticsMod.LOGGER.warn(
@@ -208,34 +409,6 @@ public class HubGatewayBlockEntity extends AbstractGatewayBlockEntity {
                     worldPosition, problems);
             setChanged();
         }
-    }
-
-    // ==================== Phase 3: edge-side intake reaches here ====================
-
-    /**
-     * Accept a stack the paired edge is sending for central storage.
-     *
-     * <p>Called by the edge on the same server thread. Return of {@code 0} means the hub could not
-     * take it and the edge must keep it — the two ends therefore agree on where every item is.
-     *
-     * @return how many items were accepted into the received slots
-     */
-    public long acceptFromEdge(net.minecraft.world.item.ItemStack stack) {
-        if (stack.isEmpty()) return 0;
-        if (!belongsToPartner()) return 0;
-
-        var storage = itemStorage(null);
-        if (storage == null) return 0;
-
-        long inserted = storage.insert(
-                com.logistics.core.lib.storage.ItemStorageLookup.of(stack), stack.getCount(), false);
-        if (inserted > 0) {
-            // Received items are marked dirty here rather than waiting for the drain, so a crash
-            // between arrival and injection still finds them on disk.
-            setChanged();
-            markDirtyAndSync();
-        }
-        return inserted;
     }
 
     /** {@code true} when the caller is this hub's paired edge. */

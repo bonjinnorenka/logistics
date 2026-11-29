@@ -272,6 +272,25 @@ public abstract class AbstractGatewayBlockEntity extends BaseBlockEntity
      * @return how many items were accepted (0 when the receiving slots are full)
      */
     public long acceptFromPartner(ItemStack stack) {
+        return acceptInbound(stack);
+    }
+
+    /**
+     * Entry point for a delivery from the paired gateway.
+     *
+     * <p>Write access for the pair directory only; roles extend it to record what landed.
+     */
+    public final long acceptInboundFromPartner(ItemStack stack) {
+        return acceptInbound(stack);
+    }
+
+    /**
+     * The inbound insertion itself, without role bookkeeping.
+     *
+     * <p>Roles override the surrounding hooks rather than this, so every arrival goes through one
+     * insertion path.
+     */
+    protected long acceptInbound(ItemStack stack) {
         if (stack.isEmpty()) return 0;
         long inserted = receivedStorage.insert(ItemStorageLookup.of(stack), stack.getCount(), false);
         if (inserted > 0) markDirtyAndSync();

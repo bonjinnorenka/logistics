@@ -109,7 +109,29 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity {
      * @return how many items were accepted (0 when the received slots are full)
      */
     public long acceptFromHub(ItemStack stack) {
-        return acceptFromPartner(stack);
+        return acceptInbound(stack);
+    }
+
+    /**
+     * Record what landed here and tell the hub.
+     *
+     * <p>Only the branch's own acceptance completes a remote order, and this is the one place that
+     * fact exists — every inbound path funnels through here.
+     */
+    @Override
+    protected long acceptInbound(ItemStack stack) {
+        long accepted = super.acceptInbound(stack);
+        if (accepted > 0) reportDeliveryToHub(stack, accepted);
+        return accepted;
+    }
+
+    /** Report an accepted delivery back to the paired hub, which keeps the order register. */
+    private void reportDeliveryToHub(ItemStack stack, long accepted) {
+        if (!(level instanceof ServerLevel serverLevel)) return;
+        var partner = counterpart();
+        if (partner == null || partner.role() != GatewayRole.HUB) return;
+        HubGatewayBlockEntity hub = IItemStorageTarget.hubAt(serverLevel.getServer(), partner.where());
+        if (hub != null) hub.recordDeliveredToEdge(stack, accepted);
     }
 
     /** Storage for items the hub has delivered, as read by local pipes. */

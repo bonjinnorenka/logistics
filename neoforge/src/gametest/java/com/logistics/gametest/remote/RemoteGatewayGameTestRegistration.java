@@ -139,4 +139,34 @@ public final class RemoteGatewayGameTestRegistration {
     public static void testStepBProviderToRequesterToHub(GameTestHelper context) {
         RemoteGatewayGameTestBody.testStepBProviderToRequesterToHub(context);
     }
+
+    @GameTest(template = "empty", timeoutTicks = 320)
+    public static void testRemoteOrderFromProviderReachesEdge(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testRemoteOrderFromProviderReachesEdge(context);
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 360)
+    public static void testRemoteOrderWaitsForFullEdgeThenResumes(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testRemoteOrderWaitsForFullEdgeThenResumes(context);
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 360)
+    public static void testTwoIndependentRemoteOrdersBothFill(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testTwoIndependentRemoteOrdersBothFill(context);
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 320)
+    public static void testRepeatedRequestIdDoesNotDuplicate(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testRepeatedRequestIdDoesNotDuplicate(context);
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 260)
+    public static void testUnsatisfiableRemoteOrderIsRefused(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testUnsatisfiableRemoteOrderIsRefused(context);
+    }
+
+    @GameTest(template = "empty", timeoutTicks = 360)
+    public static void testDepositAndOrderOfSameItemDoNotMix(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testDepositAndOrderOfSameItemDoNotMix(context);
+    }
 }

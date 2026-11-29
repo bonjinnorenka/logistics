@@ -56,7 +56,7 @@ public final class IItemStorageTarget {
         // Delivery goes through the partner's INBOUND entry point, never its public storage.
         // An edge's public insert queues for the hub, so using it here would send a delivery
         // straight back where it came from; the inbound path puts it in the received slots instead.
-        return gateway.acceptFromPartner(stack);
+        return gateway.acceptInboundFromPartner(stack);
     }
 
     public GatewayPos where() {

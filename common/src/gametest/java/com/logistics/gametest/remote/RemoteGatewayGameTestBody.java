@@ -8,6 +8,8 @@ import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
+
+import java.util.UUID;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import org.jetbrains.annotations.Nullable;
 
@@ -102,11 +104,23 @@ public class RemoteGatewayGameTestBody {
         return total;
     }
 
+    /**
+     * Items a gateway is holding in its received-side stores.
+     *
+     * <p>A hub splits these into deposit and order slots, so both are counted; an edge has one.
+     */
     private static int receivedTotal(AbstractGatewayBlockEntity gateway) {
+        int total = countSlots(gateway.receivedInventory());
+        if (gateway instanceof com.logistics.pipe.remote.entity.HubGatewayBlockEntity hub) {
+            total += countSlots(hub.depositSlots()) + countSlots(hub.orderSlots());
+        }
+        return total;
+    }
+
+    private static int countSlots(net.minecraft.world.Container slots) {
         int total = 0;
-        var inventory = gateway.receivedInventory();
-        for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
-            total += inventory.getItem(slot).getCount();
+        for (int slot = 0; slot < slots.getContainerSize(); slot++) {
+            total += slots.getItem(slot).getCount();
         }
         return total;
     }
@@ -1032,7 +1046,7 @@ public class RemoteGatewayGameTestBody {
      * nothing vanished between two points in the chain.
      */
     private static long heldTotalOf(AbstractGatewayBlockEntity gateway) {
-        return gateway.heldTotal();
+        return receivedTotal(gateway);
     }
 
     /** Items on the ground near {@code pos}, counted so a "dropped" delivery cannot look like success. */
@@ -1125,6 +1139,277 @@ public class RemoteGatewayGameTestBody {
         } catch (RuntimeException e) {
             return "n/a";
         }
+    }
+
+
+    /**
+     * The full remote order: an Edge asks the Hub, the Hub orders from its own network, the goods are
+     * delivered by an existing Requester pipe into the Hub, cross the gateway pair, and land at the Edge.
+     *
+     * <p>Layout (y=1): chest(0) provider(1) requester(2) hub(3) ... gap ... edge(6) pipe(7)
+     */
+    private static void placeOrderChain(GameTestHelper context, int itemCount) {
+        context.setBlock(new BlockPos(0, Y, 0), Blocks.CHEST);
+        context.setBlock(new BlockPos(1, Y, 0), LogisticsPipe.BLOCK.PROVIDER_LOGISTICS_PIPE);
+        context.setBlock(new BlockPos(2, Y, 0), LogisticsPipe.BLOCK.REQUESTER_LOGISTICS_PIPE);
+        context.setBlock(new BlockPos(3, Y, 0), LogisticsPipe.BLOCK.HUB_GATEWAY);
+        placeEdge(context, new BlockPos(6, Y, 0));
+        context.setBlock(new BlockPos(7, Y, 0), LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+        placeChargedJunction(context, new BlockPos(1, Y + 1, 0));
+
+        context.runAfterDelay(3, () -> {
+            if (context.getBlockEntity(new BlockPos(0, Y, 0)) instanceof ChestBlockEntity chest) {
+                chest.setItem(0, new ItemStack(Items.DIAMOND, itemCount));
+            }
+        });
+    }
+
+    /**
+     * Wait until the central network advertises {@code item}, then run {@code action}.
+     *
+     * <p>A provider rescans its inventory on its own cadence, so ordering the instant a chest is
+     * filled races the scan — which is also what a player experiences.
+     */
+    private static void whenStocked(GameTestHelper context, AbstractGatewayBlockEntity hub,
+            net.minecraft.world.item.Item item, Runnable action) {
+        pollFor(context, new int[]{0}, () -> {
+            var pipe = com.logistics.pipe.remote.NetworkInjection.adjacentPipe(
+                    (net.minecraft.server.level.ServerLevel) hub.getLevel(), hub.getBlockPos());
+            return pipe != null && pipe.getNetwork() != null
+                    && pipe.getNetwork().getAvailableAmount(new ItemStack(item)) > 0;
+        }, action, "the central network never advertised the stock");
+    }
+
+    /** Link the two gateways of a prepared chain. */
+    private static void linkChain(GameTestHelper context, BlockPos hubPos, BlockPos edgePos, Runnable then) {
+        whenGatewaysReady(context, hubPos, edgePos, () -> {
+            AbstractGatewayBlockEntity hub = gatewayAt(context, hubPos);
+            var edge = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) gatewayAt(context, edgePos);
+            String id = pairId(context);
+            hub.setPairId(id);
+            edge.setPairId(id);
+            then.run();
+        });
+    }
+
+    /** An order that central stock can fill reaches the edge, and the order is marked delivered. */
+    public static void testRemoteOrderFromProviderReachesEdge(GameTestHelper context) {
+        BlockPos hubPos = new BlockPos(3, Y, 0);
+        BlockPos edgePos = new BlockPos(6, Y, 0);
+        placeOrderChain(context, 8);
+
+        linkChain(context, hubPos, edgePos, () -> {
+            var edge = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) gatewayAt(context, edgePos);
+            var hub = (com.logistics.pipe.remote.entity.HubGatewayBlockEntity) gatewayAt(context, hubPos);
+            UUID requestId = UUID.randomUUID();
+
+            whenStocked(context, hub, Items.DIAMOND, () -> {
+                var order = edge.request(requestId, new ItemStack(Items.DIAMOND), 5);
+                if (order == null) {
+                    context.fail("the hub refused to take the request");
+                    return;
+                }
+
+                context.succeedWhen(() -> {
+                    int atEdge = countOf(edge, Items.DIAMOND);
+                    if (atEdge < 5) {
+                        context.assertTrue(false, "edge should hold 5 diamonds, holds " + atEdge
+                                + " hubDeposit=" + countOf(hub, Items.DIAMOND)
+                                + " order=" + hub.orderBook().get(requestId));
+                    }
+                    var settled = hub.orderBook().get(requestId);
+                    if (settled.deliveredToEdge() < 5) {
+                        context.assertTrue(false, "order should record 5 delivered to the edge, records "
+                                + settled.deliveredToEdge());
+                    }
+                    unregister(context, hubPos, edgePos);
+                });
+            });
+        });
+    }
+
+    /** A full edge holds the goods at the hub and delivers them once space appears. */
+    public static void testRemoteOrderWaitsForFullEdgeThenResumes(GameTestHelper context) {
+        BlockPos hubPos = new BlockPos(3, Y, 0);
+        BlockPos edgePos = new BlockPos(6, Y, 0);
+        placeOrderChain(context, 8);
+
+        linkChain(context, hubPos, edgePos, () -> {
+            var edge = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) gatewayAt(context, edgePos);
+            var hub = (com.logistics.pipe.remote.entity.HubGatewayBlockEntity) gatewayAt(context, hubPos);
+
+            // Fill the edge's received slots so it can accept nothing.
+            var received = edge.receivedInventory();
+            for (int slot = 0; slot < received.getContainerSize(); slot++) {
+                received.setItem(slot, new ItemStack(Items.COBBLESTONE, 64));
+            }
+
+            UUID requestId = UUID.randomUUID();
+            whenStocked(context, hub, Items.DIAMOND, () -> {
+                var order = edge.request(requestId, new ItemStack(Items.DIAMOND), 4);
+                if (order == null) {
+                    context.fail("the hub refused the request");
+                    return;
+                }
+
+                context.runAfterDelay(40, () -> {
+                    var held = hub.orderBook().get(requestId);
+                    if (held != null && held.state() == com.logistics.pipe.remote.RemoteOrder.State.ARRIVED_AT_EDGE) {
+                        context.fail("a full edge must not complete the order, state was " + held.state());
+                        return;
+                    }
+                    if (countOf(edge, Items.DIAMOND) != 0) {
+                        context.fail("a full edge must not receive diamonds");
+                        return;
+                    }
+
+                    // Make room: the order must then complete on its own.
+                    received.clearContent();
+                    context.succeedWhen(() -> {
+                        int atEdge = countOf(edge, Items.DIAMOND);
+                        if (atEdge < 4) {
+                            context.assertTrue(false, "after making room the edge should hold 4, holds " + atEdge);
+                        }
+                        unregister(context, hubPos, edgePos);
+                    });
+                });
+            });
+        });
+    }
+
+    /** Two separate requests for the same item and amount are two orders and both are filled. */
+    public static void testTwoIndependentRemoteOrdersBothFill(GameTestHelper context) {
+        BlockPos hubPos = new BlockPos(3, Y, 0);
+        BlockPos edgePos = new BlockPos(6, Y, 0);
+        placeOrderChain(context, 12);
+
+        linkChain(context, hubPos, edgePos, () -> {
+            var edge = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) gatewayAt(context, edgePos);
+            var hub = (com.logistics.pipe.remote.entity.HubGatewayBlockEntity) gatewayAt(context, hubPos);
+
+            whenStocked(context, hub, Items.DIAMOND, () -> {
+                UUID first = UUID.randomUUID();
+                UUID second = UUID.randomUUID();
+                edge.request(first, new ItemStack(Items.DIAMOND), 4);
+                edge.request(second, new ItemStack(Items.DIAMOND), 4);
+
+                if (hub.orderBook().open().size() < 2 && hub.orderBook().get(second) == null) {
+                    context.fail("two distinct request ids must create two orders");
+                    return;
+                }
+
+                context.succeedWhen(() -> {
+                    int atEdge = countOf(edge, Items.DIAMOND);
+                    if (atEdge < 8) {
+                        context.assertTrue(false, "both orders should fill (8 diamonds), edge holds " + atEdge);
+                    }
+                    unregister(context, hubPos, edgePos);
+                });
+            });
+        });
+    }
+
+    /** Re-sending one request id never doubles the goods. */
+    public static void testRepeatedRequestIdDoesNotDuplicate(GameTestHelper context) {
+        BlockPos hubPos = new BlockPos(3, Y, 0);
+        BlockPos edgePos = new BlockPos(6, Y, 0);
+        placeOrderChain(context, 12);
+
+        linkChain(context, hubPos, edgePos, () -> {
+            var edge = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) gatewayAt(context, edgePos);
+            var hub = (com.logistics.pipe.remote.entity.HubGatewayBlockEntity) gatewayAt(context, hubPos);
+
+            whenStocked(context, hub, Items.DIAMOND, () -> {
+                UUID requestId = UUID.randomUUID();
+                edge.request(requestId, new ItemStack(Items.DIAMOND), 3);
+                edge.request(requestId, new ItemStack(Items.DIAMOND), 3);
+                edge.request(requestId, new ItemStack(Items.DIAMOND), 3);
+
+                if (hub.orderBook().all().size() != 1) {
+                    context.fail("a repeated request id must yield one order, register holds "
+                            + hub.orderBook().all().size());
+                    return;
+                }
+
+                context.runAfterDelay(50, () -> {
+                    int atEdge = countOf(edge, Items.DIAMOND);
+                    if (atEdge != 3) {
+                        context.fail("a repeated request must deliver exactly 3, edge holds " + atEdge);
+                        return;
+                    }
+                    unregister(context, hubPos, edgePos);
+                    context.succeed();
+                });
+            });
+        });
+    }
+
+    /** Asking for more than exists, and more than can be crafted, is refused up front. */
+    public static void testUnsatisfiableRemoteOrderIsRefused(GameTestHelper context) {
+        BlockPos hubPos = new BlockPos(3, Y, 0);
+        BlockPos edgePos = new BlockPos(6, Y, 0);
+        placeOrderChain(context, 2);
+
+        linkChain(context, hubPos, edgePos, () -> {
+            var edge = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) gatewayAt(context, edgePos);
+            var hub = (com.logistics.pipe.remote.entity.HubGatewayBlockEntity) gatewayAt(context, hubPos);
+
+            whenStocked(context, hub, Items.DIAMOND, () -> {
+                var order = edge.request(UUID.randomUUID(), new ItemStack(Items.DIAMOND), 64);
+                if (order == null) {
+                    context.fail("the hub should answer, even to refuse");
+                    return;
+                }
+                if (order.state() != com.logistics.pipe.remote.RemoteOrder.State.REJECTED) {
+                    context.fail("an unsatisfiable order should be REJECTED, was " + order.state());
+                    return;
+                }
+                context.runAfterDelay(20, () -> {
+                    if (countOf(edge, Items.DIAMOND) != 0) {
+                        context.fail("a refused order must deliver nothing");
+                        return;
+                    }
+                    unregister(context, hubPos, edgePos);
+                    context.succeed();
+                });
+            });
+        });
+    }
+
+    /** A deposit from the edge and an order for the same item must not be confused. */
+    public static void testDepositAndOrderOfSameItemDoNotMix(GameTestHelper context) {
+        BlockPos hubPos = new BlockPos(3, Y, 0);
+        BlockPos edgePos = new BlockPos(6, Y, 0);
+        placeOrderChain(context, 8);
+
+        linkChain(context, hubPos, edgePos, () -> {
+            var edge = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) gatewayAt(context, edgePos);
+            var hub = (com.logistics.pipe.remote.entity.HubGatewayBlockEntity) gatewayAt(context, hubPos);
+
+            whenStocked(context, hub, Items.DIAMOND, () -> {
+                // Queue 3 diamonds up from the edge (a deposit), and order 4 down.
+                edge.enqueueForHub(new ItemStack(Items.DIAMOND, 3));
+                UUID requestId = UUID.randomUUID();
+                edge.request(requestId, new ItemStack(Items.DIAMOND), 4);
+
+                context.runAfterDelay(60, () -> {
+                    var settled = hub.orderBook().get(requestId);
+                    if (settled == null || settled.deliveredToEdge() < 4) {
+                        context.fail("the order should still deliver 4 to the edge, got "
+                                + (settled == null ? "none" : settled.deliveredToEdge()));
+                        return;
+                    }
+                    // The 3 deposited diamonds belong to the centre, not back at the branch.
+                    int atEdge = countOf(edge, Items.DIAMOND);
+                    if (atEdge > 4) {
+                        context.fail("the deposit must not be returned to the edge, edge holds " + atEdge);
+                        return;
+                    }
+                    unregister(context, hubPos, edgePos);
+                    context.succeed();
+                });
+            });
+        });
     }
 
     // ==================== Phase 2: transfer ====================

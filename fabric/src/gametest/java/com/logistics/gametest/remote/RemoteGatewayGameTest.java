@@ -127,4 +127,34 @@ public class RemoteGatewayGameTest {
     public void testStepBProviderToRequesterToHub(GameTestHelper context) {
         RemoteGatewayGameTestBody.testStepBProviderToRequesterToHub(context);
     }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 320)
+    public void testRemoteOrderFromProviderReachesEdge(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testRemoteOrderFromProviderReachesEdge(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 360)
+    public void testRemoteOrderWaitsForFullEdgeThenResumes(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testRemoteOrderWaitsForFullEdgeThenResumes(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 360)
+    public void testTwoIndependentRemoteOrdersBothFill(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testTwoIndependentRemoteOrdersBothFill(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 320)
+    public void testRepeatedRequestIdDoesNotDuplicate(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testRepeatedRequestIdDoesNotDuplicate(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 260)
+    public void testUnsatisfiableRemoteOrderIsRefused(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testUnsatisfiableRemoteOrderIsRefused(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 360)
+    public void testDepositAndOrderOfSameItemDoNotMix(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testDepositAndOrderOfSameItemDoNotMix(context);
+    }
 }

@@ -49,7 +49,7 @@ public final class RemoteOrderBook {
         RemoteOrder existing = orders.get(requestId);
         if (existing != null) return existing;
 
-        RemoteOrder created = new RemoteOrder(requestId, item, requested, RemoteOrder.State.PLACED, 0, null);
+        RemoteOrder created = new RemoteOrder(requestId, item, requested, RemoteOrder.State.PLACED, 0, 0, null);
         orders.put(requestId, created);
         changeListener.run();
         return created;
@@ -94,31 +94,85 @@ public final class RemoteOrderBook {
     }
 
     /**
-     * Draw down open orders for {@code item} by {@code amount}, oldest first.
+     * Record goods that reached the hub for {@code item}, oldest order first.
      *
-     * <p>Called when goods physically cross to the edge: this is the only place a remote order's
-     * delivered count advances, so "delivered" always means "arrived at the branch".
+     * <p>Advances {@code receivedAtHub} only. The goods are at the centre; the branch does not have
+     * them yet, so no order is completed here.
      *
-     * @return how much was actually drawn down (never more than {@link #outstandingFor})
+     * @return how much was recorded (never more than is owed at the hub)
      */
-    public long consumeOutstanding(IItemKey item, long amount) {
+    public long recordArrivedAtHub(IItemKey item, long amount) {
         long remaining = amount;
-        long drawn = 0;
+        long recorded = 0;
         for (UUID id : new ArrayList<>(orders.keySet())) {
             if (remaining <= 0) break;
             RemoteOrder order = orders.get(id);
             if (order == null || !order.isOpen() || !order.item().equals(item)) continue;
 
-            long take = Math.min(remaining, order.outstanding());
+            long take = Math.min(remaining, order.outstandingAtHub());
             if (take <= 0) continue;
-            RemoteOrder updated = order.withState(RemoteOrder.State.ARRIVED_AT_HUB).withDelivered(take);
+            RemoteOrder updated = order.withReceivedAtHub(take);
             orders.put(id, updated);
             if (!updated.isOpen()) completedAt.put(id, 0L);
             remaining -= take;
-            drawn += take;
+            recorded += take;
         }
-        if (drawn > 0) changeListener.run();
-        return drawn;
+        if (recorded > 0) changeListener.run();
+        return recorded;
+    }
+
+    /**
+     * Record goods the edge accepted for {@code item}, oldest order first.
+     *
+     * <p>The only path to {@code ARRIVED_AT_EDGE}: an order is complete when the branch holds the
+     * goods, never when the hub merely has them queued.
+     *
+     * @return how much was recorded
+     */
+    public long recordDeliveredToEdge(IItemKey item, long amount) {
+        long remaining = amount;
+        long recorded = 0;
+        for (UUID id : new ArrayList<>(orders.keySet())) {
+            if (remaining <= 0) break;
+            RemoteOrder order = orders.get(id);
+            if (order == null || !order.isOpen() || !order.item().equals(item)) continue;
+
+            long take = Math.min(remaining, order.outstandingToEdge());
+            if (take <= 0) continue;
+            RemoteOrder updated = order.withDeliveredToEdge(take);
+            orders.put(id, updated);
+            if (!updated.isOpen()) completedAt.put(id, 0L);
+            remaining -= take;
+            recorded += take;
+        }
+        if (recorded > 0) changeListener.run();
+        return recorded;
+    }
+
+    /** How much of {@code item} is owed to the branch, across open orders. */
+    public long outstandingToEdgeFor(IItemKey item) {
+        long total = 0;
+        for (RemoteOrder order : orders.values()) {
+            if (order.isOpen() && order.item().equals(item)) total += order.outstandingToEdge();
+        }
+        return total;
+    }
+
+    /** How much of {@code item} is still owed by the central network to the hub. */
+    public long outstandingAtHubFor(IItemKey item) {
+        long total = 0;
+        for (RemoteOrder order : orders.values()) {
+            if (order.isOpen() && order.item().equals(item)) total += order.outstandingAtHub();
+        }
+        return total;
+    }
+
+    /** Whether any order is still waiting on delivery, which makes a pair change unsafe. */
+    public boolean hasPendingWork() {
+        for (RemoteOrder order : orders.values()) {
+            if (order.isOpen()) return true;
+        }
+        return false;
     }
 
     /**
