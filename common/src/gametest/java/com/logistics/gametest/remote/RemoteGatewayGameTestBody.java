@@ -28,7 +28,17 @@ public class RemoteGatewayGameTestBody {
     private static final int HUB_X = 0;
     private static final int EDGE_X = 4;
     private static final int Y = 1;
-    private static final String PAIR = "gametest";
+    /**
+     * Pair id for one structure.
+     *
+     * <p>GameTest batches run concurrently against one server and the pair directory is server-wide,
+     * so a single constant id would make two cases contend for the same hub slot. Deriving the id
+     * from the structure's own absolute position keeps every case in its own pair.
+     */
+    private static String pairId(GameTestHelper context) {
+        BlockPos origin = context.absolutePos(BlockPos.ZERO);
+        return "gametest-" + origin.getX() + "_" + origin.getZ();
+    }
 
     // ==================== Helpers ====================
 
@@ -65,15 +75,6 @@ public class RemoteGatewayGameTestBody {
     }
 
 
-    /**
-     * Start a case from an empty directory.
-     *
-     * <p>The directory is server-wide and outlives a structure, so a leftover entry would otherwise
-     * make this case's link resolve against a position that no longer exists.
-     */
-    private static void resetDirectory() {
-        GatewayPairRegistry.get().clear();
-    }
 
     private static void placeHub(GameTestHelper context, BlockPos pos) {
         context.setBlock(pos, LogisticsPipe.BLOCK.HUB_GATEWAY);
@@ -110,16 +111,29 @@ public class RemoteGatewayGameTestBody {
      * still run.
      */
     private static void pairBoth(GameTestHelper context, BlockPos hubPos, BlockPos edgePos) {
+        pair(context, hubPos, edgePos, pairId(context));
+    }
+
+    private static void pair(GameTestHelper context, BlockPos hubPos, BlockPos edgePos, String id) {
         AbstractGatewayBlockEntity hub = gatewayAt(context, hubPos);
         AbstractGatewayBlockEntity edge = gatewayAt(context, edgePos);
         GatewayPairRegistry.get().linkForTesting(hub.where());
         GatewayPairRegistry.get().linkForTesting(edge.where());
-        hub.setPairId(PAIR);
-        edge.setPairId(PAIR);
+        hub.setPairId(id);
+        edge.setPairId(id);
     }
 
-    private static void cleanup() {
-        GatewayPairRegistry.get().clear();
+    /**
+     * Unregister only this test's own gateways.
+     *
+     * <p>Never the whole directory: other batches run concurrently on the same server, and clearing it
+     * would unlink their pairs mid-transfer.
+     */
+    private static void unregister(GameTestHelper context, BlockPos... positions) {
+        for (BlockPos pos : positions) {
+            AbstractGatewayBlockEntity gateway = gatewayAt(context, pos);
+            if (gateway != null) GatewayPairRegistry.get().remove(gateway.where());
+        }
     }
 
     // ==================== Phase 1: placement, pairing, registry ====================
@@ -128,7 +142,6 @@ public class RemoteGatewayGameTestBody {
      * A placed gateway reports its role and registers itself; two gateways share one pair id.
      */
     public static void testGatewaysRegisterAndReportRole(GameTestHelper context) {
-        resetDirectory();
         BlockPos hubPos = new BlockPos(HUB_X, Y, 0);
         BlockPos edgePos = new BlockPos(EDGE_X, Y, 0);
         placeHub(context, hubPos);
@@ -148,17 +161,18 @@ public class RemoteGatewayGameTestBody {
 
         pairBoth(context, hubPos, edgePos);
         context.runAfterDelay(2, () -> {
-            if (!GatewayPairRegistry.get().pairIds().contains(PAIR)) {
-                context.fail("pair '" + PAIR + "' should be registered, registry holds "
-                        + GatewayPairRegistry.get().pairIds() + " (size " + GatewayPairRegistry.get().size() + ")");
+            String id = pairId(context);
+            if (!GatewayPairRegistry.get().pairIds().contains(id)) {
+                context.fail("pair '" + id + "' should be registered, registry holds "
+                        + GatewayPairRegistry.get().pairIds());
                 return;
             }
-            if (GatewayPairRegistry.get().endpointsOf(PAIR).size() != 2) {
-                context.fail("pair '" + PAIR + "' should have two endpoints, has "
-                        + GatewayPairRegistry.get().endpointsOf(PAIR).size());
+            if (GatewayPairRegistry.get().endpointsOf(id).size() != 2) {
+                context.fail("pair '" + id + "' should have two endpoints, has "
+                        + GatewayPairRegistry.get().endpointsOf(id).size());
                 return;
             }
-            cleanup();
+            unregister(context, hubPos, edgePos);
             context.succeed();
         });
     }
@@ -172,7 +186,6 @@ public class RemoteGatewayGameTestBody {
      * item would satisfy "it arrived" while leaving the original in flight.
      */
     public static void testHubToEdgeTransferMovesItems(GameTestHelper context) {
-        resetDirectory();
         BlockPos hubPos = new BlockPos(HUB_X, Y, 0);
         BlockPos edgePos = new BlockPos(EDGE_X, Y, 0);
         placeHub(context, hubPos);
@@ -197,14 +210,13 @@ public class RemoteGatewayGameTestBody {
                     context.assertTrue(false, "hub buffer should be empty after delivery, holds "
                             + hub.getBuffer().totalItems());
                 }
-                cleanup();
+                unregister(context, hubPos, edgePos);
             });
         });
     }
 
     /** The same, in the other direction: an edge sending to its hub. */
     public static void testEdgeToHubTransferMovesItems(GameTestHelper context) {
-        resetDirectory();
         BlockPos hubPos = new BlockPos(HUB_X, Y, 0);
         BlockPos edgePos = new BlockPos(EDGE_X, Y, 0);
         placeHub(context, hubPos);
@@ -227,7 +239,7 @@ public class RemoteGatewayGameTestBody {
                 if (countOf(hub, Items.IRON_INGOT) != 8) {
                     context.assertTrue(false, "hub should hold 8 ingots, holds " + countOf(hub, Items.IRON_INGOT));
                 }
-                cleanup();
+                unregister(context, hubPos, edgePos);
             });
         });
     }
@@ -239,7 +251,6 @@ public class RemoteGatewayGameTestBody {
      * the wait expires or drops it.
      */
     public static void testFullDestinationHoldsItemsThenResumes(GameTestHelper context) {
-        resetDirectory();
         BlockPos hubPos = new BlockPos(HUB_X, Y, 0);
         BlockPos edgePos = new BlockPos(EDGE_X, Y, 0);
         placeHub(context, hubPos);
@@ -280,7 +291,7 @@ public class RemoteGatewayGameTestBody {
                     if (hub.getBuffer().totalItems() != 0) {
                         context.assertTrue(false, "hub should be empty once the diamonds crossed");
                     }
-                    cleanup();
+                    unregister(context, hubPos, edgePos);
                 });
             });
         });
@@ -288,7 +299,6 @@ public class RemoteGatewayGameTestBody {
 
     /** Breaking a gateway drops what it was holding instead of losing it. */
     public static void testBrokenGatewayDropsHeldItems(GameTestHelper context) {
-        resetDirectory();
         BlockPos hubPos = new BlockPos(HUB_X, Y, 0);
         BlockPos edgePos = new BlockPos(EDGE_X, Y, 0);
         placeHub(context, hubPos);
@@ -323,7 +333,6 @@ public class RemoteGatewayGameTestBody {
 
     /** Two pairs in one structure do not cross-deliver. */
     public static void testTwoPairsDoNotCrossDeliver(GameTestHelper context) {
-        resetDirectory();
         BlockPos hubA = new BlockPos(0, Y, 0);
         BlockPos edgeA = new BlockPos(2, Y, 0);
         BlockPos hubB = new BlockPos(5, Y, 4);
@@ -341,10 +350,12 @@ public class RemoteGatewayGameTestBody {
             for (BlockPos pos : new BlockPos[]{hubA, edgeA, hubB, edgeB}) {
                 registry.linkForTesting(gatewayAt(context, pos).where());
             }
-            gatewayAt(context, hubA).setPairId("pairA");
-            gatewayAt(context, edgeA).setPairId("pairA");
-            gatewayAt(context, hubB).setPairId("pairB");
-            gatewayAt(context, edgeB).setPairId("pairB");
+            String idA = pairId(context) + "-a";
+            String idB = pairId(context) + "-b";
+            gatewayAt(context, hubA).setPairId(idA);
+            gatewayAt(context, edgeA).setPairId(idA);
+            gatewayAt(context, hubB).setPairId(idB);
+            gatewayAt(context, edgeB).setPairId(idB);
 
             gatewayAt(context, hubA).offerForTesting(new ItemStack(Items.DIAMOND), 3);
 
@@ -355,7 +366,7 @@ public class RemoteGatewayGameTestBody {
                 if (receivedTotal(gatewayAt(context, edgeB)) != 0) {
                     context.assertTrue(false, "edge B must not have received anything from pair A");
                 }
-                cleanup();
+                unregister(context, hubA, edgeA, hubB, edgeB);
             });
         }, "gateway block entities never appeared");
     }
