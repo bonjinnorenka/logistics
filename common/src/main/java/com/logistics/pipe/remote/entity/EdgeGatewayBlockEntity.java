@@ -18,6 +18,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.state.BlockState;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import org.jetbrains.annotations.Nullable;
 
 /**
@@ -208,6 +209,51 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity {
     public ItemStack peekOutgoing() {
         EdgeSendQueue.Entry head = sendQueue.peek();
         return head == null ? null : head.stack();
+    }
+
+    // ==================== Phase 4: ordering from the centre ====================
+
+    /**
+     * Ask the paired hub for {@code amount} of {@code item}.
+     *
+     * <p>The public ordering surface. A caller (a command today, a Remote Supplier in Phase 5) only
+     * needs an item, an amount and a request id; everything about feasibility, ordering and delivery
+     * stays on the hub, which owns the central network.
+     *
+     * <p>Passing the same {@code requestId} again never places a second order — the hub returns the
+     * existing one. Generating a fresh id is how a caller says "this is a new request", even if it is
+     * for the same item and amount as the last one.
+     *
+     * @return the hub's view of the order, or {@code null} when there is no hub to ask
+     */
+    @Nullable
+    public com.logistics.pipe.remote.RemoteOrder request(UUID requestId, ItemStack item, long amount) {
+        if (item.isEmpty() || amount <= 0) return null;
+        if (!(level instanceof ServerLevel serverLevel)) return null;
+
+        var partner = counterpart();
+        if (partner == null || partner.role() != GatewayRole.HUB) return null;
+
+        HubGatewayBlockEntity hub = IItemStorageTarget.hubAt(serverLevel.getServer(), partner.where());
+        if (hub == null) return null;
+
+        return hub.requestFromEdge(requestId, item, amount);
+    }
+
+    /**
+     * What the hub can currently supply, for the edge's stock search.
+     *
+     * <p>Display only: it is a view of another network's live state, and the hub re-decides every
+     * order regardless of what this said.
+     */
+    @Nullable
+    public com.logistics.pipe.remote.RemoteStockLookup stockLookup() {
+        if (!(level instanceof ServerLevel serverLevel)) return null;
+        var partner = counterpart();
+        if (partner == null || partner.role() != GatewayRole.HUB) return null;
+
+        HubGatewayBlockEntity hub = IItemStorageTarget.hubAt(serverLevel.getServer(), partner.where());
+        return hub == null ? null : hub.stockLookup();
     }
 
     // ==================== Lifecycle hooks ====================

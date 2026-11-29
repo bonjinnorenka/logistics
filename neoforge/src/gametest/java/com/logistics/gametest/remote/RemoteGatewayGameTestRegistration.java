@@ -129,4 +129,11 @@ public final class RemoteGatewayGameTestRegistration {
     public static void testFullCentralChestRecoversWhenEmptied(GameTestHelper context) {
         RemoteGatewayGameTestBody.testFullCentralChestRecoversWhenEmptied(context);
     }
+
+
+
+
+
+
+
 }

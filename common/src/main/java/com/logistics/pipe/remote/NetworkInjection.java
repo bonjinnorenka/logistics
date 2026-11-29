@@ -66,7 +66,7 @@ public final class NetworkInjection {
             return Result.refused("gateway is not attached to a logistics network");
         }
 
-        PipeBlockEntity pipe = injectionPipe(level, gatewayPos);
+        PipeBlockEntity pipe = adjacentPipe(level, gatewayPos);
         if (pipe == null) return Result.refused("no adjacent pipe to accept the item");
 
         Direction pipeFace = faceToward(pipe.getBlockPos(), gatewayPos);
@@ -109,7 +109,7 @@ public final class NetworkInjection {
     /** Whether the gateway currently has somewhere to inject into. */
     public static boolean canInject(@Nullable ServerLevel level, BlockPos gatewayPos) {
         return level != null
-                && injectionPipe(level, gatewayPos) != null
+                && adjacentPipe(level, gatewayPos) != null
                 && GatewayNetworkResolver.resolve(level, gatewayPos).isConnected();
     }
 
@@ -120,20 +120,23 @@ public final class NetworkInjection {
      * predict which pipe is used when a gateway touches several.
      */
     @Nullable
-    private static PipeBlockEntity injectionPipe(ServerLevel level, BlockPos gatewayPos) {
+    public static PipeBlockEntity adjacentPipe(ServerLevel level, BlockPos gatewayPos) {
+        PipeBlockEntity withoutNetwork = null;
         for (Direction direction : Direction.values()) {
             BlockPos neighbor = gatewayPos.relative(direction);
             if (!level.hasChunkAt(neighbor)) continue;
             if (!(level.getBlockEntity(neighbor) instanceof PipeBlockEntity pipe)) continue;
             if (pipe.getCachedConnectionType(direction.getOpposite()) == PipeConnection.Type.NONE) continue;
-            return pipe;
+            if (pipe.getNetwork() != null) return pipe;
+            // A pipe that has not formed its network yet is a poor choice when another is ready.
+            if (withoutNetwork == null) withoutNetwork = pipe;
         }
-        return null;
+        return withoutNetwork;
     }
 
     /** The direction from {@code fromPos} to an orthogonally adjacent {@code toPos}. */
     @Nullable
-    private static Direction faceToward(BlockPos fromPos, BlockPos toPos) {
+    public static Direction faceToward(BlockPos fromPos, BlockPos toPos) {
         for (Direction direction : Direction.values()) {
             if (fromPos.relative(direction).equals(toPos)) return direction;
         }
