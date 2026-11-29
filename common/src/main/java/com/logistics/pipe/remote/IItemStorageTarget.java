@@ -1,0 +1,78 @@
+package com.logistics.pipe.remote;
+
+import com.logistics.core.lib.block.capability.HasItemStorage;
+import com.logistics.pipe.remote.entity.AbstractGatewayBlockEntity;
+import com.logistics.core.lib.storage.IItemStorage;
+import com.logistics.core.lib.storage.ItemStorageLookup;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import org.jetbrains.annotations.Nullable;
+
+/**
+ * The partner end of a link, reached by dimension + position, as somewhere to insert items.
+ *
+ * <p>Resolution is re-done on every use and never cached. A gateway can be unloaded, broken or
+ * replaced between ticks, and a cached reference would keep handing items to a block entity that is
+ * no longer in the world — which loses them, because the insert would "succeed" against a detached
+ * object.
+ *
+ * <p>No loader API is involved: {@code ServerLevel#getServer()} and
+ * {@code MinecraftServer#getAllLevels()} are vanilla, so this stays in common.
+ */
+public final class IItemStorageTarget {
+
+    private final GatewayPos where;
+
+    private IItemStorageTarget(GatewayPos where) {
+        this.where = where;
+    }
+
+    /**
+     * Resolve the gateway at {@code where}, or {@code null} when its dimension is unknown, its chunk
+     * is not loaded, or nothing is there.
+     *
+     * <p>A null result is normal and means "not reachable right now"; callers hold their items.
+     */
+    @Nullable
+    public static IItemStorageTarget resolve(@Nullable MinecraftServer server, GatewayPos where) {
+        ServerLevel level = levelOn(server, where);
+        if (level == null || !level.hasChunkAt(where.pos())) return null;
+        if (!(level.getBlockEntity(where.pos()) instanceof AbstractGatewayBlockEntity)) return null;
+        return new IItemStorageTarget(where);
+    }
+
+    /**
+     * Insert as much of {@code stack} as the partner will take right now.
+     *
+     * <p>Partial acceptance is expected: the caller keeps whatever was not taken. An unloaded or
+     * removed partner returns 0 rather than throwing, because that is an everyday condition.
+     */
+    public long insert(MinecraftServer server, ItemStack stack) {
+        ServerLevel level = levelOn(server, where);
+        if (level == null || !level.hasChunkAt(where.pos())) return 0;
+
+        BlockEntity be = level.getBlockEntity(where.pos());
+        if (!(be instanceof HasItemStorage holder)) return 0;
+
+        IItemStorage storage = holder.itemStorage(null);
+        if (storage == null) return 0;
+
+        return storage.insert(ItemStorageLookup.of(stack), stack.getCount(), false);
+    }
+
+    public GatewayPos where() {
+        return where;
+    }
+
+    /** The level named by {@code where}, matched on dimension key, or {@code null} when not loaded. */
+    @Nullable
+    public static ServerLevel levelOn(@Nullable MinecraftServer server, GatewayPos where) {
+        if (server == null) return null;
+        for (ServerLevel level : server.getAllLevels()) {
+            if (level.dimension().location().equals(where.dimension())) return level;
+        }
+        return null;
+    }
+}

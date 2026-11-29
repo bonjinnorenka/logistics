@@ -380,6 +380,8 @@
   "block.logistics.power.stirling_engine": "Stirling Engine",
   "block.logistics.power.reaction_engine": "Reaction Engine",
   "block.logistics.power.magmatic_engine": "Magmatic Engine",
+  "block.logistics.pipe.hub_gateway": "Hub Gateway",
+  "block.logistics.pipe.edge_gateway": "Edge Gateway",
   "block.logistics.power.steam_engine": "Steam Engine",
   "block.logistics.power.fuel_engine": "Fuel Engine",
   "block.logistics.power.creative_engine": "Creative Engine",

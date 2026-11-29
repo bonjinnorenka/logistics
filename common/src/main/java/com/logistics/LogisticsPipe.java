@@ -19,6 +19,11 @@ import com.logistics.pipe.block.PipeBlock;
 import com.logistics.pipe.block.PowerJunctionBlock;
 import com.logistics.pipe.block.entity.FluidPipeBlockEntity;
 import com.logistics.pipe.block.entity.GlassTankBlockEntity;
+import com.logistics.pipe.remote.block.EdgeGatewayBlock;
+import com.logistics.pipe.remote.block.HubGatewayBlock;
+import com.logistics.pipe.remote.entity.AbstractGatewayBlockEntity;
+import com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity;
+import com.logistics.pipe.remote.entity.HubGatewayBlockEntity;
 import com.logistics.pipe.block.entity.PipeBlockEntity;
 import com.logistics.pipe.block.entity.PowerJunctionBlockEntity;
 import com.logistics.pipe.item.FluidPipeBlockItem;
@@ -290,6 +295,8 @@ public final class LogisticsPipe extends LogisticsMod implements DomainBootstrap
         public static Block VOID_FLUID_PIPE;
         public static Block BYPASS_FLUID_PIPE;
         public static Block GLASS_TANK;
+        public static Block HUB_GATEWAY;
+        public static Block EDGE_GATEWAY;
 
         /** Map color stays NONE — a pipe is a thin tube, and drawing it would hide the ground. */
         private static Block.Properties pipeProps(Block.Properties props) {
@@ -383,6 +390,14 @@ public final class LogisticsPipe extends LogisticsMod implements DomainBootstrap
                 props -> new FluidPipeBlock(pipeProps(props), PipeTypes.BYPASS_FLUID_PIPE), FluidPipeBlockItem::new);
             GLASS_TANK = INSTANCE.registerBlockWithItem("glass_tank",
                 props -> new GlassTankBlock(tankProps(props)), GlassTankBlockItem::new);
+
+            // Remote gateways: solid machines, not pipes, so they cap a network instead of joining it.
+            HUB_GATEWAY = INSTANCE.registerBlockWithItem("hub_gateway",
+                props -> new HubGatewayBlock(props.mapColor(MapColor.METAL)
+                    .strength(3.0f).sound(SoundType.METAL).requiresCorrectToolForDrops()));
+            EDGE_GATEWAY = INSTANCE.registerBlockWithItem("edge_gateway",
+                props -> new EdgeGatewayBlock(props.mapColor(MapColor.METAL)
+                    .strength(3.0f).sound(SoundType.METAL).requiresCorrectToolForDrops()));
         }
     }
 
@@ -504,6 +519,7 @@ public final class LogisticsPipe extends LogisticsMod implements DomainBootstrap
         public static BlockEntityType<PowerJunctionBlockEntity> POWER_JUNCTION_BLOCK_ENTITY;
         public static BlockEntityType<FluidPipeBlockEntity> FLUID_PIPE_BLOCK_ENTITY;
         public static BlockEntityType<GlassTankBlockEntity> GLASS_TANK_BLOCK_ENTITY;
+        public static BlockEntityType<AbstractGatewayBlockEntity> REMOTE_GATEWAY_BLOCK_ENTITY;
 
         private ENTITY() {}
 
@@ -517,6 +533,12 @@ public final class LogisticsPipe extends LogisticsMod implements DomainBootstrap
                 BLOCK.VOID_FLUID_PIPE, BLOCK.BYPASS_FLUID_PIPE);
             GLASS_TANK_BLOCK_ENTITY = INSTANCE.registerBlockEntity("glass_tank",
                 GlassTankBlockEntity::new, BLOCK.GLASS_TANK);
+            // One entity type for both ends; the block decides which subclass it creates.
+            REMOTE_GATEWAY_BLOCK_ENTITY = INSTANCE.registerBlockEntity("remote_gateway",
+                (pos, state) -> state.getBlock() instanceof HubGatewayBlock
+                        ? new HubGatewayBlockEntity(pos, state)
+                        : new EdgeGatewayBlockEntity(pos, state),
+                BLOCK.HUB_GATEWAY, BLOCK.EDGE_GATEWAY);
             PIPE_BLOCK_ENTITY = INSTANCE.registerBlockEntity("pipe",
                 PipeBlockEntity::new,
                 BLOCK.STONE_TRANSPORT_PIPE,
@@ -670,6 +692,8 @@ public final class LogisticsPipe extends LogisticsMod implements DomainBootstrap
             TAB.add(BLOCK.FLUID_SUPPLIER_LOGISTICS_PIPE);
             TAB.add(BLOCK.CRAFTING_LOGISTICS_PIPE);
             TAB.add(BLOCK.PROCESS_LOGISTICS_PIPE);
+            TAB.add(BLOCK.HUB_GATEWAY);
+            TAB.add(BLOCK.EDGE_GATEWAY);
             TAB.add(BLOCK.SATELLITE_LOGISTICS_PIPE);
             TAB.add(BLOCK.CHASSIS_LOGISTICS_PIPE_MK1);
             TAB.add(BLOCK.CHASSIS_LOGISTICS_PIPE_MK2);
