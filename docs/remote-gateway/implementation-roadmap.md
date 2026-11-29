@@ -11,12 +11,19 @@
 | 項目 | 値 |
 |---|---|
 | ベースコミット | `55a6c89a468fae1924510365d51f2bf384092aab`（`upstream/mc/1.21.1`） |
-| 作業ブランチ | `mc/1.21.1-remote`（独自開発）/ `docs/remote-gateway-research`（調査資料） |
+| 作業ブランチ | `mc/1.21.1-remote`（独自開発）/ `remote-gateway-research`（調査資料） |
 | 上流追従ブランチ | `mc/1.21.1`（`upstream/mc/1.21.1` を tracking） |
 | ビルド | JDK 21（Temurin 21.0.13.1+2）+ Gradle 9.9.2 wrapper |
 | ベースライン | `:neoforge:build` 成功 / `unitTest` 2,560 件中 12 件は並列 fork 由来の flaky / GameTest 363/363 |
 | 設計制約 | 上流ファイルは「登録追記」と「リソース追加」のみ。`pipe/network` と `core/lib/network` は無変更 |
 | 対象ローダー | NeoForge のみ動作保証。Fabric はビルド確認のみ（`remapJar` 成功を確認済み） |
+
+> **ブランチ名について（判断記録）:** 当初の予定名 `docs/remote-gateway-research` は、
+> リポジトリが上流由来の **`docs` ブランチ**（プレイヤー wiki の管理用）を既に持つため、
+> Git の ref 名前空間の制約で同一リモートに共存できない（`directory file conflict`。
+> `refs/heads/docs` と `refs/heads/docs/...` は同時に存在できない）。
+> 既存ブランチを変更しない方針を優先し、**ローカル・fork とも `remote-gateway-research`** に統一した。
+> 既存の `docs` ブランチには一切変更を加えていない。
 
 ---
 
