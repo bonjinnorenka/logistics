@@ -118,9 +118,13 @@ public class RemoteGatewayGameTest {
         RemoteGatewayGameTestBody.testFullCentralChestRecoversWhenEmptied(context);
     }
 
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 200)
+    public void testStepAProviderToRequesterToChest(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testStepAProviderToRequesterToChest(context);
+    }
 
-
-
-
-
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 200)
+    public void testStepBProviderToRequesterToHub(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testStepBProviderToRequesterToHub(context);
+    }
 }

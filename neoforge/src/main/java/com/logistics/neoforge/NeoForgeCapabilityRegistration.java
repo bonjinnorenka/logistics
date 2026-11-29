@@ -93,6 +93,9 @@ public final class NeoForgeCapabilityRegistration {
         registerItems(event, LogisticsPower.ENTITY.REACTION_ENGINE_BLOCK_ENTITY);
         registerItems(event, LogisticsPower.ENTITY.STEAM_ENGINE_BLOCK_ENTITY);
         registerItems(event, LogisticsPipe.ENTITY.PIPE_BLOCK_ENTITY);
+        // Gateways terminate a route: pipes deliver ordered goods into them, and the hub deposits
+        // what an edge sent. Without the capability the network cannot see them and drops the goods.
+        registerItems(event, LogisticsPipe.ENTITY.REMOTE_GATEWAY_BLOCK_ENTITY);
         registerItems(event, LogisticsAutomation.ENTITY.KILN_BLOCK_ENTITY);
         registerItems(event, LogisticsAutomation.ENTITY.SAWMILL_BLOCK_ENTITY);
         registerItems(event, LogisticsAutomation.ENTITY.ALLOY_SMELTER_BLOCK_ENTITY);

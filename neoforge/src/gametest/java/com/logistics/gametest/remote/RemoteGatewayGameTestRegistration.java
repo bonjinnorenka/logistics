@@ -130,10 +130,13 @@ public final class RemoteGatewayGameTestRegistration {
         RemoteGatewayGameTestBody.testFullCentralChestRecoversWhenEmptied(context);
     }
 
+    @GameTest(template = "empty", timeoutTicks = 200)
+    public static void testStepAProviderToRequesterToChest(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testStepAProviderToRequesterToChest(context);
+    }
 
-
-
-
-
-
+    @GameTest(template = "empty", timeoutTicks = 200)
+    public static void testStepBProviderToRequesterToHub(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testStepBProviderToRequesterToHub(context);
+    }
 }

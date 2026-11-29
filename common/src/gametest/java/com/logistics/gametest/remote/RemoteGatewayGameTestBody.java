@@ -1005,6 +1005,128 @@ public class RemoteGatewayGameTestBody {
     }
 
 
+
+    // ==================== Phase 4: delivery path isolation (A, B, C) ====================
+
+
+    /** A module instance on the pipe at {@code pos}. */
+    private static <T extends com.logistics.core.lib.pipe.Module> T moduleAt(
+            GameTestHelper context, BlockPos pos, Class<T> type) {
+        var entity = (com.logistics.pipe.block.entity.PipeBlockEntity) context.getBlockEntity(pos);
+        if (!(entity.getBlockState().getBlock() instanceof com.logistics.pipe.block.PipeBlock block)
+                || block.getPipe() == null) {
+            throw new IllegalStateException("no pipe at " + pos);
+        }
+        T module = block.getPipe().getModule(type, entity);
+        if (module == null) throw new IllegalStateException(type.getSimpleName() + " missing at " + pos);
+        return module;
+    }
+
+    /** A pipe context for the pipe at {@code pos}. */
+    private static com.logistics.core.lib.pipe.PipeContext ctxAt(GameTestHelper context, BlockPos pos) {
+        return ((com.logistics.pipe.block.entity.PipeBlockEntity) context.getBlockEntity(pos)).createContext();
+    }
+
+    /**
+     * Total items a gateway holds, plus item entities nearby — the accounting used to prove that
+     * nothing vanished between two points in the chain.
+     */
+    private static long heldTotalOf(AbstractGatewayBlockEntity gateway) {
+        return gateway.heldTotal();
+    }
+
+    /** Items on the ground near {@code pos}, counted so a "dropped" delivery cannot look like success. */
+    private static int groundItems(GameTestHelper context, BlockPos pos) {
+        return countItemEntitiesNear(context, pos, 8.0);
+    }
+
+    /**
+     * Step A: a plain Requester pipe fed by a Provider pulls into its adjacent chest.
+     *
+     * <p>Establishes that the stock order machinery works at all in this test harness, so later
+     * failures can be attributed to the gateway rather than to the network.
+     */
+    public static void testStepAProviderToRequesterToChest(GameTestHelper context) {
+        BlockPos sourceChest = new BlockPos(0, Y, 0);
+        BlockPos providerPos = new BlockPos(1, Y, 0);
+        BlockPos requesterPos = new BlockPos(2, Y, 0);
+        BlockPos destChest = new BlockPos(2, Y, 1);
+
+        context.setBlock(sourceChest, Blocks.CHEST);
+        context.setBlock(providerPos, LogisticsPipe.BLOCK.PROVIDER_LOGISTICS_PIPE);
+        context.setBlock(requesterPos, LogisticsPipe.BLOCK.REQUESTER_LOGISTICS_PIPE);
+        context.setBlock(destChest, Blocks.CHEST);
+        placeChargedJunction(context, new BlockPos(1, Y, 1));
+
+        context.runAfterDelay(3, () -> {
+            if (context.getBlockEntity(sourceChest) instanceof ChestBlockEntity chest) {
+                chest.setItem(0, new ItemStack(Items.DIAMOND, 8));
+            }
+            com.logistics.pipe.modules.RequesterModule requester = moduleAt(context, requesterPos,
+                    com.logistics.pipe.modules.RequesterModule.class);
+            requester.setRequestConfig(ctxAt(context, requesterPos), 0, "minecraft:diamond", 5);
+        });
+
+        context.succeedWhen(() -> {
+            int inChest = countInChest(context, destChest, Items.DIAMOND);
+            if (inChest < 5) {
+                context.assertTrue(false, "step A: expected 5 diamonds in the chest, found " + inChest
+                        + " source=" + countInChest(context, sourceChest, Items.DIAMOND)
+                        + " ground=" + groundItems(context, requesterPos));
+            }
+        });
+    }
+
+    /**
+     * Step B: the same chain, but the Requester delivers into a Hub gateway instead of a chest.
+     *
+     * <p>The hub gateway must be the Requester's only inventory neighbour, because the module picks
+     * its first inventory face.
+     */
+    public static void testStepBProviderToRequesterToHub(GameTestHelper context) {
+        BlockPos sourceChest = new BlockPos(0, Y, 0);
+        BlockPos providerPos = new BlockPos(1, Y, 0);
+        BlockPos requesterPos = new BlockPos(2, Y, 0);
+        BlockPos hubPos = new BlockPos(3, Y, 0);
+
+        context.setBlock(sourceChest, Blocks.CHEST);
+        context.setBlock(providerPos, LogisticsPipe.BLOCK.PROVIDER_LOGISTICS_PIPE);
+        context.setBlock(requesterPos, LogisticsPipe.BLOCK.REQUESTER_LOGISTICS_PIPE);
+        context.setBlock(hubPos, LogisticsPipe.BLOCK.HUB_GATEWAY);
+        placeChargedJunction(context, new BlockPos(1, Y, 1));
+
+        context.runAfterDelay(3, () -> {
+            if (context.getBlockEntity(sourceChest) instanceof ChestBlockEntity chest) {
+                chest.setItem(0, new ItemStack(Items.DIAMOND, 8));
+            }
+            com.logistics.pipe.modules.RequesterModule requester = moduleAt(context, requesterPos,
+                    com.logistics.pipe.modules.RequesterModule.class);
+            requester.setRequestConfig(ctxAt(context, requesterPos), 0, "minecraft:diamond", 5);
+        });
+
+        context.succeedWhen(() -> {
+            AbstractGatewayBlockEntity hub = gatewayAt(context, hubPos);
+            if (hub != null && heldTotalOf(hub) >= 5) return;
+
+            long held = hub == null ? -1 : heldTotalOf(hub);
+            context.assertTrue(false, "step B: hub should hold 5, holds " + held
+                    + " source=" + countInChest(context, sourceChest, Items.DIAMOND)
+                    + " ground=" + groundItems(context, requesterPos)
+                    + " requesterDir=" + requesterDirOf(context, requesterPos));
+        });
+    }
+
+    /** The inventory face the requester chose, for diagnosing a delivery going elsewhere. */
+    private static String requesterDirOf(GameTestHelper context, BlockPos pos) {
+        try {
+            var module = moduleAt(context, pos, com.logistics.pipe.modules.RequesterModule.class);
+            var tag = ctxAt(context, pos).getCompoundTag(module, "requester_direction");
+            return tag.toString();
+        } catch (RuntimeException e) {
+            return "n/a";
+        }
+    }
+
     // ==================== Phase 2: transfer ====================
 
     /**
