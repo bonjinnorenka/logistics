@@ -313,12 +313,46 @@ public class HubGatewayBlockEntity extends AbstractGatewayBlockEntity {
 
     /** Move order-slot stock that no open order is waiting for into the deposit slots. */
     private void releaseOrphanedOrderGoods() {
+        var partner = counterpart();
+        if (partner == null || partner.role() != GatewayRole.EDGE) {
+            // No edge to serve: nothing in the order slots is owed to anyone.
+            releaseUnclaimed();
+            return;
+        }
+
+        // Count what the EDGE is still owed, not what the hub has yet to receive: goods can arrive
+        // here while the branch is full, and those are still owed to it. Cargo already in the
+        // buffer counts too, or it would be released and then shipped as well.
         for (int slot = 0; slot < orderSlots.getContainerSize(); slot++) {
             ItemStack stack = orderSlots.getItem(slot);
             if (stack.isEmpty()) continue;
-            if (orders.outstandingAtHubFor(ItemStorageLookup.of(stack)) > 0) continue;
 
-            long moved = depositSlotStorage.insert(ItemStorageLookup.of(stack), stack.getCount(), false);
+            var key = ItemStorageLookup.of(stack);
+            long owedToEdge = orders.outstandingToEdgeFor(key);
+            long alreadyCrossing = getBuffer().totalFor(where(), partner.where(), key);
+            long stillOwed = Math.max(0, owedToEdge - alreadyCrossing);
+            // Keep what is still owed; only the excess may go back to central storage.
+            long excess = stack.getCount() - stillOwed;
+            if (excess <= 0) continue;
+
+            int release = (int) Math.min(excess, stack.getCount());
+            long moved = depositSlotStorage.insert(
+                    ItemStorageLookup.of(stack.copyWithCount(release)), release, false);
+            takeFromSlot(orderSlots, slot, moved);
+        }
+    }
+
+    /** Release order-slot items that no order claims, for when no edge is paired. */
+    private void releaseUnclaimed() {
+        for (int slot = 0; slot < orderSlots.getContainerSize(); slot++) {
+            ItemStack stack = orderSlots.getItem(slot);
+            if (stack.isEmpty()) continue;
+            var key = ItemStorageLookup.of(stack);
+            long stillOwed = orders.outstandingToEdgeFor(key);
+            long excess = stack.getCount() - stillOwed;
+            if (excess <= 0) continue;
+            int release = (int) Math.min(excess, stack.getCount());
+            long moved = depositSlotStorage.insert(key, release, false);
             takeFromSlot(orderSlots, slot, moved);
         }
     }

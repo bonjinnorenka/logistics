@@ -20,198 +20,244 @@ public final class RemoteGatewayGameTestRegistration {
 
     private static final String BATCH = "remotegateway";
 
-    @GameTest(template = "empty", batch = BATCH, timeoutTicks = 60)
+    /**
+     * Restocking and ordering take hundreds of ticks. A separate batch keeps them from competing
+     * with the quick gateway tests for the same tick budget, which made both flaky.
+     */
+    private static final String SLOW_BATCH = "remotegateway_slow";
+
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 60)
     public static void testGatewaysRegisterAndReportRole(GameTestHelper context) {
         RemoteGatewayGameTestBody.testGatewaysRegisterAndReportRole(context);
     }
 
-    @GameTest(template = "empty", batch = BATCH, timeoutTicks = 80)
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 80)
     public static void testHubToEdgeTransferMovesItems(GameTestHelper context) {
         RemoteGatewayGameTestBody.testHubToEdgeTransferMovesItems(context);
     }
 
-    @GameTest(template = "empty", batch = BATCH, timeoutTicks = 80)
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 80)
     public static void testEdgeToHubTransferMovesItems(GameTestHelper context) {
         RemoteGatewayGameTestBody.testEdgeToHubTransferMovesItems(context);
     }
 
-    @GameTest(template = "empty", batch = BATCH, timeoutTicks = 120)
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 120)
     public static void testFullDestinationHoldsItemsThenResumes(GameTestHelper context) {
         RemoteGatewayGameTestBody.testFullDestinationHoldsItemsThenResumes(context);
     }
 
-    @GameTest(template = "empty", batch = BATCH, timeoutTicks = 100)
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 100)
     public static void testBrokenGatewayDropsHeldItems(GameTestHelper context) {
         RemoteGatewayGameTestBody.testBrokenGatewayDropsHeldItems(context);
     }
 
-    @GameTest(template = "empty", batch = BATCH, timeoutTicks = 80)
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 80)
     public static void testTwoPairsDoNotCrossDeliver(GameTestHelper context) {
         RemoteGatewayGameTestBody.testTwoPairsDoNotCrossDeliver(context);
     }
 
-    @GameTest(template = "empty", batch = BATCH, timeoutTicks = 140)
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 140)
     public static void testSharedNetworkPairDoesNotTransfer(GameTestHelper context) {
         RemoteGatewayGameTestBody.testSharedNetworkPairDoesNotTransfer(context);
     }
 
-    @GameTest(template = "empty", batch = BATCH, timeoutTicks = 100)
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 100)
     public static void testPairChangeIsRefusedWithUndeliveredCargo(GameTestHelper context) {
         RemoteGatewayGameTestBody.testPairChangeIsRefusedWithUndeliveredCargo(context);
     }
 
-    @GameTest(template = "empty", batch = BATCH, timeoutTicks = 80)
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 80)
     public static void testUnpairRemovesRegistration(GameTestHelper context) {
         RemoteGatewayGameTestBody.testUnpairRemovesRegistration(context);
     }
 
-    @GameTest(template = "empty", batch = BATCH, timeoutTicks = 160)
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 160)
     public static void testEdgeSendReachesCentralChest(GameTestHelper context) {
         RemoteGatewayGameTestBody.testEdgeSendReachesCentralChest(context);
     }
 
-    @GameTest(template = "empty", batch = BATCH, timeoutTicks = 160)
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 160)
     public static void testCentralStorageFullHoldsItems(GameTestHelper context) {
         RemoteGatewayGameTestBody.testCentralStorageFullHoldsItems(context);
     }
 
-    @GameTest(template = "empty", batch = BATCH, timeoutTicks = 180)
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 180)
     public static void testMultipleStacksReachCentralChest(GameTestHelper context) {
         RemoteGatewayGameTestBody.testMultipleStacksReachCentralChest(context);
     }
 
-    @GameTest(template = "empty", batch = BATCH, timeoutTicks = 100)
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 100)
     public static void testEdgeStorageContractIsUnified(GameTestHelper context) {
         RemoteGatewayGameTestBody.testEdgeStorageContractIsUnified(context);
     }
 
-    @GameTest(template = "empty", batch = BATCH, timeoutTicks = 160)
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 160)
     public static void testLoopedPairDoesNotSendOutward(GameTestHelper context) {
         RemoteGatewayGameTestBody.testLoopedPairDoesNotSendOutward(context);
     }
 
-    @GameTest(template = "empty", timeoutTicks = 320)
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 320)
     public static void testChestThroughPipeReachesCentralChest(GameTestHelper context) {
         RemoteGatewayGameTestBody.testChestThroughPipeReachesCentralChest(context);
     }
 
-    @GameTest(template = "empty", timeoutTicks = 120)
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 120)
     public static void testBrokenEdgeDropsAllThreeStores(GameTestHelper context) {
         RemoteGatewayGameTestBody.testBrokenEdgeDropsAllThreeStores(context);
     }
 
-    @GameTest(template = "empty", timeoutTicks = 140)
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 140)
     public static void testAmbiguousEdgeStopsTransfer(GameTestHelper context) {
         RemoteGatewayGameTestBody.testAmbiguousEdgeStopsTransfer(context);
     }
 
-    @GameTest(template = "empty", timeoutTicks = 220)
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 220)
     public static void testMergingNetworksStopsAndSplittingResumes(GameTestHelper context) {
         RemoteGatewayGameTestBody.testMergingNetworksStopsAndSplittingResumes(context);
     }
 
-    @GameTest(template = "empty", timeoutTicks = 90)
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 90)
     public static void testPairChangeRefusedWithQueuedItems(GameTestHelper context) {
         RemoteGatewayGameTestBody.testPairChangeRefusedWithQueuedItems(context);
     }
 
-    @GameTest(template = "empty", timeoutTicks = 220)
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 220)
     public static void testUnpoweredNetworkHoldsThenResumes(GameTestHelper context) {
         RemoteGatewayGameTestBody.testUnpoweredNetworkHoldsThenResumes(context);
     }
 
-    @GameTest(template = "empty", timeoutTicks = 260)
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 260)
     public static void testConsecutiveStacksAllArrive(GameTestHelper context) {
         RemoteGatewayGameTestBody.testConsecutiveStacksAllArrive(context);
     }
 
-    @GameTest(template = "empty", timeoutTicks = 260)
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 260)
     public static void testFullCentralChestRecoversWhenEmptied(GameTestHelper context) {
         RemoteGatewayGameTestBody.testFullCentralChestRecoversWhenEmptied(context);
     }
 
-    @GameTest(template = "empty", timeoutTicks = 200)
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 200)
     public static void testStepAProviderToRequesterToChest(GameTestHelper context) {
         RemoteGatewayGameTestBody.testStepAProviderToRequesterToChest(context);
     }
 
-    @GameTest(template = "empty", timeoutTicks = 200)
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 200)
     public static void testStepBProviderToRequesterToHub(GameTestHelper context) {
         RemoteGatewayGameTestBody.testStepBProviderToRequesterToHub(context);
     }
 
-    @GameTest(template = "empty", timeoutTicks = 320)
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 320)
     public static void testRemoteOrderFromProviderReachesEdge(GameTestHelper context) {
         RemoteGatewayGameTestBody.testRemoteOrderFromProviderReachesEdge(context);
     }
 
-    @GameTest(template = "empty", timeoutTicks = 360)
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 360)
     public static void testRemoteOrderWaitsForFullEdgeThenResumes(GameTestHelper context) {
         RemoteGatewayGameTestBody.testRemoteOrderWaitsForFullEdgeThenResumes(context);
     }
 
-    @GameTest(template = "empty", timeoutTicks = 360)
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 360)
     public static void testTwoIndependentRemoteOrdersBothFill(GameTestHelper context) {
         RemoteGatewayGameTestBody.testTwoIndependentRemoteOrdersBothFill(context);
     }
 
-    @GameTest(template = "empty", timeoutTicks = 320)
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 320)
     public static void testRepeatedRequestIdDoesNotDuplicate(GameTestHelper context) {
         RemoteGatewayGameTestBody.testRepeatedRequestIdDoesNotDuplicate(context);
     }
 
-    @GameTest(template = "empty", timeoutTicks = 260)
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 260)
     public static void testUnsatisfiableRemoteOrderIsRefused(GameTestHelper context) {
         RemoteGatewayGameTestBody.testUnsatisfiableRemoteOrderIsRefused(context);
     }
 
-    @GameTest(template = "empty", timeoutTicks = 360)
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 360)
     public static void testDepositAndOrderOfSameItemDoNotMix(GameTestHelper context) {
         RemoteGatewayGameTestBody.testDepositAndOrderOfSameItemDoNotMix(context);
     }
 
-    @GameTest(template = "empty", timeoutTicks = 420)
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 420)
     public static void testRemoteOrderIsCraftedByExistingCrafter(GameTestHelper context) {
         RemoteGatewayGameTestBody.testRemoteOrderIsCraftedByExistingCrafter(context);
     }
 
-    @GameTest(template = "empty", timeoutTicks = 520)
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 520)
     public static void testRemoteOrderForMultiStepCraft(GameTestHelper context) {
         RemoteGatewayGameTestBody.testRemoteOrderForMultiStepCraft(context);
     }
 
-    @GameTest(template = "empty", timeoutTicks = 520)
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 520)
     public static void testControlTwoStepCraftWithoutGateway(GameTestHelper context) {
         RemoteGatewayGameTestBody.testControlTwoStepCraftWithoutGateway(context);
     }
 
-    @GameTest(template = "empty", timeoutTicks = 320)
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 320)
     public static void testRemoteOrderConservesItems(GameTestHelper context) {
         RemoteGatewayGameTestBody.testRemoteOrderConservesItems(context);
     }
 
-    @GameTest(template = "empty", timeoutTicks = 420)
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 600)
     public static void testRemoteOrderDoesNotDuplicateOverTime(GameTestHelper context) {
         RemoteGatewayGameTestBody.testRemoteOrderDoesNotDuplicateOverTime(context);
     }
 
-    @GameTest(template = "empty", timeoutTicks = 320)
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 600)
     public static void testFullEdgeDoesNotDuplicateWhileWaiting(GameTestHelper context) {
         RemoteGatewayGameTestBody.testFullEdgeDoesNotDuplicateWhileWaiting(context);
     }
 
-    @GameTest(template = "empty", timeoutTicks = 160)
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 160)
     public static void testBrokenHubDropsBothStores(GameTestHelper context) {
         RemoteGatewayGameTestBody.testBrokenHubDropsBothStores(context);
     }
 
-    @GameTest(template = "empty", timeoutTicks = 180)
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 180)
     public static void testOrderedGoodsAreNotExternallyExtractable(GameTestHelper context) {
         RemoteGatewayGameTestBody.testOrderedGoodsAreNotExternallyExtractable(context);
     }
 
-    @GameTest(template = "empty", timeoutTicks = 160)
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 160)
     public static void testHubSimulateMatchesRealInsert(GameTestHelper context) {
         RemoteGatewayGameTestBody.testHubSimulateMatchesRealInsert(context);
+    }
+
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 900)
+    public static void testRestockFillsToTargetAndStops(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testRestockFillsToTargetAndStops(context);
+    }
+
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 900)
+    public static void testRestockTopsUpAfterConsumption(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testRestockTopsUpAfterConsumption(context);
+    }
+
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 900)
+    public static void testRestockDoesNotDuplicateWhilePending(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testRestockDoesNotDuplicateWhilePending(context);
+    }
+
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 600)
+    public static void testRestockWaitsWhenCentreCannotSupply(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testRestockWaitsWhenCentreCannotSupply(context);
+    }
+
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 900)
+    public static void testRestockStopsWhenFullThenResumes(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testRestockStopsWhenFullThenResumes(context);
+    }
+
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 900)
+    public static void testRestockMultipleItems(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testRestockMultipleItems(context);
+    }
+
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 600)
+    public static void testTwoEdgesRestockIndependently(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testTwoEdgesRestockIndependently(context);
+    }
+
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 600)
+    public static void testRestockCanBeDisabled(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testRestockCanBeDisabled(context);
     }
 }

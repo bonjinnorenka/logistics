@@ -202,4 +202,44 @@ public class RemoteGatewayGameTest {
     public void testHubSimulateMatchesRealInsert(GameTestHelper context) {
         RemoteGatewayGameTestBody.testHubSimulateMatchesRealInsert(context);
     }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 520)
+    public void testRestockFillsToTargetAndStops(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testRestockFillsToTargetAndStops(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 560)
+    public void testRestockTopsUpAfterConsumption(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testRestockTopsUpAfterConsumption(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 420)
+    public void testRestockDoesNotDuplicateWhilePending(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testRestockDoesNotDuplicateWhilePending(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 320)
+    public void testRestockWaitsWhenCentreCannotSupply(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testRestockWaitsWhenCentreCannotSupply(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 420)
+    public void testRestockStopsWhenFullThenResumes(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testRestockStopsWhenFullThenResumes(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 480)
+    public void testRestockMultipleItems(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testRestockMultipleItems(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 300)
+    public void testTwoEdgesRestockIndependently(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testTwoEdgesRestockIndependently(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 320)
+    public void testRestockCanBeDisabled(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testRestockCanBeDisabled(context);
+    }
 }

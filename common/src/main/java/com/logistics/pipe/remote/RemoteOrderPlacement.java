@@ -83,7 +83,7 @@ public final class RemoteOrderPlacement {
 
         // FULL: the network delivers all of it or none, matching "an order is for a quantity".
         UUID orderId = network.placeOrder(key, amount, requester,
-                com.logistics.core.lib.network.FulfillmentMode.FULL);
+                com.logistics.core.lib.network.FulfillmentMode.PARTIAL);
         return new Result(Outcome.PLACED, orderId, null);
     }
 

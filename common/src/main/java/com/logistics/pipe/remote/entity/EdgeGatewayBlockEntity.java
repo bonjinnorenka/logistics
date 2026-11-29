@@ -42,11 +42,19 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity {
     /** How many stacks may leave for the hub per tick. */
     private static final int SEND_PER_TICK = 4;
 
+    private static final String TAG_RESTOCK = "restock";
+
     private final EdgeSendQueue sendQueue = new EdgeSendQueue();
+    private final com.logistics.pipe.remote.RemoteRestockConfig restock =
+            new com.logistics.pipe.remote.RemoteRestockConfig();
+
+    /** Round-robin cursor so one setting is examined per interval, not all of them. */
+    private int restockCursor;
 
     public EdgeGatewayBlockEntity(BlockPos pos, BlockState state) {
         super(pos, state);
         sendQueue.onChange(this::setChanged);
+        restock.onChange(this::setChanged);
     }
 
     @Override
@@ -121,7 +129,12 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity {
     @Override
     protected long acceptInbound(ItemStack stack) {
         long accepted = super.acceptInbound(stack);
-        if (accepted > 0) reportDeliveryToHub(stack, accepted);
+        if (accepted > 0) {
+            // The goods are here now, so they are local stock — the pending figure falls by the
+            // same amount, which is what stops the shortfall being ordered a second time.
+            restock.recordArrival(ItemStorageLookup.of(stack), accepted);
+            reportDeliveryToHub(stack, accepted);
+        }
         return accepted;
     }
 
@@ -177,6 +190,10 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity {
     protected void serverTickExtra() {
         if (!(level instanceof ServerLevel serverLevel)) return;
 
+        // Restocking runs first so an unusable link cannot also stop the outbound send loop from
+        // being reached; both then return early for the same reason.
+        tickRestock();
+
         GatewayPairRegistry.Endpoint partner = counterpart();
         if (partner == null) return;
 
@@ -204,6 +221,89 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity {
         }
     }
 
+    // ==================== Phase 5: automatic restocking ====================
+
+    /** The stocking rules for this branch. */
+    public com.logistics.pipe.remote.RemoteRestockConfig restock() {
+        return restock;
+    }
+
+    /**
+     * Examine at most one setting every {@link com.logistics.pipe.remote.RemoteRestocker#INTERVAL}
+     * ticks, taking them in turn.
+     *
+     * <p>Round-robin rather than "all settings each tick" keeps the cost flat whatever the table
+     * holds, and stops a large table from ordering everything at once.
+     */
+    private void tickRestock() {
+        if (!(level instanceof ServerLevel serverLevel)) return;
+        if (!restock.isEnabled() || restock.size() == 0) return;
+        if (serverLevel.getGameTime() % com.logistics.pipe.remote.RemoteRestocker.INTERVAL != 0) return;
+
+        var all = restock.settings();
+        restockCursor = Math.floorMod(restockCursor, all.size());
+        var setting = all.get(restockCursor);
+        restockCursor = (restockCursor + 1) % all.size();
+
+        // Countdown first: a setting waiting out a refusal is skipped this round.
+        if (setting.isWaiting()) {
+            restock.put(setting.tickCooldown());
+            return;
+        }
+
+        ItemStack item = setting.item().toStack(1);
+        long local = com.logistics.pipe.remote.RemoteRestocker.localStock(receivedInventory(), item);
+
+        // A pending figure only falls when goods actually land here. If the branch stays full for
+        // long enough that the order is cancelled, nothing is left to deliver and the figure would
+        // never clear — the stock would never be requested again. Confirm the order is still live
+        // before trusting it.
+        if (setting.requestId() != null && !orderStillLive(setting.requestId())) {
+            var itemKey = setting.item();
+            restock.put(setting.withRequest(null));
+            setting = restock.settings().stream()
+                    .filter(s -> s.item().equals(itemKey)).findFirst().orElse(setting);
+        }
+
+        long needed = setting.stillNeeded(local);
+        if (needed <= 0) return;
+
+        // A batch larger than the shortfall would over-stock the branch.
+        int amount = (int) Math.min(needed, Integer.MAX_VALUE);
+        var order = request(com.logistics.pipe.remote.RemoteRestocker.newRequestId(), item, amount);
+
+        if (order == null) {
+            // No hub to ask, or the link is not safe. Nothing is ordered and nothing is scheduled:
+            // the next interval simply tries again, so a restored connection resumes on its own.
+            return;
+        }
+        if (order.state() == com.logistics.pipe.remote.RemoteOrder.State.REJECTED) {
+            // The centre cannot supply it yet. Wait a while instead of asking every interval.
+            restock.put(setting.withCooldown(com.logistics.pipe.remote.RemoteRestocker.RETRY));
+            return;
+        }
+
+        // Record incrementally: goods can already have arrived by now, and assign-and-overwrite would
+        // resurrect a pending figure that no later arrival is left to clear.
+        restock.addPending(setting.item(), amount, order.requestId());
+    }
+
+    /** Whether the hub still considers this request open. */
+    private boolean orderStillLive(UUID requestId) {
+        if (!(level instanceof ServerLevel serverLevel)) return false;
+        var partner = counterpart();
+        if (partner == null || partner.role() != GatewayRole.HUB) return false;
+        HubGatewayBlockEntity hub = IItemStorageTarget.hubAt(serverLevel.getServer(), partner.where());
+        if (hub == null) return false;
+        var order = hub.orderBook().get(requestId);
+        return order != null && order.isOpen();
+    }
+
+    /** Forget in-flight restock orders, e.g. after the link was interrupted. */
+    public void forgetRestockOrders() {
+        restock.forgetPendingOrders();
+    }
+
     // ==================== Persistence ====================
 
     @Override
@@ -212,11 +312,15 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity {
         CompoundTag sendTag = new CompoundTag();
         sendQueue.save(sendTag, registries);
         tag.put(TAG_SEND, sendTag);
+        CompoundTag restockTag = new CompoundTag();
+        restock.save(restockTag, registries);
+        tag.put(TAG_RESTOCK, restockTag);
     }
 
     @Override
     protected void loadLogisticsData(CompoundTag tag, HolderLookup.Provider registries) {
         super.loadLogisticsData(tag, registries);
+        restock.load(tag.getCompound(TAG_RESTOCK), registries);
         int problems = sendQueue.load(tag.getCompound(TAG_SEND), registries);
         if (problems > 0) {
             com.logistics.LogisticsMod.LOGGER.warn(
