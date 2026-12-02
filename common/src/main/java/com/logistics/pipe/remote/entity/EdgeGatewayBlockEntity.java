@@ -302,7 +302,17 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity {
      * "the order is gone": that would both lose the record of it and free the setting to order the
      * same goods again.
      */
-    private com.logistics.pipe.remote.RemoteRestocker.OrderStatus orderStatus(@Nullable UUID requestId) {
+    /** The hub's order register, or {@code null} when it is not reachable. Display only. */
+    @Nullable
+    public com.logistics.pipe.remote.RemoteOrderBook partnerOrderBook() {
+        if (!(level instanceof ServerLevel serverLevel)) return null;
+        var partner = counterpart();
+        if (partner == null || partner.role() != GatewayRole.HUB) return null;
+        HubGatewayBlockEntity hub = IItemStorageTarget.hubAt(serverLevel.getServer(), partner.where());
+        return hub == null ? null : hub.orderBook();
+    }
+
+    public com.logistics.pipe.remote.RemoteRestocker.OrderStatus orderStatus(@Nullable UUID requestId) {
         if (requestId == null) return com.logistics.pipe.remote.RemoteRestocker.OrderStatus.NONE;
         if (!(level instanceof ServerLevel serverLevel)) {
             return com.logistics.pipe.remote.RemoteRestocker.OrderStatus.UNKNOWN;
@@ -388,6 +398,127 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity {
         return hub.requestFromEdge(requestId, item, amount);
     }
 
+    // ==================== Screen actions ====================
+
+    /** Minimum ticks between two manual orders, so a held button cannot flood the hub. */
+    public static final int MANUAL_ORDER_COOLDOWN = 5;
+
+    /** The largest amount a screen may ask for in one manual order. */
+    public static final int MAX_MANUAL_ORDER = 4096;
+
+    private long lastManualOrderTick = Long.MIN_VALUE / 2;
+
+    /**
+     * Place one order on a player's behalf.
+     *
+     * <p>Every check happens here rather than in the packet: the screen only says what was clicked.
+     * The amount is clamped, an unlinked or unloaded hub refuses, and two orders within
+     * {@link #MANUAL_ORDER_COOLDOWN} ticks are treated as one button being held down.
+     */
+    public ActionResult placeManualOrder(ItemStack item, long amount) {
+        if (item.isEmpty()) return ActionResult.failure("gui.logistics.gateway.reason.empty_item");
+        long clamped = Math.max(1, Math.min(MAX_MANUAL_ORDER, amount));
+
+        long now = currentTick();
+        if (now - lastManualOrderTick < MANUAL_ORDER_COOLDOWN) {
+            return ActionResult.failure("gui.logistics.gateway.reason.too_soon");
+        }
+
+        var order = request(com.logistics.pipe.remote.RemoteRestocker.newRequestId(), item, clamped);
+        if (order == null) {
+            return ActionResult.failure(hasPartner() ? "gui.logistics.gateway.reason.hub_unreachable"
+                    : "gui.logistics.gateway.reason.no_pair");
+        }
+
+        lastManualOrderTick = now;
+        return switch (order.state()) {
+            case REJECTED -> ActionResult.failure("gui.logistics.gateway.reason.rejected");
+            default -> ActionResult.of("gui.logistics.gateway.result.order_placed", clamped);
+        };
+    }
+
+    /** Whether a partner is registered, regardless of whether it can be reached right now. */
+    private boolean hasPartner() {
+        return counterpart() != null;
+    }
+
+    /** Set a restock target from the screen; the table decides what it will accept. */
+    public ActionResult setRestockTarget(ItemStack item, long target) {
+        if (item.isEmpty()) return ActionResult.failure("gui.logistics.gateway.reason.empty_item");
+        if (target <= 0) return ActionResult.failure("gui.logistics.gateway.reason.invalid_amount");
+        if (!restock.setTarget(item, target)) {
+            return ActionResult.failure("gui.logistics.gateway.reason.restock_full");
+        }
+        var setting = restock.find(com.logistics.core.lib.storage.ItemStorageLookup.of(item));
+        return ActionResult.of("gui.logistics.gateway.result.restock_set",
+                setting == null ? target : setting.effectiveTarget());
+    }
+
+    /** Remove one restock rule, refusing while its order is still open. */
+    public ActionResult removeRestockTarget(ItemStack item) {
+        if (item.isEmpty()) return ActionResult.failure("gui.logistics.gateway.reason.empty_item");
+        return switch (restock.remove(item)) {
+            case REMOVED -> ActionResult.ok("gui.logistics.gateway.result.restock_removed");
+            case ABSENT -> ActionResult.failure("gui.logistics.gateway.reason.restock_absent");
+            case ORDER_IN_FLIGHT -> ActionResult.failure("gui.logistics.gateway.reason.order_in_flight");
+        };
+    }
+
+    /** Turn automatic restocking on or off for the whole gateway. */
+    public ActionResult toggleRestock() {
+        restock.setEnabled(!restock.isEnabled());
+        return ActionResult.ok(restock.isEnabled()
+                ? "gui.logistics.gateway.result.restock_enabled"
+                : "gui.logistics.gateway.result.restock_disabled");
+    }
+
+    /**
+     * Clear the order a rule is stuck on, on a player's explicit instruction.
+     *
+     * <p>Only reached from the screen, and only for a state the edge cannot resolve alone: an
+     * unknown or cancelled order may or may not have delivered, so the decision has to be a person's.
+     * An order that is still open is refused — it is not stuck, it is working.
+     */
+    public ActionResult resolveRestockOrder(com.logistics.core.lib.storage.IItemKey key) {
+        var setting = restock.find(key);
+        if (setting == null) return ActionResult.failure("gui.logistics.gateway.reason.restock_absent");
+
+        var status = orderStatus(setting.requestId());
+        if (status == com.logistics.pipe.remote.RemoteRestocker.OrderStatus.ACTIVE) {
+            return ActionResult.failure("gui.logistics.gateway.reason.order_still_active");
+        }
+        if (setting.requestId() == null) {
+            restock.retryAt(key, 0);
+            return ActionResult.ok("gui.logistics.gateway.result.order_cleared");
+        }
+        restock.clearOrder(key);
+        restock.retryAt(key, 0);
+        return ActionResult.ok("gui.logistics.gateway.result.order_cleared");
+    }
+
+    /** Move everything the hub delivered into {@code player}'s inventory, newest last. */
+    public ActionResult collectReceived(net.minecraft.world.entity.player.Player player) {
+        long moved = 0;
+        for (int slot = 0; slot < receivedInventory().getContainerSize(); slot++) {
+            ItemStack stack = receivedInventory().getItem(slot);
+            if (stack.isEmpty()) continue;
+            int before = stack.getCount();
+            if (!player.getInventory().add(stack.copy())) {
+                // add() consumed the copy it was given; put back whatever it could not take.
+                player.drop(stack.copy(), false);
+                moved += before;
+                receivedInventory().setItem(slot, ItemStack.EMPTY);
+                continue;
+            }
+            moved += before;
+            receivedInventory().setItem(slot, ItemStack.EMPTY);
+        }
+        if (moved > 0) markDirtyAndSync();
+        return moved == 0
+                ? ActionResult.failure("gui.logistics.gateway.reason.nothing_to_collect")
+                : ActionResult.of("gui.logistics.gateway.result.collected", moved);
+    }
+
     /**
      * What the hub can currently supply, for the edge's stock search.
      *
@@ -424,6 +555,13 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity {
      * A pair change would leave queued produce with no destination, so it is refused while anything
      * is waiting — the same rule the transport buffer applies to its own cargo.
      */
+    @Override
+    protected @Nullable String pairChangeBlockerKey() {
+        String buffered = super.pairChangeBlockerKey();
+        if (buffered != null) return buffered;
+        return sendQueue.totalItems() > 0 ? "gui.logistics.gateway.reason.queued_cargo" : null;
+    }
+
     @Override
     protected @Nullable String pairChangeBlocker() {
         String buffered = super.pairChangeBlocker();

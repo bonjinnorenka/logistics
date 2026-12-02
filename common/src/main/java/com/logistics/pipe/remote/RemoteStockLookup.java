@@ -72,6 +72,17 @@ public final class RemoteStockLookup {
     }
 
     /**
+     * Every item the hub can hand over right now, with its amount.
+     *
+     * <p>A missing network yields an empty map rather than an exception: "the hub has nothing to
+     * show" is an everyday state of an unpaired or unloaded pair.
+     */
+    public java.util.Map<ItemStack, Long> snapshot() {
+        if (network == null) return java.util.Map.of();
+        return network.getAllAvailableItems();
+    }
+
+    /**
      * Whether the network could ever satisfy the request, stock or crafting alike.
      *
      * <p>Uses the same check the placement uses, so a search result that says "yes" and a placement

@@ -607,6 +607,8 @@ public final class LogisticsPipe extends LogisticsMod implements DomainBootstrap
         public static MenuType<com.logistics.pipe.ui.ChassisScreenHandler> CHASSIS_MK5;
         public static MenuType<com.logistics.pipe.ui.AdvancedExtractorScreenHandler> ADVANCED_EXTRACTOR;
         public static MenuType<com.logistics.pipe.ui.ModSinkScreenHandler> MOD_SINK;
+        public static MenuType<com.logistics.pipe.ui.HubGatewayScreenHandler> HUB_GATEWAY;
+        public static MenuType<com.logistics.pipe.ui.EdgeGatewayScreenHandler> EDGE_GATEWAY;
 
         private SCREEN() {}
 
@@ -645,6 +647,10 @@ public final class LogisticsPipe extends LogisticsMod implements DomainBootstrap
             ADVANCED_EXTRACTOR =
                 INSTANCE.registerMenuType("advanced_extractor", com.logistics.pipe.ui.AdvancedExtractorScreenHandler::new);
             MOD_SINK = INSTANCE.registerMenuType("mod_sink", com.logistics.pipe.ui.ModSinkScreenHandler::new);
+            HUB_GATEWAY =
+                INSTANCE.registerMenuType("hub_gateway", com.logistics.pipe.ui.HubGatewayScreenHandler::new);
+            EDGE_GATEWAY =
+                INSTANCE.registerMenuType("edge_gateway", com.logistics.pipe.ui.EdgeGatewayScreenHandler::new);
         }
     }
 

@@ -110,6 +110,26 @@ public abstract class AbstractGatewayBlockEntity extends BaseBlockEntity
 
     public abstract GatewayRole role();
 
+    /**
+     * Outcome of a screen action.
+     *
+     * @param messageKey translation key describing it, never {@code null}
+     * @param value the number it refers to, {@code -1} when it has none
+     */
+    public record ActionResult(String messageKey, long value, boolean success) {
+        public static ActionResult ok(String messageKey) {
+            return new ActionResult(messageKey, -1, true);
+        }
+
+        public static ActionResult failure(String messageKey) {
+            return new ActionResult(messageKey, -1, false);
+        }
+
+        public static ActionResult of(String messageKey, long value) {
+            return new ActionResult(messageKey, value, true);
+        }
+    }
+
     public String getPairId() {
         return pairId;
     }
@@ -158,6 +178,29 @@ public abstract class AbstractGatewayBlockEntity extends BaseBlockEntity
         return buffer;
     }
 
+    /**
+     * Change the pair id on behalf of a screen.
+     *
+     * <p>Every refusal comes back as a key rather than an exception: refusing is normal (cargo is
+     * still crossing, the pair is half built) and the player needs to be told which one happened.
+     */
+    public ActionResult trySetPairId(@Nullable String requestedId) {
+        String next = requestedId == null ? "" : requestedId.trim();
+        if (next.equals(pairId)) {
+            reRegister();
+            return ActionResult.ok("gui.logistics.gateway.result.pair_unchanged");
+        }
+        if (!next.isEmpty()) {
+            String blocked = pairChangeBlockerKey();
+            if (blocked != null) return ActionResult.failure(blocked);
+        }
+        if (!setPairId(next)) return ActionResult.failure("gui.logistics.gateway.reason.pair_refused");
+        if (next.isEmpty()) return ActionResult.ok("gui.logistics.gateway.result.pair_cleared");
+        return isLinked()
+                ? ActionResult.ok("gui.logistics.gateway.result.pair_linked")
+                : ActionResult.ok("gui.logistics.gateway.result.pair_waiting");
+    }
+
     /** Where this gateway is, in a form that names its dimension. */
     public GatewayPos where() {
         return GatewayPos.of(level.dimension(), worldPosition);
@@ -178,6 +221,17 @@ public abstract class AbstractGatewayBlockEntity extends BaseBlockEntity
 
     public boolean isLinked() {
         return counterpart() != null;
+    }
+
+    /**
+     * Why the pair id may not change, as a translation key the GUI can show.
+     *
+     * <p>Kept beside {@link #pairChangeBlocker()} rather than replacing it: the log line wants the
+     * numbers spelled out, and a screen wants something the player can read in their language.
+     */
+    @Nullable
+    protected String pairChangeBlockerKey() {
+        return buffer.outboundCount() > 0 ? "gui.logistics.gateway.reason.undelivered_cargo" : null;
     }
 
     /**

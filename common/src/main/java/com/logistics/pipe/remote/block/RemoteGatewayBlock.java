@@ -5,6 +5,8 @@ import com.logistics.pipe.remote.GatewayPos;
 import com.logistics.pipe.remote.GatewayRole;
 import com.logistics.pipe.remote.entity.AbstractGatewayBlockEntity;
 import com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity;
+import com.logistics.pipe.ui.EdgeGatewayScreenHandler;
+import com.logistics.pipe.ui.HubGatewayScreenHandler;
 import com.logistics.pipe.remote.entity.HubGatewayBlockEntity;
 
 import java.util.List;
@@ -30,8 +32,9 @@ import org.jetbrains.annotations.Nullable;
  * The two gateway blocks. One class, parameterised by {@link GatewayRole}, because they differ only
  * in which block entity they create and which way their paired traffic runs.
  *
- * <p>No GUI yet (a later phase adds it): right-clicking reports the pairing state in the action bar
- * and breaking drops everything held, so a player can verify a pair without one.
+ * <p>An empty-hand right-click opens the matching screen; a click with an item in hand reports the
+ * pairing state instead, so placing a pipe against a gateway still works. Breaking drops everything
+ * the gateway holds, whatever state that is in.
  */
 public abstract class RemoteGatewayBlock extends BaseEntityBlock {
 
@@ -109,8 +112,10 @@ public abstract class RemoteGatewayBlock extends BaseEntityBlock {
     }
 
     /**
-     * Report pairing on right-click. Exists so a player can see whether a pair is complete before
-     * there is a screen for it.
+     * Report pairing when right-clicked with an item in hand.
+     *
+     * <p>Deliberately not the path that opens the screen: a held block item must still be able to be
+     * placed against this block, so the screen is bound to an empty hand instead.
      */
     @Override
     protected ItemInteractionResult useItemOn(
@@ -128,17 +133,31 @@ public abstract class RemoteGatewayBlock extends BaseEntityBlock {
         return ItemInteractionResult.SUCCESS;
     }
 
+    /**
+     * Open the gateway's screen on an empty-hand right-click.
+     *
+     * <p>The server builds the menu, so the client cannot open one against a block that is not there;
+     * {@code SimpleMenuProvider} reads the block entity again on the server thread.
+     */
     @Override
     protected InteractionResult useWithoutItem(
             BlockState state, Level level, BlockPos pos, Player player,
             net.minecraft.world.phys.BlockHitResult hit) {
         if (level.isClientSide()) return InteractionResult.SUCCESS;
-        if (level.getBlockEntity(pos) instanceof AbstractGatewayBlockEntity gateway) {
-            GatewayPos where = GatewayPos.of(level.dimension(), pos);
-            String pair = gateway.getPairId().isEmpty() ? "(unset)" : gateway.getPairId();
-            player.displayClientMessage(Component.literal(
-                    "[Logistics] " + role.getSerializedName() + " gateway " + where.serialize()
-                            + " pair=" + pair + (gateway.isLinked() ? " [linked]" : " [unlinked]")), false);
+        if (!(player instanceof net.minecraft.server.level.ServerPlayer serverPlayer)) {
+            return InteractionResult.SUCCESS;
+        }
+        if (level.getBlockEntity(pos) instanceof HubGatewayBlockEntity hub) {
+            serverPlayer.openMenu(new net.minecraft.world.SimpleMenuProvider(
+                    (syncId, inventory, p) -> HubGatewayScreenHandler.create(syncId, inventory, hub),
+                    Component.translatable("screen.logistics.hub_gateway")));
+            return InteractionResult.SUCCESS;
+        }
+        if (level.getBlockEntity(pos) instanceof EdgeGatewayBlockEntity edge) {
+            serverPlayer.openMenu(new net.minecraft.world.SimpleMenuProvider(
+                    (syncId, inventory, p) -> EdgeGatewayScreenHandler.create(syncId, inventory, edge),
+                    Component.translatable("screen.logistics.edge_gateway")));
+            return InteractionResult.SUCCESS;
         }
         return InteractionResult.SUCCESS;
     }

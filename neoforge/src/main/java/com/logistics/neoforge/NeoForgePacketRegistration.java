@@ -9,9 +9,11 @@ import com.logistics.power.engine.reaction.jei.ReactionJeiSyncAdapter;
 import com.logistics.core.lib.platform.ServerNetworking;
 import com.logistics.pipe.network.packet.ClickFluidSupplierGaugePacket;
 import com.logistics.pipe.network.packet.OpenChassisSlotPacket;
+import com.logistics.pipe.network.packet.GatewayActionPacket;
 import com.logistics.pipe.network.packet.RequestItemPacket;
 import com.logistics.pipe.network.packet.SetFluidSupplierPacket;
 import com.logistics.pipe.network.packet.SetSatelliteIdPacket;
+import com.logistics.pipe.network.packet.SyncGatewayScreenPacket;
 import com.logistics.pipe.network.packet.SyncRequesterInventoryPacket;
 import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.bus.api.IEventBus;
@@ -23,6 +25,7 @@ import java.util.function.Consumer;
 
 public final class NeoForgePacketRegistration {
     private static volatile Consumer<SyncRequesterInventoryPacket> syncRequesterInventoryHandler = packet -> {};
+    private static volatile Consumer<SyncGatewayScreenPacket> syncGatewayScreenHandler = packet -> {};
     private static volatile Consumer<SyncFabricatorOutputsPacket> syncFabricatorOutputsHandler = packet -> {};
     private static volatile Consumer<SyncMachineRecipesPacket> syncMachineRecipesHandler = packet -> {};
     private static volatile Consumer<ConfigSyncPacket> configSyncHandler = packet -> {};
@@ -38,6 +41,10 @@ public final class NeoForgePacketRegistration {
 
     public static void registerSyncRequesterInventoryHandler(Consumer<SyncRequesterInventoryPacket> handler) {
         syncRequesterInventoryHandler = handler;
+    }
+
+    public static void registerSyncGatewayScreenHandler(Consumer<SyncGatewayScreenPacket> handler) {
+        syncGatewayScreenHandler = handler;
     }
 
     public static void registerSyncFabricatorOutputsHandler(Consumer<SyncFabricatorOutputsPacket> handler) {
@@ -63,6 +70,8 @@ public final class NeoForgePacketRegistration {
                 (packet, context) -> context.enqueueWork(() -> packet.handle((ServerPlayer) context.player())));
         registrar.playToServer(ClickFluidSupplierGaugePacket.TYPE, ClickFluidSupplierGaugePacket.CODEC,
                 (packet, context) -> context.enqueueWork(() -> packet.handle((ServerPlayer) context.player())));
+        registrar.playToServer(GatewayActionPacket.TYPE, GatewayActionPacket.CODEC,
+                (packet, context) -> context.enqueueWork(() -> packet.handle((ServerPlayer) context.player())));
         registrar.playToServer(OpenChassisSlotPacket.TYPE, OpenChassisSlotPacket.CODEC,
                 (packet, context) -> context.enqueueWork(() -> packet.handle((ServerPlayer) context.player())));
         registrar.playToServer(ToggleFabricatorSelectionPacket.TYPE, ToggleFabricatorSelectionPacket.CODEC,
@@ -70,6 +79,8 @@ public final class NeoForgePacketRegistration {
 
         registrar.playToClient(SyncRequesterInventoryPacket.TYPE, SyncRequesterInventoryPacket.CODEC,
                 (packet, context) -> context.enqueueWork(() -> syncRequesterInventoryHandler.accept(packet)));
+        registrar.playToClient(SyncGatewayScreenPacket.TYPE, SyncGatewayScreenPacket.CODEC,
+                (packet, context) -> context.enqueueWork(() -> syncGatewayScreenHandler.accept(packet)));
         registrar.playToClient(SyncFabricatorOutputsPacket.TYPE, SyncFabricatorOutputsPacket.CODEC,
                 (packet, context) -> context.enqueueWork(() -> syncFabricatorOutputsHandler.accept(packet)));
         registrar.playToClient(SyncMachineRecipesPacket.TYPE, SyncMachineRecipesPacket.CODEC,

@@ -262,4 +262,24 @@ public class RemoteGatewayGameTest {
     public void testManualOrderAndRestockDoNotConfuse(GameTestHelper context) {
         RemoteGatewayGameTestBody.testManualOrderAndRestockDoNotConfuse(context);
     }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 120)
+    public void testScreenOrderIsClampedAndRateLimited(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testScreenOrderIsClampedAndRateLimited(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 60)
+    public void testScreenRestockTargetRejectsInvalidInput(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testScreenRestockTargetRejectsInvalidInput(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 60)
+    public void testScreenRestockRemovalWaitsButStuckOrderCanBeCleared(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testScreenRestockRemovalWaitsButStuckOrderCanBeCleared(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 60)
+    public void testScreenCollectMovesReceivedItems(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testScreenCollectMovesReceivedItems(context);
+    }
 }

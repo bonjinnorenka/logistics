@@ -48,6 +48,7 @@ import com.logistics.neoforge.NeoForgePacketRegistration;
 import com.logistics.neoforge.client.render.NeoForgeEngineBlockEntityRenderer;
 import com.logistics.neoforge.client.render.NeoForgeModelLoader;
 import com.logistics.pipe.item.MarkingFluidItem;
+import com.logistics.pipe.network.packet.SyncGatewayScreenPacket;
 import com.logistics.pipe.network.packet.SyncRequesterInventoryPacket;
 import com.logistics.pipe.render.PipeBlockEntityRenderer;
 import com.logistics.power.screen.ReactionEngineScreen;
@@ -92,6 +93,7 @@ public final class NeoForgeClientSetup {
 
     public static void register(IEventBus modBus) {
         NeoForgePacketRegistration.registerSyncRequesterInventoryHandler(NeoForgeClientSetup::handleSyncRequesterInventory);
+        NeoForgePacketRegistration.registerSyncGatewayScreenHandler(NeoForgeClientSetup::handleSyncGatewayScreen);
         NeoForgePacketRegistration.registerSyncFabricatorOutputsHandler(NeoForgeClientSetup::handleSyncFabricatorOutputs);
         NeoForgePacketRegistration.registerSyncMachineRecipesHandler(NeoForgeClientSetup::handleSyncMachineRecipes);
         NeoForgePacketRegistration.registerConfigSyncHandler(ClientConfigSync::accept);
@@ -332,6 +334,15 @@ public final class NeoForgeClientSetup {
                 LogisticsPower.BLOCK.STEAM_ENGINE,
                 LogisticsPower.BLOCK.FUEL_ENGINE,
                 LogisticsPower.BLOCK.CREATIVE_ENGINE);
+    }
+
+    private static void handleSyncGatewayScreen(SyncGatewayScreenPacket packet) {
+        var screen = ClientScreenCompat.currentScreen();
+        if (screen instanceof com.logistics.pipe.screen.HubGatewayScreen hubScreen) {
+            hubScreen.applySync(packet);
+        } else if (screen instanceof com.logistics.pipe.screen.EdgeGatewayScreen edgeScreen) {
+            edgeScreen.applySync(packet);
+        }
     }
 
     private static void handleSyncRequesterInventory(SyncRequesterInventoryPacket packet) {
