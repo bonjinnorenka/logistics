@@ -280,4 +280,24 @@ public final class RemoteGatewayGameTestRegistration {
     public static void testManualOrderAndRestockDoNotConfuse(GameTestHelper context) {
         RemoteGatewayGameTestBody.testManualOrderAndRestockDoNotConfuse(context);
     }
+
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 120)
+    public static void testScreenOrderIsClampedAndRateLimited(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testScreenOrderIsClampedAndRateLimited(context);
+    }
+
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 60)
+    public static void testScreenRestockTargetRejectsInvalidInput(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testScreenRestockTargetRejectsInvalidInput(context);
+    }
+
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 60)
+    public static void testScreenRestockRemovalWaitsButStuckOrderCanBeCleared(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testScreenRestockRemovalWaitsButStuckOrderCanBeCleared(context);
+    }
+
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 60)
+    public static void testScreenCollectMovesReceivedItems(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testScreenCollectMovesReceivedItems(context);
+    }
 }

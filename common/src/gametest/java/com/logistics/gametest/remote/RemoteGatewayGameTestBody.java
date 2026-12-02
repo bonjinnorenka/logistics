@@ -173,6 +173,249 @@ public class RemoteGatewayGameTestBody {
         }
     }
 
+
+    // ==================== Phase 6: screen operations ====================
+
+    /**
+     * A screen order is clamped, refuses a second press in the same instant, and settles to one order.
+     *
+     * <p>Driven through {@code placeManualOrder}, the method the packet calls, rather than through the
+     * packet: the payload only re-derives the block entity and reach, and testing that path would mean
+     * constructing a fake connection to learn nothing about the rule.
+     */
+    public static void testScreenOrderIsClampedAndRateLimited(GameTestHelper context) {
+        BlockPos hubPos = new BlockPos(3, Y, 0);
+        BlockPos edgePos = new BlockPos(6, Y, 0);
+        placeOrderChain(context, 8);
+
+        linkChain(context, hubPos, edgePos, () -> {
+            var edge = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) gatewayAt(context, edgePos);
+            var hub = (com.logistics.pipe.remote.entity.HubGatewayBlockEntity) gatewayAt(context, hubPos);
+
+            whenStocked(context, hub, Items.DIAMOND, () -> {
+                var tooBig = edge.placeManualOrder(new ItemStack(Items.DIAMOND), 999_999L);
+                if (!tooBig.success()) {
+                    context.fail("the hub refused an order it could partially fill: " + tooBig.messageKey());
+                    return;
+                }
+                if (tooBig.value() != com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity.MAX_MANUAL_ORDER) {
+                    context.fail("the amount should be clamped to " + com.logistics.pipe.remote.entity
+                            .EdgeGatewayBlockEntity.MAX_MANUAL_ORDER + ", was " + tooBig.value());
+                    return;
+                }
+
+                var tooSoon = edge.placeManualOrder(new ItemStack(Items.DIAMOND), 1);
+                if (tooSoon.success()) {
+                    context.fail("a second order in the same instant should be refused");
+                    return;
+                }
+                if (!"gui.logistics.gateway.reason.too_soon".equals(tooSoon.messageKey())) {
+                    context.fail("expected the rate-limit reason, got " + tooSoon.messageKey());
+                    return;
+                }
+                if (hub.orderBook().all().size() != 1) {
+                    context.fail("the refused press must not place an order, book holds "
+                            + hub.orderBook().all().size());
+                    return;
+                }
+
+                // After the cooldown the same press goes through, so the limit delays rather than blocks.
+                context.runAfterDelay(com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity.MANUAL_ORDER_COOLDOWN + 1,
+                        () -> {
+                            var allowed = edge.placeManualOrder(new ItemStack(Items.DIAMOND), 1);
+                            if (!allowed.success()) {
+                                context.fail("an order after the cooldown should be accepted: "
+                                        + allowed.messageKey());
+                                return;
+                            }
+                            if (hub.orderBook().all().size() != 2) {
+                                context.fail("the second order should be in the book, holds "
+                                        + hub.orderBook().all().size());
+                                return;
+                            }
+                            unregister(context, hubPos, edgePos);
+                            context.succeed();
+                        });
+            });
+        });
+    }
+
+    /**
+     * Restock targets round-trip, and every invalid argument is refused rather than stored.
+     */
+    public static void testScreenRestockTargetRejectsInvalidInput(GameTestHelper context) {
+        BlockPos edgePos = new BlockPos(6, Y, 0);
+        placeEdge(context, edgePos);
+
+        whenGatewaysReady(context, edgePos, edgePos, () -> {
+            var edge = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) gatewayAt(context, edgePos);
+
+            if (!edge.setRestockTarget(new ItemStack(Items.DIAMOND), 64).success()) {
+                context.fail("a valid target should be accepted");
+                return;
+            }
+            var setting = edge.restock().find(com.logistics.core.lib.storage.ItemStorageLookup.of(
+                    new ItemStack(Items.DIAMOND)));
+            if (setting == null || setting.effectiveTarget() != 64) {
+                context.fail("the target should be stored as 64, found " + setting);
+                return;
+            }
+
+            if (edge.setRestockTarget(ItemStack.EMPTY, 64).success()) {
+                context.fail("an empty item should be refused");
+                return;
+            }
+            if (edge.setRestockTarget(new ItemStack(Items.DIAMOND), 0).success()) {
+                context.fail("a zero target should be refused");
+                return;
+            }
+            if (setting.effectiveTarget() != 64) {
+                context.fail("refused targets must leave the stored one alone, now "
+                        + edge.restock().find(setting.item()).effectiveTarget());
+                return;
+            }
+            if (edge.setRestockTarget(new ItemStack(Items.DIAMOND), 99_999).success() == false) {
+                // Clamped rather than refused: a big number is a legitimate request.
+                context.fail("a large target should be clamped, not refused");
+                return;
+            }
+            if (edge.restock().find(setting.item()).effectiveTarget() != com.logistics.pipe.remote
+                    .RemoteRestockConfig.MAX_TARGET) {
+                context.fail("a large target should clamp to MAX_TARGET, was "
+                        + edge.restock().find(setting.item()).effectiveTarget());
+                return;
+            }
+
+            unregister(context, edgePos);
+            context.succeed();
+        });
+    }
+
+    /**
+     * A rule waiting on an order cannot be deleted, and a stuck one can be cleared on request.
+     *
+     * <p>The refusal is what keeps a request id addressable: forgetting the order would leave the rule
+     * free to place a second one while the first is still in flight.
+     */
+    public static void testScreenRestockRemovalWaitsButStuckOrderCanBeCleared(GameTestHelper context) {
+        BlockPos edgePos = new BlockPos(6, Y, 0);
+        placeEdge(context, edgePos);
+
+        whenGatewaysReady(context, edgePos, edgePos, () -> {
+            var edge = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) gatewayAt(context, edgePos);
+            ItemStack diamond = new ItemStack(Items.DIAMOND);
+
+            edge.setRestockTarget(diamond, 32);
+            var key = com.logistics.core.lib.storage.ItemStorageLookup.of(diamond);
+            UUID requestId = UUID.randomUUID();
+            if (!edge.restock().beginOrder(key, requestId)) {
+                context.fail("the rule should exist before an order is recorded against it");
+                return;
+            }
+
+            var refused = edge.removeRestockTarget(diamond);
+            if (refused.success()) {
+                context.fail("removal must be refused while an order is in flight");
+                return;
+            }
+            if (!"gui.logistics.gateway.reason.order_in_flight".equals(refused.messageKey())) {
+                context.fail("expected the in-flight reason, got " + refused.messageKey());
+                return;
+            }
+            if (edge.restock().find(key) == null) {
+                context.fail("the rule must survive a refused removal, along with its request id");
+                return;
+            }
+
+            // The order the rule waits on is not in the hub's book (its hub is gone): the rule is stuck,
+            // and a player may clear it.
+            var cleared = edge.resolveRestockOrder(key);
+            if (!cleared.success()) {
+                context.fail("a stuck order should be clearable: " + cleared.messageKey());
+                return;
+            }
+            var setting = edge.restock().find(key);
+            if (setting == null || setting.requestId() != null) {
+                context.fail("clearing should forget the request id and keep the target, found " + setting);
+                return;
+            }
+            if (setting.effectiveTarget() != 32) {
+                context.fail("clearing must not change the target, was " + setting.effectiveTarget());
+                return;
+            }
+
+            if (!edge.removeRestockTarget(diamond).success()) {
+                context.fail("an idle rule should be removable");
+                return;
+            }
+            if (edge.restock().find(key) != null) {
+                context.fail("the rule should be gone after removal");
+                return;
+            }
+            if (edge.resolveRestockOrder(key).success()) {
+                context.fail("clearing a rule that no longer exists should be refused");
+                return;
+            }
+
+            unregister(context, edgePos);
+            context.succeed();
+        });
+    }
+
+    /**
+     * Collecting moves everything the hub delivered into the player's inventory and empties the slots.
+     */
+    public static void testScreenCollectMovesReceivedItems(GameTestHelper context) {
+        BlockPos edgePos = new BlockPos(6, Y, 0);
+        placeEdge(context, edgePos);
+
+        whenGatewaysReady(context, edgePos, edgePos, () -> {
+            var edge = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) gatewayAt(context, edgePos);
+            var player = context.makeMockPlayer(net.minecraft.world.level.GameType.SURVIVAL);
+
+            if (edge.collectReceived(player).success()) {
+                context.fail("collecting with nothing received should be refused, not reported");
+                return;
+            }
+
+            edge.acceptFromHub(new ItemStack(Items.IRON_INGOT, 5));
+            edge.acceptFromHub(new ItemStack(Items.GOLD_INGOT, 2));
+
+            var collected = edge.collectReceived(player);
+            if (!collected.success() || collected.value() != 7) {
+                context.fail("expected 7 items collected, got " + collected.messageKey()
+                        + " value=" + collected.value());
+                return;
+            }
+
+            if (receivedTotal(edge) != 0) {
+                context.fail("the received slots should be empty, hold " + receivedTotal(edge));
+                return;
+            }
+            if (countInInventory(player, Items.IRON_INGOT) != 5
+                    || countInInventory(player, Items.GOLD_INGOT) != 2) {
+                context.fail("the player should hold 5 iron and 2 gold, holds "
+                        + countInInventory(player, Items.IRON_INGOT) + " and "
+                        + countInInventory(player, Items.GOLD_INGOT));
+                return;
+            }
+
+            unregister(context, edgePos);
+            context.succeed();
+        });
+    }
+
+    /** How many of {@code item} a player is carrying. */
+    private static int countInInventory(net.minecraft.world.entity.player.Player player,
+            net.minecraft.world.item.Item item) {
+        int total = 0;
+        for (int slot = 0; slot < player.getInventory().getContainerSize(); slot++) {
+            ItemStack stack = player.getInventory().getItem(slot);
+            if (stack.is(item)) total += stack.getCount();
+        }
+        return total;
+    }
+
     // ==================== Phase 1: placement, pairing, registry ====================
 
     /**
