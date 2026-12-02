@@ -40,6 +40,12 @@ class RemoteRestockerTest extends MinecraftTestEnvironment {
     /**
      * Run the scheduler the way the edge does and report the game ticks between a refusal and the
      * next attempt on that setting.
+     *
+     * <p>This mirrors the edge's round-robin: one setting every {@code INTERVAL} ticks, the deadline
+     * stored as an absolute tick. The implementation this replaced decremented a per-setting counter
+     * once per visit, so the wait multiplied by the table size — measured at 3980 ticks for one
+     * setting and 35980 for nine, against the {@code RETRY} of 200 both were meant to honour. The
+     * assertions below fail on that behaviour, which is the point of keeping them.
      */
     private long ticksUntilRetry(int settingCount) {
         var config = new RemoteRestockConfig();

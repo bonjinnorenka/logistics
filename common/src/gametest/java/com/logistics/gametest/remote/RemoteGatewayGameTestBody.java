@@ -2297,16 +2297,6 @@ public class RemoteGatewayGameTestBody {
         return setting.requestId() == null && setting.isWaiting(now);
     }
 
-    /** Put a stack into a chest, reporting whether the chest was there to take it. */
-    private static boolean putInChest(GameTestHelper context, BlockPos pos, net.minecraft.world.item.Item item,
-            int count) {
-        if (!(context.getBlockEntity(pos) instanceof ChestBlockEntity chest)) return false;
-        if (chest.getItem(0).getCount() == count && chest.getItem(0).is(item)) return true;
-        chest.setItem(0, new ItemStack(item, count));
-        chest.setChanged();
-        return true;
-    }
-
     /** Take items out of an edge's received slots, as a consumer would. */
     private static int consumeFromEdge(AbstractGatewayBlockEntity edgeEntity, net.minecraft.world.item.Item item,
             int amount) {
@@ -2323,26 +2313,47 @@ public class RemoteGatewayGameTestBody {
     }
 
     /**
-     * A restock refused for want of stock is retried once the centre has some.
+     * A restock refused for want of stock is retried once the centre can supply again.
      *
-     * <p>The first attempt is refused because the centre is empty; stock appears while the setting
-     * waits out its deadline. The retry must pick it up rather than the rule staying refused.
+     * <p>The centre starts with stock sitting behind a gap in the network, so the first attempt is
+     * refused. Closing the gap is the player action that brings the supply back; the retry must pick
+     * it up instead of the rule staying refused. Closing a gap is used rather than filling a chest
+     * late because a block change rebuilds the graph every time, while a late container write has to
+     * be rediscovered by a scan.
      */
     public static void testRestockRecoversAfterInitialRefusal(GameTestHelper context) {
-        BlockPos hubPos = new BlockPos(3, Y, 0);
+        BlockPos hubPos = new BlockPos(4, Y, 0);
         BlockPos edgePos = new BlockPos(6, Y, 0);
-        placeOrderChain(context, 0);
+        BlockPos gap = new BlockPos(2, Y, 0);
 
-        linkChain(context, hubPos, edgePos, () -> {
+        context.setBlock(new BlockPos(0, Y, 0), Blocks.CHEST);
+        context.setBlock(new BlockPos(1, Y, 0), LogisticsPipe.BLOCK.PROVIDER_LOGISTICS_PIPE);
+        // (2,Y,0) stays empty: the provider is cut off from the rest of the chain.
+        context.setBlock(new BlockPos(3, Y, 0), LogisticsPipe.BLOCK.REQUESTER_LOGISTICS_PIPE);
+        context.setBlock(hubPos, LogisticsPipe.BLOCK.HUB_GATEWAY);
+        placeEdge(context, edgePos);
+        placeChargedJunction(context, new BlockPos(1, Y + 1, 0));
+
+        context.runAfterDelay(3, () -> {
+            if (context.getBlockEntity(new BlockPos(0, Y, 0)) instanceof ChestBlockEntity chest) {
+                chest.setItem(0, new ItemStack(Items.DIAMOND, 16));
+            }
+        });
+
+        whenGatewaysReady(context, hubPos, edgePos, () -> {
+            String id = pairId(context);
+            gatewayAt(context, hubPos).setPairId(id);
+            gatewayAt(context, edgePos).setPairId(id);
+
             var edge = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) gatewayAt(context, edgePos);
+            var hub = (com.logistics.pipe.remote.entity.HubGatewayBlockEntity) gatewayAt(context, hubPos);
             stockTo(context, edge, Items.DIAMOND, 5);
 
-            pollFor(context, new int[]{0}, () -> restockIsWaiting(edge, Items.DIAMOND), () ->
-                    // Put the stock back and confirm it landed: a single blind write can miss the
-                    // block entity and leave the test waiting on an empty chest.
-                    pollFor(context, new int[]{0},
-                            () -> putInChest(context, new BlockPos(0, Y, 0), Items.DIAMOND, 16),
-                            () -> {
+            pollFor(context, new int[]{0}, () -> restockIsWaiting(edge, Items.DIAMOND), () -> {
+                // A network cannot carry modules for a connect that has not happened yet; joining the
+                // two halves is what gives the centre its stock back.
+                context.setBlock(gap, LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+
                 waitUntilFilled(context, edge, Items.DIAMOND, 5, () -> {
                     var gate = (com.logistics.pipe.remote.entity.HubGatewayBlockEntity) gatewayAt(context, hubPos);
                     long now = edge.getLevel() == null ? 0L : edge.getLevel().getGameTime();
@@ -2363,8 +2374,7 @@ public class RemoteGatewayGameTestBody {
                     unregister(context, hubPos, edgePos);
                     context.succeed();
                 });
-                            }, "the centre never received the stock again"),
-                    "the first restock attempt was never refused");
+            }, "the first restock attempt was never refused");
         });
     }
 
