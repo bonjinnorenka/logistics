@@ -749,6 +749,85 @@ public class RemoteGatewayGameTestBody {
         }, "the nether edge gateway block entity never appeared");
     }
 
+    /**
+     * Two independent pairs on one network do not cross: each branch gets only what it ordered.
+     */
+    public static void testTwoPairsOrderIndependently(GameTestHelper context) {
+        BlockPos firstHub = new BlockPos(3, Y, 0);
+        BlockPos firstEdge = new BlockPos(6, Y, 0);
+        BlockPos secondHub = new BlockPos(3, Y, 4);
+        BlockPos secondEdge = new BlockPos(6, Y, 4);
+
+        context.setBlock(new BlockPos(0, Y, 0), Blocks.CHEST);
+        context.setBlock(new BlockPos(1, Y, 0), LogisticsPipe.BLOCK.PROVIDER_LOGISTICS_PIPE);
+        context.setBlock(new BlockPos(2, Y, 0), LogisticsPipe.BLOCK.REQUESTER_LOGISTICS_PIPE);
+        context.setBlock(firstHub, LogisticsPipe.BLOCK.HUB_GATEWAY);
+        context.setBlock(new BlockPos(7, Y, 0), LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+        placeEdge(context, firstEdge);
+        placeChargedJunction(context, new BlockPos(1, Y + 1, 0));
+
+        context.setBlock(new BlockPos(0, Y, 4), Blocks.CHEST);
+        context.setBlock(new BlockPos(1, Y, 4), LogisticsPipe.BLOCK.PROVIDER_LOGISTICS_PIPE);
+        context.setBlock(new BlockPos(2, Y, 4), LogisticsPipe.BLOCK.REQUESTER_LOGISTICS_PIPE);
+        context.setBlock(secondHub, LogisticsPipe.BLOCK.HUB_GATEWAY);
+        context.setBlock(new BlockPos(7, Y, 4), LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+        placeEdge(context, secondEdge);
+        placeChargedJunction(context, new BlockPos(1, Y + 1, 4));
+
+        context.runAfterDelay(3, () -> {
+            if (context.getBlockEntity(new BlockPos(0, Y, 0))
+                    instanceof net.minecraft.world.level.block.entity.ChestBlockEntity chest) {
+                chest.setItem(0, new ItemStack(Items.DIAMOND, 8));
+            }
+            if (context.getBlockEntity(new BlockPos(0, Y, 4))
+                    instanceof net.minecraft.world.level.block.entity.ChestBlockEntity chest) {
+                chest.setItem(0, new ItemStack(Items.GOLD_INGOT, 8));
+            }
+        });
+
+        whenGatewaysReady(context, firstHub, firstEdge, () -> whenGatewaysReady(context, secondHub, secondEdge, () -> {
+            var hubA = (com.logistics.pipe.remote.entity.HubGatewayBlockEntity) gatewayAt(context, firstHub);
+            var edgeA = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) gatewayAt(context, firstEdge);
+            var hubB = (com.logistics.pipe.remote.entity.HubGatewayBlockEntity) gatewayAt(context, secondHub);
+            var edgeB = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) gatewayAt(context, secondEdge);
+            hubA.setPairId(pairId(context) + "-a");
+            edgeA.setPairId(pairId(context) + "-a");
+            hubB.setPairId(pairId(context) + "-b");
+            edgeB.setPairId(pairId(context) + "-b");
+
+            pollFor(context, new int[]{0}, () -> advertises(hubA, Items.DIAMOND) && advertises(hubB, Items.GOLD_INGOT),
+                    () -> {
+                        if (!edgeA.placeManualOrder(new ItemStack(Items.DIAMOND), 4).success()
+                                || !edgeB.placeManualOrder(new ItemStack(Items.GOLD_INGOT), 4).success()) {
+                            context.fail("both branches should be able to order their own item");
+                            return;
+                        }
+
+                        pollFor(context, new int[]{0},
+                                () -> receivedTotal(edgeA) >= 4 && receivedTotal(edgeB) >= 4, () -> {
+                                    if (countOf(edgeA, Items.GOLD_INGOT) != 0) {
+                                        context.fail("the diamond branch received gold");
+                                        return;
+                                    }
+                                    if (countOf(edgeB, Items.DIAMOND) != 0) {
+                                        context.fail("the gold branch received diamonds");
+                                        return;
+                                    }
+                                    unregister(context, firstHub, firstEdge, secondHub, secondEdge);
+                                    context.succeed();
+                                }, "one branch never received its order");
+                    }, "the two central networks never advertised their stock");
+        }));
+    }
+
+    /** Whether the network attached to {@code gateway} is advertising {@code item}. */
+    private static boolean advertises(AbstractGatewayBlockEntity gateway, net.minecraft.world.item.Item item) {
+        var pipe = com.logistics.pipe.remote.NetworkInjection.adjacentPipe(
+                (net.minecraft.server.level.ServerLevel) gateway.getLevel(), gateway.getBlockPos());
+        return pipe != null && pipe.getNetwork() != null
+                && pipe.getNetwork().getAvailableAmount(new ItemStack(item)) > 0;
+    }
+
     /** How many of {@code item} a player is carrying. */
     private static int countInInventory(net.minecraft.world.entity.player.Player player,
             net.minecraft.world.item.Item item) {

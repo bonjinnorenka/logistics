@@ -307,4 +307,9 @@ public class RemoteGatewayGameTest {
     public void testCrossDimensionOrderArrives(GameTestHelper context) {
         RemoteGatewayGameTestBody.testCrossDimensionOrderArrives(context);
     }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 900)
+    public void testTwoPairsOrderIndependently(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testTwoPairsOrderIndependently(context);
+    }
 }

@@ -325,4 +325,9 @@ public final class RemoteGatewayGameTestRegistration {
     public static void testCrossDimensionOrderArrives(GameTestHelper context) {
         RemoteGatewayGameTestBody.testCrossDimensionOrderArrives(context);
     }
+
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 900)
+    public static void testTwoPairsOrderIndependently(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testTwoPairsOrderIndependently(context);
+    }
 }
