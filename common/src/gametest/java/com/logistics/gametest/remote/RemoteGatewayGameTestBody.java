@@ -193,14 +193,28 @@ public class RemoteGatewayGameTestBody {
             var hub = (com.logistics.pipe.remote.entity.HubGatewayBlockEntity) gatewayAt(context, hubPos);
 
             whenStocked(context, hub, Items.DIAMOND, () -> {
+                // The hub refuses what central stock can never cover, so this order is rejected -- but
+                // it still reached the book, at the clamped amount. That is what the clamp protects:
+                // an unchecked figure would be recorded and kept forever.
                 var tooBig = edge.placeManualOrder(new ItemStack(Items.DIAMOND), 999_999L);
-                if (!tooBig.success()) {
-                    context.fail("the hub refused an order it could partially fill: " + tooBig.messageKey());
+                if (tooBig.success()) {
+                    context.fail("an order larger than the central stock must be refused");
                     return;
                 }
-                if (tooBig.value() != com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity.MAX_MANUAL_ORDER) {
-                    context.fail("the amount should be clamped to " + com.logistics.pipe.remote.entity
-                            .EdgeGatewayBlockEntity.MAX_MANUAL_ORDER + ", was " + tooBig.value());
+                if (!"gui.logistics.gateway.reason.rejected".equals(tooBig.messageKey())) {
+                    context.fail("expected the hub's refusal, got " + tooBig.messageKey());
+                    return;
+                }
+                var recorded = hub.orderBook().all();
+                if (recorded.size() != 1) {
+                    context.fail("the refused order should still be recorded once, book holds "
+                            + recorded.size());
+                    return;
+                }
+                long requested = recorded.iterator().next().requested();
+                if (requested != com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity.MAX_MANUAL_ORDER) {
+                    context.fail("the requested amount should be clamped to " + com.logistics.pipe.remote
+                            .entity.EdgeGatewayBlockEntity.MAX_MANUAL_ORDER + ", recorded " + requested);
                     return;
                 }
 
@@ -222,10 +236,15 @@ public class RemoteGatewayGameTestBody {
                 // After the cooldown the same press goes through, so the limit delays rather than blocks.
                 context.runAfterDelay(com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity.MANUAL_ORDER_COOLDOWN + 1,
                         () -> {
-                            var allowed = edge.placeManualOrder(new ItemStack(Items.DIAMOND), 1);
+                            var allowed = edge.placeManualOrder(new ItemStack(Items.DIAMOND), 4);
                             if (!allowed.success()) {
-                                context.fail("an order after the cooldown should be accepted: "
-                                        + allowed.messageKey());
+                                context.fail("an order the stock can cover should be accepted after the"
+                                        + " cooldown: " + allowed.messageKey());
+                                return;
+                            }
+                            if (allowed.value() != 4) {
+                                context.fail("the accepted amount should be what was asked, was "
+                                        + allowed.value());
                                 return;
                             }
                             if (hub.orderBook().all().size() != 2) {
@@ -274,14 +293,16 @@ public class RemoteGatewayGameTestBody {
                         + edge.restock().find(setting.item()).effectiveTarget());
                 return;
             }
-            if (edge.setRestockTarget(new ItemStack(Items.DIAMOND), 99_999).success() == false) {
+            if (!edge.setRestockTarget(new ItemStack(Items.DIAMOND), 99_999).success()) {
                 // Clamped rather than refused: a big number is a legitimate request.
                 context.fail("a large target should be clamped, not refused");
                 return;
             }
-            if (edge.restock().find(setting.item()).effectiveTarget() != com.logistics.pipe.remote
-                    .RemoteRestockConfig.MAX_TARGET) {
-                context.fail("a large target should clamp to MAX_TARGET, was "
+            // The ceiling is what the receiving slots could hold, not the table maximum: a target the
+            // branch could never store would keep it ordering forever.
+            long room = com.logistics.pipe.remote.RemoteRestockConfig.capacityFor(setting.item());
+            if (edge.restock().find(setting.item()).effectiveTarget() != room) {
+                context.fail("a large target should clamp to the branch's capacity " + room + ", was "
                         + edge.restock().find(setting.item()).effectiveTarget());
                 return;
             }

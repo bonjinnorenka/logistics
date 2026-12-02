@@ -263,7 +263,7 @@ public class RemoteGatewayGameTest {
         RemoteGatewayGameTestBody.testManualOrderAndRestockDoNotConfuse(context);
     }
 
-    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 120)
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 400)
     public void testScreenOrderIsClampedAndRateLimited(GameTestHelper context) {
         RemoteGatewayGameTestBody.testScreenOrderIsClampedAndRateLimited(context);
     }

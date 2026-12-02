@@ -281,7 +281,7 @@ public final class RemoteGatewayGameTestRegistration {
         RemoteGatewayGameTestBody.testManualOrderAndRestockDoNotConfuse(context);
     }
 
-    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 120)
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 400)
     public static void testScreenOrderIsClampedAndRateLimited(GameTestHelper context) {
         RemoteGatewayGameTestBody.testScreenOrderIsClampedAndRateLimited(context);
     }

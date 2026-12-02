@@ -70,5 +70,7 @@
   "gui.logistics.gateway.result.restock_enabled": "自動補充を有効にしました",
   "gui.logistics.gateway.result.restock_disabled": "自動補充を無効にしました",
   "gui.logistics.gateway.result.order_cleared": "停止していた注文を解除しました",
-  "gui.logistics.gateway.result.collected": "%s 個を回収しました"
+  "gui.logistics.gateway.result.collected": "%s 個を回収しました",
+  "gui.logistics.gateway.orders.pending": "進行中の注文: %s 件",
+  "gui.logistics.gateway.restock.header": "目標 / 在庫 / 輸送中"
 }
