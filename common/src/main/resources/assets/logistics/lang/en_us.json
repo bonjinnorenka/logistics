@@ -647,5 +647,9 @@
   "gui.logistics.gateway.result.order_cleared": "Stuck order cleared",
   "gui.logistics.gateway.result.collected": "Collected %s items",
   "gui.logistics.gateway.orders.pending": "Orders in progress: %s",
-  "gui.logistics.gateway.restock.header": "target / stock / inbound"
+  "gui.logistics.gateway.restock.header": "target / stock / inbound",
+  "gui.logistics.gateway.reason.partner_unknown": "Partner is not loaded: check both ends",
+  "gui.logistics.gateway.reason.pair_conflict": "Another gateway already uses that pair ID",
+  "gui.logistics.gateway.reason.orders_in_flight": "Orders for this pair are still open",
+  "gui.logistics.gateway.reason.partner_cargo": "The partner still has cargo queued"
 }

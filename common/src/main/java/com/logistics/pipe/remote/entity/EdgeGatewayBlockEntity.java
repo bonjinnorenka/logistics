@@ -496,24 +496,44 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity {
         return ActionResult.ok("gui.logistics.gateway.result.order_cleared");
     }
 
-    /** Move everything the hub delivered into {@code player}'s inventory, newest last. */
+    /**
+     * Move as much of the received stock into {@code player}'s inventory as actually fits.
+     *
+     * <h2>Why the count is measured, not assumed</h2>
+     * {@code Inventory.add} takes a stack, keeps what it could place and leaves the remainder in the
+     * stack it was given; its boolean answer only says "everything fit". Trusting that boolean splits
+     * the difference the wrong way: on a partial insert the goods left over were being dropped on the
+     * ground <em>and</em> removed from the edge, so the same items existed twice, and on a full
+     * inventory they were dropped and counted as collected. Measuring the stack before and after is
+     * the only reading that keeps the total honest.
+     *
+     * <p>Nothing is dropped: whatever does not fit stays in the edge and can be collected later.
+     */
     public ActionResult collectReceived(net.minecraft.world.entity.player.Player player) {
         long moved = 0;
-        for (int slot = 0; slot < receivedInventory().getContainerSize(); slot++) {
-            ItemStack stack = receivedInventory().getItem(slot);
+        var store = receivedInventory();
+        for (int slot = 0; slot < store.getContainerSize(); slot++) {
+            ItemStack stack = store.getItem(slot);
             if (stack.isEmpty()) continue;
+
             int before = stack.getCount();
-            if (!player.getInventory().add(stack.copy())) {
-                // add() consumed the copy it was given; put back whatever it could not take.
-                player.drop(stack.copy(), false);
-                moved += before;
-                receivedInventory().setItem(slot, ItemStack.EMPTY);
-                continue;
+            // add() consumes the copy it was given: what it could not take is the leftover.
+            ItemStack attempt = stack.copy();
+            player.getInventory().add(attempt);
+            int inserted = before - attempt.getCount();
+            if (inserted <= 0) continue; // full inventory: the goods stay at the edge
+
+            moved += inserted;
+            if (inserted == before) {
+                store.setItem(slot, ItemStack.EMPTY);
+            } else {
+                store.setItem(slot, stack.copyWithCount(before - inserted));
             }
-            moved += before;
-            receivedInventory().setItem(slot, ItemStack.EMPTY);
         }
-        if (moved > 0) markDirtyAndSync();
+        if (moved > 0) {
+            setChanged();
+            markDirtyAndSync();
+        }
         return moved == 0
                 ? ActionResult.failure("gui.logistics.gateway.reason.nothing_to_collect")
                 : ActionResult.of("gui.logistics.gateway.result.collected", moved);
@@ -559,7 +579,11 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity {
     protected @Nullable String pairChangeBlockerKey() {
         String buffered = super.pairChangeBlockerKey();
         if (buffered != null) return buffered;
-        return sendQueue.totalItems() > 0 ? "gui.logistics.gateway.reason.queued_cargo" : null;
+        if (sendQueue.totalItems() > 0) return "gui.logistics.gateway.reason.queued_cargo";
+        // The hub's book is the record of what is still owed here. Changing this end's id while an
+        // order is open would leave those goods addressed to a branch that no longer claims them.
+        if (partnerHubHasOrders()) return "gui.logistics.gateway.reason.orders_in_flight";
+        return null;
     }
 
     @Override
@@ -570,6 +594,19 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity {
         if (queued > 0) {
             return queued + " item(s) still queued to be sent to the hub";
         }
+        if (partnerHubHasOrders()) {
+            return "the hub still holds orders for this branch";
+        }
         return null;
+    }
+
+    /** Whether the paired hub still has an order it has not finished delivering here. */
+    private boolean partnerHubHasOrders() {
+        var partner = counterpart();
+        if (partner == null || partner.role() != GatewayRole.HUB) return false;
+        var serverLevel = IItemStorageTarget.levelOn(level == null ? null : level.getServer(), partner.where());
+        if (serverLevel == null) return false;
+        return serverLevel.getBlockEntity(partner.where().pos())
+                instanceof HubGatewayBlockEntity hub && hub.hasPendingOrders();
     }
 }

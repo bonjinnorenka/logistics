@@ -426,6 +426,265 @@ public class RemoteGatewayGameTestBody {
         });
     }
 
+    /**
+     * Collecting never invents or destroys items: a full or partly full inventory keeps the rest at
+     * the edge, and nothing is dropped on the ground.
+     *
+     * <p>The bug this covers read {@code Inventory.add}'s boolean: on a partial insert the leftovers
+     * were dropped <em>and</em> the whole stack was removed from the edge, so the goods existed twice;
+     * on a full inventory they were dropped and reported as collected.
+     */
+    public static void testScreenCollectKeepsWhatDoesNotFit(GameTestHelper context) {
+        BlockPos edgePos = new BlockPos(6, Y, 0);
+        placeEdge(context, edgePos);
+
+        whenGatewaysReady(context, edgePos, edgePos, () -> {
+            var edge = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) gatewayAt(context, edgePos);
+            var player = context.makeMockPlayer(net.minecraft.world.level.GameType.SURVIVAL);
+
+            edge.acceptFromHub(new ItemStack(Items.IRON_INGOT, 64));
+            edge.acceptFromHub(new ItemStack(Items.GOLD_INGOT, 10));
+            if (receivedTotal(edge) != 74) {
+                context.fail("the edge should hold 74 items, holds " + receivedTotal(edge));
+                return;
+            }
+
+            // Full inventory: 36 slots of a different item, so nothing at all can be taken.
+            var inventory = player.getInventory();
+            for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
+                inventory.setItem(slot, new ItemStack(Items.DIRT, 64));
+            }
+
+            if (edge.collectReceived(player).success()) {
+                context.fail("a full inventory must refuse the collection, not report success");
+                return;
+            }
+            if (receivedTotal(edge) != 74) {
+                context.fail("a refused collection must keep everything, edge holds " + receivedTotal(edge));
+                return;
+            }
+            if (countInInventory(player, Items.IRON_INGOT) != 0) {
+                context.fail("nothing should have reached the player");
+                return;
+            }
+            context.assertItemEntityNotPresent(Items.IRON_INGOT);
+            context.assertItemEntityNotPresent(Items.GOLD_INGOT);
+
+            // Partial: one slot with room for 4 iron, no empty slots at all.
+            inventory.setItem(0, new ItemStack(Items.IRON_INGOT, 60));
+            var partial = edge.collectReceived(player);
+            if (!partial.success() || partial.value() != 4) {
+                context.fail("expected 4 items collected, got " + partial.messageKey()
+                        + " value=" + partial.value());
+                return;
+            }
+            if (countInInventory(player, Items.IRON_INGOT) != 64) {
+                context.fail("the player should hold 60+4 iron, holds "
+                        + countInInventory(player, Items.IRON_INGOT));
+                return;
+            }
+            if (receivedTotal(edge) != 70) {
+                context.fail("70 items should stay at the edge, it holds " + receivedTotal(edge));
+                return;
+            }
+            context.assertItemEntityNotPresent(Items.IRON_INGOT);
+            context.assertItemEntityNotPresent(Items.GOLD_INGOT);
+
+            // Make room and collect the rest of the multiple stacks.
+            inventory.setItem(1, ItemStack.EMPTY);
+            inventory.setItem(2, ItemStack.EMPTY);
+            var rest = edge.collectReceived(player);
+            if (!rest.success() || rest.value() != 70) {
+                context.fail("expected the remaining 70 collected, got " + rest.messageKey()
+                        + " value=" + rest.value());
+                return;
+            }
+            if (receivedTotal(edge) != 0) {
+                context.fail("the edge should be empty, holds " + receivedTotal(edge));
+                return;
+            }
+            // 60 iron were already in the inventory before the collection, so the total is 124.
+            if (countInInventory(player, Items.IRON_INGOT) != 124
+                    || countInInventory(player, Items.GOLD_INGOT) != 10) {
+                context.fail("the player should hold 124 iron and 10 gold, holds "
+                        + countInInventory(player, Items.IRON_INGOT) + " and "
+                        + countInInventory(player, Items.GOLD_INGOT));
+                return;
+            }
+
+            // Repeating the collection does nothing: no duplication, no drop.
+            if (edge.collectReceived(player).success()) {
+                context.fail("collecting again with nothing left must be refused");
+                return;
+            }
+            if (countInInventory(player, Items.IRON_INGOT) != 124) {
+                context.fail("a repeated collection must not add items, player holds "
+                        + countInInventory(player, Items.IRON_INGOT));
+                return;
+            }
+            context.assertItemEntityNotPresent(Items.IRON_INGOT);
+
+            // Creative: the insertion path is measured the same way, not assumed.
+            var creative = context.makeMockPlayer(net.minecraft.world.level.GameType.CREATIVE);
+            for (int slot = 0; slot < creative.getInventory().getContainerSize(); slot++) {
+                creative.getInventory().setItem(slot, ItemStack.EMPTY);
+            }
+            edge.acceptFromHub(new ItemStack(Items.IRON_INGOT, 3));
+            var creativeCollected = edge.collectReceived(creative);
+            if (!creativeCollected.success() || creativeCollected.value() != 3) {
+                context.fail("a creative player should collect 3, got " + creativeCollected.messageKey()
+                        + " value=" + creativeCollected.value());
+                return;
+            }
+            if (countInInventory(creative, Items.IRON_INGOT) != 3 || receivedTotal(edge) != 0) {
+                context.fail("creative collection must move exactly 3 items");
+                return;
+            }
+
+            unregister(context, edgePos);
+            context.succeed();
+        });
+    }
+
+    /**
+     * Clearing a pair id is subject to the same safety rules as changing one.
+     *
+     * <p>An unlink used to be the one operation that skipped them, which is exactly how goods end up
+     * addressed to a branch that no longer claims them.
+     */
+    public static void testUnlinkRefusedWhileHubHasOrders(GameTestHelper context) {
+        BlockPos hubPos = new BlockPos(3, Y, 0);
+        BlockPos edgePos = new BlockPos(6, Y, 0);
+        placeOrderChain(context, 8);
+
+        linkChain(context, hubPos, edgePos, () -> {
+            var edge = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) gatewayAt(context, edgePos);
+            var hub = (com.logistics.pipe.remote.entity.HubGatewayBlockEntity) gatewayAt(context, hubPos);
+
+            whenStocked(context, hub, Items.DIAMOND, () -> {
+                if (!edge.placeManualOrder(new ItemStack(Items.DIAMOND), 4).success()) {
+                    context.fail("the order used to open the hub's book should be accepted");
+                    return;
+                }
+
+                var refusedEdge = edge.trySetPairId("");
+                if (refusedEdge.success()) {
+                    context.fail("clearing the edge's pair while the hub holds an order must be refused");
+                    return;
+                }
+                if (!"gui.logistics.gateway.reason.orders_in_flight".equals(refusedEdge.messageKey())) {
+                    context.fail("expected the order reason, got " + refusedEdge.messageKey());
+                    return;
+                }
+
+                var refusedHub = hub.trySetPairId("");
+                if (refusedHub.success()) {
+                    context.fail("clearing the hub's pair while it holds an order must be refused");
+                    return;
+                }
+
+                if (hub.counterpart() == null || edge.counterpart() == null) {
+                    context.fail("a refused unlink must leave the pair intact");
+                    return;
+                }
+
+                // The operator escape hatch still works, and drops the directory entry.
+                edge.forceClearPair();
+                if (com.logistics.pipe.remote.GatewayPairRegistry.get().endpoint(edge.where()) != null) {
+                    context.fail("a forced unlink must remove the directory entry");
+                    return;
+                }
+
+                unregister(context, hubPos, edgePos);
+                context.succeed();
+            });
+        });
+    }
+
+    /** Two gateways of the same role cannot share a pair id, and the refusal is not shown as success. */
+    public static void testDuplicatePairIdIsRefused(GameTestHelper context) {
+        BlockPos firstHub = new BlockPos(1, Y, 0);
+        BlockPos secondHub = new BlockPos(5, Y, 0);
+        placeHub(context, firstHub);
+        placeHub(context, secondHub);
+
+        whenGatewaysReady(context, firstHub, secondHub, () -> {
+            AbstractGatewayBlockEntity first = gatewayAt(context, firstHub);
+            AbstractGatewayBlockEntity second = gatewayAt(context, secondHub);
+            String id = pairId(context);
+
+            if (!first.setPairId(id)) {
+                context.fail("the first hub should take the id");
+                return;
+            }
+
+            var refused = second.trySetPairId(id);
+            if (refused.success()) {
+                context.fail("a duplicate pair id must not be reported as success, got "
+                        + refused.messageKey());
+                return;
+            }
+            if (!"gui.logistics.gateway.reason.pair_conflict".equals(refused.messageKey())) {
+                context.fail("expected the conflict reason, got " + refused.messageKey());
+                return;
+            }
+            if (!second.getPairId().isEmpty()) {
+                context.fail("a refused pairing must not leave the id behind, has '"
+                        + second.getPairId() + "'");
+                return;
+            }
+            if (first.counterpart() != null) {
+                context.fail("the incumbent must not become linked to a duplicate");
+                return;
+            }
+
+            unregister(context, firstHub, secondHub);
+            context.succeed();
+        });
+    }
+
+    /**
+     * With the partner unloaded nothing can be verified, so a pair change is refused rather than
+     * guessed; the operator command is the way out.
+     */
+    public static void testPairChangeRefusedWhenPartnerIsUnloaded(GameTestHelper context) {
+        BlockPos hubPos = new BlockPos(1, Y, 0);
+        BlockPos edgePos = new BlockPos(5, Y, 0);
+        placeHub(context, hubPos);
+        placeEdge(context, edgePos);
+
+        whenGatewaysReady(context, hubPos, edgePos, () -> {
+            AbstractGatewayBlockEntity hub = gatewayAt(context, hubPos);
+            AbstractGatewayBlockEntity edge = gatewayAt(context, edgePos);
+            String id = pairId(context);
+            hub.setPairId(id);
+            edge.setPairId(id);
+
+            // Drop the hub from the directory without removing the block: what a chunk unload looks
+            // like from the edge's side.
+            hub.unregister();
+
+            var refused = edge.trySetPairId("");
+            if (refused.success()) {
+                context.fail("clearing the pair while the partner cannot be checked must be refused");
+                return;
+            }
+            if (!"gui.logistics.gateway.reason.partner_unknown".equals(refused.messageKey())) {
+                context.fail("expected the unknown-partner reason, got " + refused.messageKey());
+                return;
+            }
+
+            edge.forceClearPair();
+            if (!edge.getPairId().isEmpty()) {
+                context.fail("the forced clear should empty the pair id");
+                return;
+            }
+
+            unregister(context, hubPos, edgePos);
+            context.succeed();
+        });
+    }
+
     /** How many of {@code item} a player is carrying. */
     private static int countInInventory(net.minecraft.world.entity.player.Player player,
             net.minecraft.world.item.Item item) {

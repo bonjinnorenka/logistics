@@ -300,4 +300,24 @@ public final class RemoteGatewayGameTestRegistration {
     public static void testScreenCollectMovesReceivedItems(GameTestHelper context) {
         RemoteGatewayGameTestBody.testScreenCollectMovesReceivedItems(context);
     }
+
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 120)
+    public static void testScreenCollectKeepsWhatDoesNotFit(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testScreenCollectKeepsWhatDoesNotFit(context);
+    }
+
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 400)
+    public static void testUnlinkRefusedWhileHubHasOrders(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testUnlinkRefusedWhileHubHasOrders(context);
+    }
+
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 120)
+    public static void testDuplicatePairIdIsRefused(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testDuplicatePairIdIsRefused(context);
+    }
+
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 120)
+    public static void testPairChangeRefusedWhenPartnerIsUnloaded(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testPairChangeRefusedWhenPartnerIsUnloaded(context);
+    }
 }

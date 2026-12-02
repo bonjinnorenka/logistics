@@ -79,6 +79,18 @@ public final class GatewayPairRegistry {
         return true;
     }
 
+    /**
+     * The gateway currently holding {@code role} in {@code pairId}, or {@code null}.
+     *
+     * <p>Used to refuse a duplicate <em>before</em> the change is applied, so the player is told the
+     * id is taken instead of seeing "waiting" on a pair that can never complete.
+     */
+    @Nullable
+    public Endpoint holder(String pairId, GatewayRole role) {
+        Map<GatewayRole, Endpoint> slots = byPair.get(pairId);
+        return slots == null ? null : slots.get(role);
+    }
+
     /** Remove whatever endpoint sits at {@code where}, if any. Safe to call for unknown positions. */
     public void remove(GatewayPos where) {
         removeEndpoint(where);

@@ -26,6 +26,7 @@ import net.minecraft.world.phys.HitResult;
  *   /logistics gateway pair here &lt;id&gt;          pair the gateway you are looking at
  *   /logistics gateway pair &lt;dimension&gt; &lt;x&gt; &lt;y&gt; &lt;z&gt; &lt;id&gt;   pair one by coordinate
  *   /logistics gateway unlink                    unset the pair id of the one you look at
+ *   /logistics gateway forceunlink               same, ignoring the safety checks (permission 2)
  *   /logistics gateway status                    list registered endpoints
  * </pre>
  *
@@ -50,6 +51,9 @@ public final class GatewayCommandTree {
                                                                 .executes(GatewayCommandTree::pairAt)))))))
                 .then(Commands.literal("unlink")
                         .executes(GatewayCommandTree::unlink))
+                .then(Commands.literal("forceunlink")
+                        .requires(source -> source.hasPermission(2))
+                        .executes(GatewayCommandTree::forceUnlink))
                 .then(Commands.literal("status")
                         .executes(GatewayCommandTree::status));
     }
@@ -152,6 +156,28 @@ public final class GatewayCommandTree {
         }
         ctx.getSource().sendSuccess(() -> Component.literal(
                 "Unpaired gateway " + gateway.where().serialize()), true);
+        return 1;
+    }
+
+    /**
+     * Clear a pair id with no safety checks, for the state the normal path cannot leave.
+     *
+     * <p>A gateway whose partner chunk is gone reports "partner not registered", and refusing there is
+     * correct: nothing can prove the other end is not holding half a delivery. That leaves an operator
+     * needing a way out, so this exists as an explicit, permissioned override rather than making the
+     * normal unlink unsafe for everyone.
+     */
+    private static int forceUnlink(CommandContext<CommandSourceStack> ctx) {
+        AbstractGatewayBlockEntity gateway = lookedAtGateway(ctx);
+        if (gateway == null) {
+            ctx.getSource().sendFailure(Component.literal("Look at a gateway block within reach."));
+            return 0;
+        }
+        String previous = gateway.getPairId();
+        gateway.forceClearPair();
+        ctx.getSource().sendSuccess(() -> Component.literal(
+                "Force-unpaired gateway " + gateway.where().serialize() + " (was '" + previous
+                        + "'); check both ends before pairing again"), true);
         return 1;
     }
 

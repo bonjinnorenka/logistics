@@ -203,6 +203,7 @@ public class HubGatewayBlockEntity extends AbstractGatewayBlockEntity {
             releaseOrphanedOrderGoods();
             orders.pruneCompleted(com.logistics.pipe.remote.RemoteOrderBook.DEFAULT_HISTORY,
                     this::isReferencedByEdge);
+            forgetFinishedOrderSessions(serverLevel);
         }
 
 
@@ -323,6 +324,22 @@ public class HubGatewayBlockEntity extends AbstractGatewayBlockEntity {
         // where it is ordinary stock again — and therefore extractable. Leaving it there would
         // strand those items inside the hub forever.
         releaseOrphanedOrderGoods();
+    }
+
+    /**
+     * Let the session set forget orders that are finished.
+     *
+     * <p>Order ids are remembered so a chunk reload can tell "the network is still working on this"
+     * from "the server that placed it is gone". A closed order will never be asked about again, so
+     * keeping its id makes the set grow by one entry per order for as long as the server runs.
+     */
+    private void forgetFinishedOrderSessions(ServerLevel serverLevel) {
+        for (var order : orders.all()) {
+            if (!order.isOpen()) {
+                com.logistics.pipe.remote.RemoteOrderSessions.forget(
+                        serverLevel.getServer(), order.networkOrderId());
+            }
+        }
     }
 
     /** Move order-slot stock that no open order is waiting for into the deposit slots. */
@@ -469,13 +486,37 @@ public class HubGatewayBlockEntity extends AbstractGatewayBlockEntity {
      * A pair change while an order is in flight would send the goods to the wrong branch.
      */
     @Override
+    protected @Nullable String pairChangeBlockerKey() {
+        String buffered = super.pairChangeBlockerKey();
+        if (buffered != null) return buffered;
+        if (orders.hasPendingWork()) return "gui.logistics.gateway.reason.orders_in_flight";
+        // Cargo the edge has queued is owed to <em>this</em> hub. Re-pairing here would either strand
+        // it or, worse, deliver it to whichever edge takes over the id.
+        if (partnerEdgeHasQueued()) return "gui.logistics.gateway.reason.partner_cargo";
+        return null;
+    }
+
+    @Override
     protected @Nullable String pairChangeBlocker() {
         String buffered = super.pairChangeBlocker();
         if (buffered != null) return buffered;
         if (orders.hasPendingWork()) {
             return orders.open().size() + " remote order(s) still being fulfilled";
         }
+        if (partnerEdgeHasQueued()) {
+            return "the edge still has cargo queued for this hub";
+        }
         return null;
+    }
+
+    /** Whether the paired edge still has items queued to send here. */
+    private boolean partnerEdgeHasQueued() {
+        var partner = counterpart();
+        if (partner == null || partner.role() != GatewayRole.EDGE) return false;
+        var serverLevel = IItemStorageTarget.levelOn(level == null ? null : level.getServer(), partner.where());
+        if (serverLevel == null) return false;
+        return serverLevel.getBlockEntity(partner.where().pos())
+                instanceof EdgeGatewayBlockEntity edge && edge.getSendQueue().totalItems() > 0;
     }
 
     // ==================== Phase 4: remote ordering ====================

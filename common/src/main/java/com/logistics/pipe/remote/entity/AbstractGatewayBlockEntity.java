@@ -147,16 +147,21 @@ public abstract class AbstractGatewayBlockEntity extends BaseBlockEntity
         String next = pairId == null ? "" : pairId.trim();
         if (next.equals(this.pairId)) {
             // Registering anyway makes this idempotent: a freshly placed gateway may already carry
-            // the id it was about to be given, and must still appear in the directory.
-            reRegister();
-            return true;
+            // the id it was about to be given, and must still appear in the directory. A refused
+            // registration means another gateway of this role holds the id, which is not success.
+            return reRegister();
         }
 
-        // Pairing addresses every store: buffered cargo is bound for the old partner, and pending
-        // outbound cargo has no partner at all once the id changes. Refusing while either is
-        // non-empty keeps "which partner owns this" answerable at all times.
+        // The same rule guards changing and clearing. Clearing used to skip it, which made an
+        // unlink the one operation that could orphan goods: the partner keeps delivering to an id
+        // nobody holds, and re-pairing that id to a second edge would hand it another branch's cargo.
+        if (pairIdTakenByAnother(next)) {
+            LOGGER.warn("[Gateway @ {}] Refusing pair id '{}': another {} already holds it",
+                    worldPosition, next, role());
+            return false;
+        }
         String reason = pairChangeBlocker();
-        if (!next.isEmpty() && reason != null) {
+        if (reason != null) {
             LOGGER.warn("[Gateway @ {}] Refusing pair change to '{}': {}", worldPosition, next, reason);
             return false;
         }
@@ -168,10 +173,40 @@ public abstract class AbstractGatewayBlockEntity extends BaseBlockEntity
 
         this.pairId = next;
         if (level != null && !level.isClientSide()) {
-            reRegister();
+            if (!reRegister()) {
+                // Lost the race for the id between the check above and here: put the old state back
+                // rather than keep an id this gateway does not actually hold.
+                this.pairId = previous;
+                if (!previous.isEmpty()) reRegister();
+                LOGGER.warn("[Gateway @ {}] Pair id '{}' was taken while pairing; kept '{}'",
+                        worldPosition, next, previous);
+                return false;
+            }
             markDirtyAndSync();
         }
         return true;
+    }
+
+    /** Whether another gateway of this role already names {@code candidate}. */
+    protected boolean pairIdTakenByAnother(String candidate) {
+        if (candidate.isEmpty() || level == null || level.isClientSide()) return false;
+        var other = GatewayPairRegistry.get().holder(candidate, role());
+        return other != null && !other.where().equals(where());
+    }
+
+    /**
+     * Clear the pair id without any safety check, for recovery when the normal path refuses.
+     *
+     * <p>Only reachable from the operator command: the checks exist because a half-unpaired gateway
+     * can misroute goods, and bypassing them is a deliberate act a person must make after looking at
+     * the machinery. Never called from a screen.
+     */
+    public void forceClearPair() {
+        String previous = this.pairId;
+        if (!previous.isEmpty()) unregister();
+        this.pairId = "";
+        if (level != null && !level.isClientSide()) markDirtyAndSync();
+        LOGGER.warn("[Gateway @ {}] Pair id '{}' cleared by an operator command", worldPosition, previous);
     }
 
     public GatewayTransferBuffer getBuffer() {
@@ -187,13 +222,17 @@ public abstract class AbstractGatewayBlockEntity extends BaseBlockEntity
     public ActionResult trySetPairId(@Nullable String requestedId) {
         String next = requestedId == null ? "" : requestedId.trim();
         if (next.equals(pairId)) {
-            reRegister();
-            return ActionResult.ok("gui.logistics.gateway.result.pair_unchanged");
+            // Re-registering can fail when the id is duplicated: say so instead of "unchanged",
+            // which would read as success while the pair is in fact not linked.
+            return reRegister()
+                    ? ActionResult.ok("gui.logistics.gateway.result.pair_unchanged")
+                    : ActionResult.failure("gui.logistics.gateway.reason.pair_conflict");
         }
-        if (!next.isEmpty()) {
-            String blocked = pairChangeBlockerKey();
-            if (blocked != null) return ActionResult.failure(blocked);
+        if (pairIdTakenByAnother(next)) {
+            return ActionResult.failure("gui.logistics.gateway.reason.pair_conflict");
         }
+        String blocked = pairChangeBlockerKey();
+        if (blocked != null) return ActionResult.failure(blocked);
         if (!setPairId(next)) return ActionResult.failure("gui.logistics.gateway.reason.pair_refused");
         if (next.isEmpty()) return ActionResult.ok("gui.logistics.gateway.result.pair_cleared");
         return isLinked()
@@ -231,7 +270,13 @@ public abstract class AbstractGatewayBlockEntity extends BaseBlockEntity
      */
     @Nullable
     protected String pairChangeBlockerKey() {
-        return buffer.outboundCount() > 0 ? "gui.logistics.gateway.reason.undelivered_cargo" : null;
+        if (buffer.outboundCount() > 0) return "gui.logistics.gateway.reason.undelivered_cargo";
+        // A set id with no reachable partner is unknown, not empty: the other end may be unloaded
+        // with orders or cargo bound for this gateway, and nothing here can prove otherwise.
+        if (!pairId.isEmpty() && counterpart() == null) {
+            return "gui.logistics.gateway.reason.partner_unknown";
+        }
+        return null;
     }
 
     /**
@@ -245,15 +290,27 @@ public abstract class AbstractGatewayBlockEntity extends BaseBlockEntity
         if (undelivered > 0) {
             return undelivered + " undelivered entr" + (undelivered == 1 ? "y" : "ies") + " in the transport buffer";
         }
+        if (!pairId.isEmpty() && counterpart() == null) {
+            return "the other end of '" + pairId + "' is not registered (unloaded or missing)";
+        }
         return null;
     }
 
     // ==================== Lifecycle ====================
 
-    /** Register with the pair directory. Called when the block entity loads or is placed. */
-    public void reRegister() {
-        if (level == null || level.isClientSide()) return;
-        GatewayPairRegistry.get().register(
+    /**
+     * Register with the pair directory. Called when the block entity loads or is placed.
+     *
+     * @return {@code true} when this gateway now holds its role in the pair, or has no id to hold
+     */
+    public boolean reRegister() {
+        if (level == null || level.isClientSide()) return true;
+        if (pairId.isEmpty()) {
+            // Nothing to hold, so nothing can be refused: an unpaired gateway is correctly absent.
+            GatewayPairRegistry.get().remove(where());
+            return true;
+        }
+        return GatewayPairRegistry.get().register(
                 new GatewayPairRegistry.Endpoint(role(), where(), pairId));
     }
 

@@ -321,4 +321,21 @@ class RemoteRestockerTest extends MinecraftTestEnvironment {
         assertThat(plan.setting().requestId()).isNull();
         assertThat(plan.setting().retryAtTick()).isEqualTo(1000L + RETRY);
     }
+
+    @Test
+    @DisplayName("an in-flight order whose hub is unloaded is held, never re-ordered")
+    void unloadedHub_doesNotReorder() {
+        var config = new RemoteRestockConfig();
+        config.setTarget(new ItemStack(Items.IRON_INGOT), 64);
+        config.beginOrder(config.settings().getFirst().item(), UUID.randomUUID());
+        Setting setting = config.settings().getFirst();
+        assertThat(setting.requestId()).isNotNull();
+
+        // NONE is what the edge sees when the hub (or its chunk) is gone: the order's fate is unknown.
+        Plan plan = RemoteRestocker.plan(500, setting, 0, OrderStatus.NONE, 576);
+
+        assertThat(plan.action()).isEqualTo(Action.UNRESOLVED);
+        assertThat(plan.setting().requestId()).isEqualTo(setting.requestId());
+        assertThat(plan.setting().stillNeeded(0)).isPositive();
+    }
 }

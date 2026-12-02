@@ -72,5 +72,9 @@
   "gui.logistics.gateway.result.order_cleared": "停止していた注文を解除しました",
   "gui.logistics.gateway.result.collected": "%s 個を回収しました",
   "gui.logistics.gateway.orders.pending": "進行中の注文: %s 件",
-  "gui.logistics.gateway.restock.header": "目標 / 在庫 / 輸送中"
+  "gui.logistics.gateway.restock.header": "目標 / 在庫 / 輸送中",
+  "gui.logistics.gateway.reason.partner_unknown": "相手が読み込まれていません（両端を確認してください）",
+  "gui.logistics.gateway.reason.pair_conflict": "そのペアIDは別のゲートウェイが使用中です",
+  "gui.logistics.gateway.reason.orders_in_flight": "このペアの注文が未完了です",
+  "gui.logistics.gateway.reason.partner_cargo": "相手側に送信待ちのアイテムがあります"
 }
