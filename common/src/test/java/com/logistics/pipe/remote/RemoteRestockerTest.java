@@ -8,7 +8,6 @@ import com.logistics.pipe.remote.RemoteRestocker.Action;
 import com.logistics.pipe.remote.RemoteRestocker.OrderStatus;
 import com.logistics.pipe.remote.RemoteRestocker.Plan;
 import com.logistics.test.MinecraftTestEnvironment;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import net.minecraft.world.SimpleContainer;
@@ -262,16 +261,64 @@ class RemoteRestockerTest extends MinecraftTestEnvironment {
     }
 
     @Test
-    @DisplayName("a removed setting does not cancel the order it placed")
-    void removingSetting_keepsTheOrderAtTheHub() {
+    @DisplayName("a setting with an order in flight cannot be removed")
+    void removingSettingWithOrder_isRefusedSoTheRequestIdSurvives() {
         var config = new RemoteRestockConfig();
         config.setTarget(new ItemStack(Items.DIAMOND), 12);
         UUID request = UUID.randomUUID();
         config.beginOrder(config.settings().getFirst().item(), request);
 
-        config.remove(new ItemStack(Items.DIAMOND));
+        assertThat(config.remove(new ItemStack(Items.DIAMOND)))
+                .isEqualTo(RemoteRestockConfig.RemoveResult.ORDER_IN_FLIGHT);
+        assertThat(config.settings()).hasSize(1);
+        assertThat(config.settings().getFirst().requestId()).isEqualTo(request);
+    }
 
+    @Test
+    @DisplayName("a setting without an order is removed, and removing it twice is absent")
+    void removingIdleSetting_succeedsOnce() {
+        var config = new RemoteRestockConfig();
+        config.setTarget(new ItemStack(Items.DIAMOND), 12);
+
+        assertThat(config.remove(new ItemStack(Items.DIAMOND)))
+                .isEqualTo(RemoteRestockConfig.RemoveResult.REMOVED);
         assertThat(config.settings()).isEmpty();
-        assertThat(new ArrayList<>(List.of(request))).hasSize(1);
+        assertThat(config.remove(new ItemStack(Items.DIAMOND)))
+                .isEqualTo(RemoteRestockConfig.RemoveResult.ABSENT);
+    }
+
+    @Test
+    @DisplayName("a cancelled order stops the setting instead of ordering again")
+    void cancelledOrder_needsAPlayerInsteadOfRetrying() {
+        var config = new RemoteRestockConfig();
+        config.setTarget(new ItemStack(Items.DIAMOND), 12);
+        Setting setting = config.settings().getFirst();
+        UUID request = UUID.randomUUID();
+        config.beginOrder(setting.item(), request);
+
+        Plan plan = RemoteRestocker.planWithOrder(1000L, config.settings().getFirst(),
+                0, OrderStatus.CANCELLED, 64 * 9);
+
+        assertThat(plan.action()).isEqualTo(Action.NEEDS_ATTENTION);
+        assertThat(plan.amount()).isZero();
+        assertThat(plan.setting().requestId()).isEqualTo(request);
+        assertThat(plan.setting().retryAtTick()).isZero();
+        assertThat(plan.detail()).contains("cancelled");
+    }
+
+    @Test
+    @DisplayName("a rejected order is retried, because nothing was ever dispatched")
+    void rejectedOrder_isRetried() {
+        var config = new RemoteRestockConfig();
+        config.setTarget(new ItemStack(Items.DIAMOND), 12);
+        Setting setting = config.settings().getFirst();
+        config.beginOrder(setting.item(), UUID.randomUUID());
+
+        Plan plan = RemoteRestocker.planWithOrder(1000L, config.settings().getFirst(),
+                0, OrderStatus.REJECTED, 64 * 9);
+
+        assertThat(plan.action()).isEqualTo(Action.WAITING);
+        assertThat(plan.setting().requestId()).isNull();
+        assertThat(plan.setting().retryAtTick()).isEqualTo(1000L + RETRY);
     }
 }

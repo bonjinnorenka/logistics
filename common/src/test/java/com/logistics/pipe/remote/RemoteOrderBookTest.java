@@ -165,4 +165,75 @@ class RemoteOrderBookTest extends MinecraftTestEnvironment {
         RemoteOrderBook reloaded = new RemoteOrderBook();
         assertThat(reloaded.load(tag, registries())).isEqualTo(1);
     }
+
+    @Test
+    @DisplayName("completion history survives a save and load")
+    void saveAndLoad_restoresCompletionHistory() {
+        book.setClock(() -> 4242L);
+        UUID requestId = UUID.randomUUID();
+        RemoteOrder order = book.submitOrGet(requestId, diamonds, 3);
+        book.put(order.withState(RemoteOrder.State.ARRIVED_AT_EDGE)
+                .withDeliveredToEdge(3));
+
+        assertThat(book.completedAt(requestId)).isEqualTo(4242L);
+        assertThat(book.historySize()).isEqualTo(1);
+
+        CompoundTag tag = new CompoundTag();
+        book.save(tag, registries());
+
+        RemoteOrderBook reloaded = new RemoteOrderBook();
+        assertThat(reloaded.load(tag, registries())).isZero();
+
+        assertThat(reloaded.historySize()).isEqualTo(1);
+        assertThat(reloaded.completedAt(requestId)).isEqualTo(4242L);
+    }
+
+    @Test
+    @DisplayName("load drops a history entry for an order that is still open")
+    void load_ignoresHistoryForOpenOrders() {
+        UUID requestId = UUID.randomUUID();
+        book.submitOrGet(requestId, diamonds, 3);
+        CompoundTag tag = new CompoundTag();
+        book.save(tag, registries());
+
+        RemoteOrderBook reloaded = new RemoteOrderBook();
+        reloaded.load(tag, registries());
+
+        assertThat(reloaded.get(requestId).isOpen()).isTrue();
+        assertThat(reloaded.completedAt(requestId)).isEqualTo(-1L);
+        assertThat(reloaded.historySize()).isZero();
+    }
+
+    @Test
+    @DisplayName("pruning never drops an id the edge still names")
+    void pruneCompleted_sparesReferencedOrders() {
+        java.util.List<UUID> ids = new java.util.ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            UUID id = UUID.randomUUID();
+            ids.add(id);
+            RemoteOrder order = book.submitOrGet(id, diamonds, 1);
+            book.put(order.withState(RemoteOrder.State.ARRIVED_AT_EDGE).withDeliveredToEdge(1));
+        }
+
+        UUID oldest = ids.getFirst();
+        book.pruneCompleted(1, id -> id.equals(oldest));
+
+        assertThat(book.get(oldest)).isNotNull();
+        assertThat(book.historySize()).isEqualTo(1);
+        assertThat(book.get(ids.get(1))).isNull();
+    }
+
+    @Test
+    @DisplayName("pruning keeps the requested number of finished orders")
+    void pruneCompleted_keepsTheBound() {
+        for (int i = 0; i < 6; i++) {
+            RemoteOrder order = book.submitOrGet(UUID.randomUUID(), diamonds, 1);
+            book.put(order.withState(RemoteOrder.State.ARRIVED_AT_EDGE).withDeliveredToEdge(1));
+        }
+
+        book.pruneCompleted(2);
+
+        assertThat(book.historySize()).isEqualTo(2);
+        assertThat(book.all()).hasSize(2);
+    }
 }
