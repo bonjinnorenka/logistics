@@ -54,4 +54,38 @@ class RemoteOrderSessionsTest {
 
         assertThat(RemoteOrderSessions.isFromThisSession(session, null)).isFalse();
     }
+
+    @Test
+    @DisplayName("a finished order's id is forgotten so the set does not grow forever")
+    void forget_dropsTheId() {
+        RemoteOrderSessions.remember(session, orderId);
+        RemoteOrderSessions.forget(session, orderId);
+
+        assertThat(RemoteOrderSessions.isFromThisSession(session, orderId)).isFalse();
+        assertThat(RemoteOrderSessions.rememberedCount(session)).isZero();
+    }
+
+    @Test
+    @DisplayName("only the forgotten id goes; the session's other orders stay")
+    void forget_leavesOtherIds() {
+        UUID other = UUID.randomUUID();
+        RemoteOrderSessions.remember(session, orderId);
+        RemoteOrderSessions.remember(session, other);
+
+        RemoteOrderSessions.forget(session, orderId);
+
+        assertThat(RemoteOrderSessions.isFromThisSession(session, other)).isTrue();
+        assertThat(RemoteOrderSessions.rememberedCount(session)).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("the remembered set is capped, so a leak cannot grow without bound")
+    void remember_isBounded() {
+        int cap = 4096;
+        for (int i = 0; i < cap + 100; i++) {
+            RemoteOrderSessions.remember(session, UUID.randomUUID());
+        }
+
+        assertThat(RemoteOrderSessions.rememberedCount(session)).isEqualTo(cap);
+    }
 }

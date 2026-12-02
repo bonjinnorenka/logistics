@@ -1,6 +1,6 @@
 package com.logistics.pipe.remote;
 
-import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.UUID;
 
@@ -31,8 +31,17 @@ import org.jetbrains.annotations.Nullable;
  */
 public final class RemoteOrderSessions {
 
+    /**
+     * How many ids one session may remember.
+     *
+     * <p>Only ids whose order is still open need remembering, and those are forgotten as soon as the
+     * order closes, so this is a backstop against a leak rather than a working limit. Insertion order
+     * is kept so the oldest can go first if it is ever reached.
+     */
+    private static final int MAX_REMEMBERED = 4096;
+
     private static Object current;
-    private static final Set<UUID> issued = new HashSet<>();
+    private static final Set<UUID> issued = new LinkedHashSet<>();
 
     private RemoteOrderSessions() {}
 
@@ -56,7 +65,32 @@ public final class RemoteOrderSessions {
     public static void remember(@Nullable Object session, @Nullable UUID orderId) {
         if (orderId == null) return;
         use(session);
-        issued.add(orderId);
+        if (!issued.add(orderId)) return;
+        if (issued.size() > MAX_REMEMBERED) {
+            // Drop the oldest: it belongs to the order that has been open longest, which is the one a
+            // player is most likely to have already resolved.
+            var oldest = issued.iterator();
+            if (oldest.hasNext()) {
+                oldest.next();
+                oldest.remove();
+            }
+        }
+    }
+
+    /**
+     * Stop remembering {@code orderId}; its order is finished and can never be asked about again.
+     *
+     * <p>Without this the set grows for the life of the server, one entry per order ever placed.
+     */
+    public static void forget(@Nullable MinecraftServer server, @Nullable UUID orderId) {
+        forget((Object) server, orderId);
+    }
+
+    /** Session-identity form of {@link #forget(MinecraftServer, UUID)}. */
+    public static void forget(@Nullable Object session, @Nullable UUID orderId) {
+        if (orderId == null) return;
+        use(session);
+        issued.remove(orderId);
     }
 
     /**
