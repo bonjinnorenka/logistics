@@ -260,4 +260,24 @@ public final class RemoteGatewayGameTestRegistration {
     public static void testRestockCanBeDisabled(GameTestHelper context) {
         RemoteGatewayGameTestBody.testRestockCanBeDisabled(context);
     }
+
+    @GameTest(template = "empty", batch = "remotegateway_restock", timeoutTicks = 900)
+    public static void testRestockRecoversAfterInitialRefusal(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testRestockRecoversAfterInitialRefusal(context);
+    }
+
+    @GameTest(template = "empty", batch = "remotegateway_restock", timeoutTicks = 700)
+    public static void testRestockCraftsFromIngredients(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testRestockCraftsFromIngredients(context);
+    }
+
+    @GameTest(template = "empty", batch = "remotegateway_restock", timeoutTicks = 900)
+    public static void testRestockDoesNotOverOrderWhileConsuming(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testRestockDoesNotOverOrderWhileConsuming(context);
+    }
+
+    @GameTest(template = "empty", batch = "remotegateway_restock", timeoutTicks = 1100)
+    public static void testManualOrderAndRestockDoNotConfuse(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testManualOrderAndRestockDoNotConfuse(context);
+    }
 }

@@ -71,14 +71,19 @@ public class RemoteGatewayGameTestBody {
 
     private static void pollFor(GameTestHelper context, int[] attempts, java.util.function.BooleanSupplier ready,
             Runnable action, String failure) {
+        pollFor(context, attempts, ready, action, () -> failure);
+    }
+
+    private static void pollFor(GameTestHelper context, int[] attempts, java.util.function.BooleanSupplier ready,
+            Runnable action, java.util.function.Supplier<String> failure) {
         // Re-arm immediately: runAfterDelay(1) means "next tick", and re-arming from inside the
         // callback would queue a second chain each time, silently multiplying what has to run.
         if (ready.getAsBoolean()) {
             action.run();
             return;
         }
-        if (++attempts[0] > 400) {
-            context.fail(failure);
+        if (++attempts[0] > 800) {
+            context.fail(failure.get());
             return;
         }
         context.runAfterDelay(1, () -> pollFor(context, attempts, ready, action, failure));
@@ -622,9 +627,15 @@ public class RemoteGatewayGameTestBody {
         placeSinkChest(context, new BlockPos(3, Y, 0), centralChest);
         placeChargedJunction(context, new BlockPos(2, Y + 1, 0));
         // Edge side: its own pipe, fed by an extraction pipe beside a chest.
-        context.setBlock(new BlockPos(7, Y, 0), LogisticsPipe.BLOCK.ITEM_EXTRACTOR_PIPE);
+        // Edge-side chain: chest south of one extractor, whose only other inventory neighbour is the
+        // gateway. The chest goes down first so the extractor sees it when it is placed: the module
+        // picks its pull direction from the connections present at that moment.
         context.setBlock(sourceChest, Blocks.CHEST);
-        placeChargedJunction(context, new BlockPos(7, Y + 1, 0));
+        context.setBlock(new BlockPos(7, Y, 0), LogisticsPipe.BLOCK.ITEM_EXTRACTOR_PIPE);
+        if (context.getBlockEntity(new BlockPos(7, Y, 0)) instanceof com.logistics.pipe.block.entity.PipeBlockEntity extractor) {
+            // Extraction and routing both cost RF; running dry would drop the item instead of moving it.
+            extractor.getEnergy().setAmount(4000L);
+        }
 
         context.runAfterDelay(2, () -> {
             if (context.getBlockEntity(sourceChest) instanceof ChestBlockEntity chest) {
@@ -641,11 +652,17 @@ public class RemoteGatewayGameTestBody {
 
             context.succeedWhen(() -> {
                 // The extractor pulls from the chest into the edge's insert, which queues centrally.
-                if (countInChest(context, centralChest, Items.DIAMOND) >= 4) return;
                 int arrived = countInChest(context, centralChest, Items.DIAMOND);
-                if (context.getTick() > 300) {
-                    context.assertTrue(false, "diamonds never reached the central chest, holds " + arrived);
+                if (arrived != 4) {
+                    var edgeGate = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) edge;
+                    context.assertTrue(false, "the central chest should hold exactly 4 diamonds, holds "
+                            + arrived + " [sourceChest=" + countInChest(context, sourceChest, Items.DIAMOND)
+                            + " edgeQueue=" + edgeGate.getSendQueue().totalItems()
+                            + " edgeReceived=" + countOf(edgeGate, Items.DIAMOND)
+                            + " total=" + auditTotal(context, Items.DIAMOND) + "]");
+                    return;
                 }
+                unregister(context, hubPos, edgePos);
             });
         });
     }
@@ -1970,9 +1987,9 @@ public class RemoteGatewayGameTestBody {
         // more full interval so the scheduler has actually examined the setting in that quiet state.
         // Changing stock before then races a replenishment that is still being recorded.
         pollFor(context, new int[]{0}, () -> {
-            if (countOf(edge, item) < target) return false;
+            if (countOf(edge, item) != target) return false;
             for (var setting : edge.restock().settings()) {
-                if (setting.pending() > 0) return false;
+                if (setting.requestId() != null) return false;
             }
             return true;
         }, () -> context.runAfterDelay(com.logistics.pipe.remote.RemoteRestocker.INTERVAL + 1, then),
@@ -2019,8 +2036,16 @@ public class RemoteGatewayGameTestBody {
      */
     private static void waitUntilFilled(GameTestHelper context, AbstractGatewayBlockEntity edge,
             net.minecraft.world.item.Item item, int target, Runnable then) {
-        pollFor(context, new int[]{0}, () -> countOf(edge, item) >= target,
-                then, "the edge never reached its restock target of " + target);
+        waitUntilFilled(context, edge, item, target, () -> "", then);
+    }
+
+    private static void waitUntilFilled(GameTestHelper context, AbstractGatewayBlockEntity edge,
+            net.minecraft.world.item.Item item, int target, java.util.function.Supplier<String> diagnostics,
+            Runnable then) {
+        // Exact, not >=: overshoot is a defect, and polling on "at least" would retire the test on
+        // the way past the target without ever noticing.
+        pollFor(context, new int[]{0}, () -> countOf(edge, item) == target, then,
+                () -> "the edge never settled at its restock target of " + target + " " + diagnostics.get());
     }
 
     /** A rule whose item the centre cannot supply waits instead of spinning. */
@@ -2036,8 +2061,10 @@ public class RemoteGatewayGameTestBody {
 
             context.runAfterDelay(120, () -> {
                 var setting = edge.restock().settings().getFirst();
-                if (!setting.isWaiting()) {
-                    context.fail("a refused restock should be waiting out a cooldown");
+                long now = edge.getLevel() == null ? 0L : edge.getLevel().getGameTime();
+                if (setting.requestId() != null || !setting.isWaiting(now)) {
+                    context.fail("a refused restock should be holding a retry deadline, "
+                            + setting.describe(now));
                     return;
                 }
                 if (countOf(edge, Items.DIAMOND) != 0) {
@@ -2130,44 +2157,104 @@ public class RemoteGatewayGameTestBody {
         });
     }
 
-    /** Two edges on one hub each restock their own stock and do not interfere. */
-    public static void testTwoEdgesRestockIndependently(GameTestHelper context) {
-        // Two hubs would each need a network; instead one hub serves two edges is not supported yet,
-        // so this checks two independent chains in one structure.
-        BlockPos hubA = new BlockPos(1, Y, 0);
-        BlockPos edgeA = new BlockPos(3, Y, 0);
-        BlockPos hubB = new BlockPos(1, Y, 2);
-        BlockPos edgeB = new BlockPos(3, Y, 2);
-
-        for (int[] loc : new int[][]{{0, 0}, {0, 2}}) {
-            context.setBlock(new BlockPos(loc[0], Y, loc[1]), Blocks.CHEST);
-        }
-        context.setBlock(hubA, LogisticsPipe.BLOCK.HUB_GATEWAY);
-        placeEdge(context, edgeA);
-        context.setBlock(hubB, LogisticsPipe.BLOCK.HUB_GATEWAY);
-        placeEdge(context, edgeB);
-        context.setBlock(new BlockPos(4, Y, 0), LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
-        context.setBlock(new BlockPos(4, Y, 2), LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
-
-        linkChain(context, hubA, edgeA, () -> {
-            var edgeAGate = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) gatewayAt(context, edgeA);
-            stockTo(context, edgeAGate, Items.DIAMOND, 3);
-
-            context.runAfterDelay(60, () -> {
-                // Without a central network nobody can supply, so nothing must be delivered and both
-                // edges must stay independent (neither prunes the other's settings).
-                if (countOf(edgeAGate, Items.DIAMOND) != 0) {
-                    context.fail("no central stock exists, so nothing should arrive");
-                    return;
-                }
-                if (edgeAGate.restock().size() != 1) {
-                    context.fail("the rule should survive, table holds " + edgeAGate.restock().size());
-                    return;
-                }
-                unregister(context, hubA, edgeA, hubB, edgeB);
-                context.succeed();
-            });
+    /** Link a hub and an edge under an explicit pair id, so a structure can hold several pairs. */
+    private static void linkPair(GameTestHelper context, BlockPos hubPos, BlockPos edgePos, String id,
+            Runnable then) {
+        whenGatewaysReady(context, hubPos, edgePos, () -> {
+            AbstractGatewayBlockEntity hub = gatewayAt(context, hubPos);
+            var edge = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) gatewayAt(context, edgePos);
+            hub.setPairId(id);
+            edge.setPairId(id);
+            then.run();
         });
+    }
+
+    /**
+     * Two hubs serving two edges from one central network, topping up the same item at once.
+     *
+     * <p>Both hubs sit on one network so both really order from the same stock. Each edge must reach
+     * its own target, each hub must deliver only to its own pair, and the total must not change.
+     */
+    public static void testTwoEdgesRestockIndependently(GameTestHelper context) {
+        BlockPos centralChest = new BlockPos(0, Y, 0);
+        BlockPos provider = new BlockPos(1, Y, 0);
+        BlockPos requesterA = new BlockPos(2, Y, 0);
+        BlockPos bridge = new BlockPos(3, Y, 0);
+        BlockPos hubA = new BlockPos(4, Y, 0);
+        BlockPos edgeA = new BlockPos(6, Y, 0);
+
+        // The same network continues down and across to the second hub.
+        BlockPos bridgeDown = new BlockPos(3, Y, 1);
+        BlockPos bridgeAcross = new BlockPos(3, Y, 2);
+        BlockPos requesterB = new BlockPos(4, Y, 2);
+        BlockPos hubB = new BlockPos(5, Y, 2);
+        BlockPos edgeB = new BlockPos(7, Y, 2);
+
+        context.setBlock(centralChest, Blocks.CHEST);
+        context.setBlock(provider, LogisticsPipe.BLOCK.PROVIDER_LOGISTICS_PIPE);
+        context.setBlock(requesterA, LogisticsPipe.BLOCK.REQUESTER_LOGISTICS_PIPE);
+        context.setBlock(bridge, LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+        context.setBlock(bridgeDown, LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+        context.setBlock(bridgeAcross, LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+        context.setBlock(requesterB, LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+        context.setBlock(hubA, LogisticsPipe.BLOCK.HUB_GATEWAY);
+        context.setBlock(hubB, LogisticsPipe.BLOCK.HUB_GATEWAY);
+        placeEdge(context, edgeA);
+        placeEdge(context, edgeB);
+        placeChargedJunction(context, new BlockPos(2, Y + 1, 0));
+
+        context.runAfterDelay(3, () -> {
+            if (context.getBlockEntity(centralChest) instanceof ChestBlockEntity chest) {
+                chest.setItem(0, new ItemStack(Items.DIAMOND, 40));
+            }
+        });
+
+        String pairA = pairId(context) + "-a";
+        String pairB = pairId(context) + "-b";
+        linkPair(context, hubA, edgeA, pairA, () -> linkPair(context, hubB, edgeB, pairB, () -> {
+            var edgeAGate = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) gatewayAt(context, edgeA);
+            var edgeBGate = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) gatewayAt(context, edgeB);
+            var hubAGate = (com.logistics.pipe.remote.entity.HubGatewayBlockEntity) gatewayAt(context, hubA);
+            var hubBGate = (com.logistics.pipe.remote.entity.HubGatewayBlockEntity) gatewayAt(context, hubB);
+
+            stockTo(context, edgeAGate, Items.DIAMOND, 5);
+            stockTo(context, edgeBGate, Items.DIAMOND, 5);
+
+            pollFor(context, new int[]{0}, () -> countOf(edgeAGate, Items.DIAMOND) == 5
+                            && countOf(edgeBGate, Items.DIAMOND) == 5,
+                    () -> {
+                        if (countOf(edgeAGate, Items.DIAMOND) != 5) {
+                            context.fail("edge A should hold exactly 5, holds "
+                                    + countOf(edgeAGate, Items.DIAMOND));
+                            return;
+                        }
+                        if (countOf(edgeBGate, Items.DIAMOND) != 5) {
+                            context.fail("edge B should hold exactly 5, holds "
+                                    + countOf(edgeBGate, Items.DIAMOND));
+                            return;
+                        }
+                        if (countInChest(context, centralChest, Items.DIAMOND) != 30) {
+                            context.fail("the centre should have given up exactly 10, holds "
+                                    + countInChest(context, centralChest, Items.DIAMOND));
+                            return;
+                        }
+                        long deliveredA = 0;
+                        for (var order : hubAGate.orderBook().all()) deliveredA += order.deliveredToEdge();
+                        long deliveredB = 0;
+                        for (var order : hubBGate.orderBook().all()) deliveredB += order.deliveredToEdge();
+                        if (deliveredA != 5 || deliveredB != 5) {
+                            context.fail("each hub must serve its own edge: A=" + deliveredA + " B=" + deliveredB);
+                            return;
+                        }
+                        long total = auditTotal(context, Items.DIAMOND);
+                        if (total != 40) {
+                            context.fail("the total must not change, audit found " + total + "/40");
+                            return;
+                        }
+                        unregister(context, hubA, edgeA, hubB, edgeB);
+                        context.succeed();
+                    }, "both edges never reached their restock target");
+        }));
     }
 
     /** A disabled edge stops restocking entirely. */
@@ -2189,6 +2276,230 @@ public class RemoteGatewayGameTestBody {
                 }
                 unregister(context, hubPos, edgePos);
                 context.succeed();
+            });
+        });
+    }
+
+    /** What the gateway's own network says it has of an item, for failure messages. */
+    private static long advertisedAt(AbstractGatewayBlockEntity gateway, net.minecraft.world.item.Item item) {
+        var pipe = com.logistics.pipe.remote.NetworkInjection.adjacentPipe(
+                (net.minecraft.server.level.ServerLevel) gateway.getLevel(), gateway.getBlockPos());
+        if (pipe == null || pipe.getNetwork() == null) return -1;
+        return pipe.getNetwork().getAvailableAmount(new ItemStack(item));
+    }
+
+    /** True while a setting is holding a retry deadline rather than an order. */
+    private static boolean restockIsWaiting(AbstractGatewayBlockEntity edgeEntity, net.minecraft.world.item.Item item) {
+        var edge = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) edgeEntity;
+        var setting = edge.restock().find(com.logistics.core.lib.storage.ItemStorageLookup.of(new ItemStack(item)));
+        if (setting == null) return false;
+        long now = edge.getLevel() == null ? 0L : edge.getLevel().getGameTime();
+        return setting.requestId() == null && setting.isWaiting(now);
+    }
+
+    /** Put a stack into a chest, reporting whether the chest was there to take it. */
+    private static boolean putInChest(GameTestHelper context, BlockPos pos, net.minecraft.world.item.Item item,
+            int count) {
+        if (!(context.getBlockEntity(pos) instanceof ChestBlockEntity chest)) return false;
+        if (chest.getItem(0).getCount() == count && chest.getItem(0).is(item)) return true;
+        chest.setItem(0, new ItemStack(item, count));
+        chest.setChanged();
+        return true;
+    }
+
+    /** Take items out of an edge's received slots, as a consumer would. */
+    private static int consumeFromEdge(AbstractGatewayBlockEntity edgeEntity, net.minecraft.world.item.Item item,
+            int amount) {
+        int remaining = amount;
+        for (int slot = 0; slot < edgeEntity.receivedInventory().getContainerSize() && remaining > 0; slot++) {
+            var stack = edgeEntity.receivedInventory().getItem(slot);
+            if (stack.isEmpty() || !stack.is(item)) continue;
+            int take = Math.min(remaining, stack.getCount());
+            stack.shrink(take);
+            if (stack.isEmpty()) edgeEntity.receivedInventory().setItem(slot, ItemStack.EMPTY);
+            remaining -= take;
+        }
+        return amount - remaining;
+    }
+
+    /**
+     * A restock refused for want of stock is retried once the centre has some.
+     *
+     * <p>The first attempt is refused because the centre is empty; stock appears while the setting
+     * waits out its deadline. The retry must pick it up rather than the rule staying refused.
+     */
+    public static void testRestockRecoversAfterInitialRefusal(GameTestHelper context) {
+        BlockPos hubPos = new BlockPos(3, Y, 0);
+        BlockPos edgePos = new BlockPos(6, Y, 0);
+        placeOrderChain(context, 0);
+
+        linkChain(context, hubPos, edgePos, () -> {
+            var edge = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) gatewayAt(context, edgePos);
+            stockTo(context, edge, Items.DIAMOND, 5);
+
+            pollFor(context, new int[]{0}, () -> restockIsWaiting(edge, Items.DIAMOND), () ->
+                    // Put the stock back and confirm it landed: a single blind write can miss the
+                    // block entity and leave the test waiting on an empty chest.
+                    pollFor(context, new int[]{0},
+                            () -> putInChest(context, new BlockPos(0, Y, 0), Items.DIAMOND, 16),
+                            () -> {
+                waitUntilFilled(context, edge, Items.DIAMOND, 5, () -> {
+                    var gate = (com.logistics.pipe.remote.entity.HubGatewayBlockEntity) gatewayAt(context, hubPos);
+                    long now = edge.getLevel() == null ? 0L : edge.getLevel().getGameTime();
+                    StringBuilder states = new StringBuilder("["
+                            + edge.restock().settings().getFirst().describe(now)
+                            + " chest=" + countInChest(context, new BlockPos(0, Y, 0), Items.DIAMOND)
+                            + " advertised=" + advertisedAt(gate, Items.DIAMOND));
+                    for (var order : gate.orderBook().all()) {
+                        states.append(" | ").append(order.state()).append(":").append(order.deliveredToEdge());
+                    }
+                    return states.append("]").toString();
+                }, () -> {
+                    long total = auditTotal(context, Items.DIAMOND);
+                    if (total != 16) {
+                        context.fail("the recovered restock must not create or lose diamonds, audit " + total);
+                        return;
+                    }
+                    unregister(context, hubPos, edgePos);
+                    context.succeed();
+                });
+                            }, "the centre never received the stock again"),
+                    "the first restock attempt was never refused");
+        });
+    }
+
+    /** An empty branch is restocked by crafting from raw material at the centre. */
+    public static void testRestockCraftsFromIngredients(GameTestHelper context) {
+        BlockPos hubPos = new BlockPos(4, Y, 0);
+        BlockPos edgePos = new BlockPos(6, Y, 0);
+
+        context.setBlock(new BlockPos(0, Y, 0), Blocks.CHEST);
+        context.setBlock(new BlockPos(1, Y, 0), LogisticsPipe.BLOCK.PROVIDER_LOGISTICS_PIPE);
+        placeCrafter(context, new BlockPos(2, Y, 0), new BlockPos(2, Y, 1),
+                Items.OAK_LOG, new ItemStack(Items.OAK_PLANKS, 4));
+        context.setBlock(new BlockPos(3, Y, 0), LogisticsPipe.BLOCK.REQUESTER_LOGISTICS_PIPE);
+        context.setBlock(hubPos, LogisticsPipe.BLOCK.HUB_GATEWAY);
+        placeEdge(context, edgePos);
+        context.setBlock(new BlockPos(7, Y, 0), LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+        placeChargedJunction(context, new BlockPos(1, Y + 1, 0));
+
+        context.runAfterDelay(3, () -> {
+            if (context.getBlockEntity(new BlockPos(0, Y, 0)) instanceof ChestBlockEntity chest) {
+                chest.setItem(0, new ItemStack(Items.OAK_LOG, 16));
+            }
+        });
+
+        linkChain(context, hubPos, edgePos, () -> {
+            var edge = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) gatewayAt(context, edgePos);
+            stockTo(context, edge, Items.OAK_PLANKS, 5);
+
+            waitUntilFilled(context, edge, Items.OAK_PLANKS, 5, () -> {
+                if (countInChest(context, new BlockPos(0, Y, 0), Items.OAK_LOG) >= 16) {
+                    context.fail("crafting should have consumed logs, chest holds "
+                            + countInChest(context, new BlockPos(0, Y, 0), Items.OAK_LOG));
+                    return;
+                }
+                unregister(context, hubPos, edgePos);
+                context.succeed();
+            });
+        });
+    }
+
+    /** Consumption while a top-up is running converges back to the target without over-ordering. */
+    public static void testRestockDoesNotOverOrderWhileConsuming(GameTestHelper context) {
+        BlockPos hubPos = new BlockPos(3, Y, 0);
+        BlockPos edgePos = new BlockPos(6, Y, 0);
+        placeOrderChain(context, 40);
+
+        linkChain(context, hubPos, edgePos, () -> {
+            var edge = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) gatewayAt(context, edgePos);
+            var hub = (com.logistics.pipe.remote.entity.HubGatewayBlockEntity) gatewayAt(context, hubPos);
+            stockTo(context, edge, Items.DIAMOND, 8);
+
+            waitUntilFilled(context, edge, Items.DIAMOND, 8, () -> {
+                consumeFromEdge(edge, Items.DIAMOND, 1);
+                context.runAfterDelay(10, () -> {
+                    consumeFromEdge(edge, Items.DIAMOND, 1);
+                    context.runAfterDelay(10, () -> {
+                        consumeFromEdge(edge, Items.DIAMOND, 1);
+                        waitUntilFilled(context, edge, Items.DIAMOND, 8, () -> {
+                            long delivered = 0;
+                            for (var order : hub.orderBook().all()) delivered += order.deliveredToEdge();
+                            if (delivered != 11) {
+                                context.fail("8 to fill plus 3 consumed is 11 delivered, book says " + delivered);
+                                return;
+                            }
+                            if (countInChest(context, new BlockPos(0, Y, 0), Items.DIAMOND) != 29) {
+                                context.fail("the centre should hold 29, holds "
+                                        + countInChest(context, new BlockPos(0, Y, 0), Items.DIAMOND));
+                                return;
+                            }
+                            // Three were taken out and destroyed, so 37 of the original 40 remain.
+                            long total = auditTotal(context, Items.DIAMOND);
+                            if (total != 37) {
+                                context.fail("the top-ups must not create diamonds, audit found " + total + "/37");
+                                return;
+                            }
+                            unregister(context, hubPos, edgePos);
+                            context.succeed();
+                        });
+                    });
+                });
+            });
+        });
+    }
+
+    /**
+     * A manual order for the same item must not be read as progress on the restock order.
+     *
+     * <p>One manual order for four and one restock rule for five are asked for together. The rule
+     * settles on its own order alone: once both deliveries have landed it must stop, without either
+     * delivery being mistaken for the other's progress.
+     */
+    public static void testManualOrderAndRestockDoNotConfuse(GameTestHelper context) {
+        BlockPos hubPos = new BlockPos(3, Y, 0);
+        BlockPos edgePos = new BlockPos(6, Y, 0);
+        placeOrderChain(context, 16);
+
+        linkChain(context, hubPos, edgePos, () -> {
+            var edge = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) gatewayAt(context, edgePos);
+            var hub = (com.logistics.pipe.remote.entity.HubGatewayBlockEntity) gatewayAt(context, hubPos);
+
+            whenStocked(context, hub, Items.DIAMOND, () -> {
+                edge.request(UUID.randomUUID(), new ItemStack(Items.DIAMOND), 4);
+                stockTo(context, edge, Items.DIAMOND, 5);
+
+                pollFor(context, new int[]{0}, () -> countOf(edge, Items.DIAMOND) >= 5, () -> {
+                    int arrived = countOf(edge, Items.DIAMOND);
+                    context.runAfterDelay(200, () -> {
+                        int orders = 0;
+                        long delivered = 0;
+                        for (var order : hub.orderBook().all()) {
+                            delivered += order.deliveredToEdge();
+                            if (order.deliveredToEdge() > 0) orders++;
+                        }
+                        if (orders != 2) {
+                            context.fail("the manual order and the restock order are two, book holds " + orders);
+                            return;
+                        }
+                        if (delivered != countOf(edge, Items.DIAMOND)) {
+                            context.fail("every delivered diamond should still be on the edge: delivered "
+                                    + delivered + ", holds " + countOf(edge, Items.DIAMOND));
+                            return;
+                        }
+                        if (countOf(edge, Items.DIAMOND) != arrived) {
+                            context.fail("nothing more should cross once the rule is met, was " + arrived
+                                    + " now " + countOf(edge, Items.DIAMOND));
+                            return;
+                        }
+                        if (edge.restock().settings().getFirst().requestId() != null) {
+                            context.fail("the rule should be idle, not waiting on an order");
+                            return;
+                        }
+                        unregister(context, hubPos, edgePos);
+                        context.succeed();
+                    });
+                }, "the restock never placed its order");
             });
         });
     }

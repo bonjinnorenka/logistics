@@ -242,4 +242,24 @@ public class RemoteGatewayGameTest {
     public void testRestockCanBeDisabled(GameTestHelper context) {
         RemoteGatewayGameTestBody.testRestockCanBeDisabled(context);
     }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 900)
+    public void testRestockRecoversAfterInitialRefusal(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testRestockRecoversAfterInitialRefusal(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 700)
+    public void testRestockCraftsFromIngredients(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testRestockCraftsFromIngredients(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 900)
+    public void testRestockDoesNotOverOrderWhileConsuming(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testRestockDoesNotOverOrderWhileConsuming(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 1100)
+    public void testManualOrderAndRestockDoNotConfuse(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testManualOrderAndRestockDoNotConfuse(context);
+    }
 }
