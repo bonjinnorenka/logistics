@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * The branch's screen: order from the central network, keep the shelves topped up, and see what
@@ -30,8 +31,16 @@ import java.util.Locale;
  */
 public class EdgeGatewayScreenHandler extends AbstractGatewayScreenHandler {
 
-    /** How many stock lines are sent; more than a player can page through is wasted bandwidth. */
-    public static final int MAX_STOCK_ROWS = 256;
+    /**
+     * Upper bound on stock lines in one sync.
+     *
+     * <p>This is a packet-size guard, not a page size: the whole central stock is sent, because a
+     * search that can only see the first N items cannot find the item the player actually wants. The
+     * requester screen syncs its network the same way. 8192 distinct item types is far beyond any
+     * realistic pack, and keeping the cap means a pathological network cannot build a payload the
+     * client has to refuse.
+     */
+    public static final int MAX_STOCK_ROWS = 8192;
 
     @Nullable
     private final EdgeGatewayBlockEntity edge;
@@ -112,17 +121,28 @@ public class EdgeGatewayScreenHandler extends AbstractGatewayScreenHandler {
         var lookup = edge == null ? null : edge.stockLookup();
         if (lookup == null || !lookup.isAvailable()) return List.of();
 
+        return toStockRows(lookup.snapshot(), MAX_STOCK_ROWS);
+    }
+
+    /**
+     * Turn a network snapshot into display rows: everything, sorted, then capped.
+     *
+     * <p>Package-private and static so the ordering rule can be tested without a block entity: the
+     * bug it fixes was that the list was cut <em>before</em> sorting, which kept an arbitrary slice of
+     * the map's iteration order and made different items disappear from the search each sync.
+     */
+    static List<SyncGatewayScreenPacket.Row> toStockRows(Map<ItemStack, Long> snapshot, int limit) {
         List<SyncGatewayScreenPacket.Row> rows = new ArrayList<>();
-        for (var entry : lookup.snapshot().entrySet()) {
+        for (var entry : snapshot.entrySet()) {
             ItemStack stack = entry.getKey();
             if (stack.isEmpty()) continue;
             long amount = entry.getValue();
             boolean craftable = amount == Long.MAX_VALUE;
             if (craftable) amount = 0;
             rows.add(new SyncGatewayScreenPacket.Row(stack.copyWithCount(1), amount, 0, 0, "", craftable));
-            if (rows.size() >= MAX_STOCK_ROWS) break;
         }
         rows.sort(Comparator.comparing(row -> row.item().getHoverName().getString().toLowerCase(Locale.ROOT)));
+        if (rows.size() > limit) rows = rows.subList(0, limit);
         return List.copyOf(rows);
     }
 
