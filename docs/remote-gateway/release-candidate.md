@@ -9,7 +9,7 @@ Phase 6 の修正（回収数量・ペア解除の安全確認・在庫一覧・
 | --- | --- |
 | ファイル名 | `logistics-0.1.0-rc1.jar` |
 | リポジトリ内のパス | `neoforge/build/libs/logistics-0.1.0-rc1.jar` |
-| SHA-256 | ビルド後に追記（本ファイル末尾の「ビルド記録」を参照） |
+| SHA-256 | `de53c575fa376d651a54b5f0c33f99b3dbbd2d8391345b3ad0ec76b969d82956` |
 | MOD バージョン | `0.1.0-rc1`（`neoforge.mods.toml` の `version`） |
 | Minecraft | 1.21.1（対応範囲 1.21〜1.21.2） |
 | NeoForge | 21.1.228 以上 |
@@ -78,9 +78,11 @@ Phase 6 の修正（回収数量・ペア解除の安全確認・在庫一覧・
 
 ## ビルド記録
 
-- ソースのコミット: 本ファイルを追加したコミット（`git log -1 --format=%H` で確認）
+- ソースのコミット: `79ce14f9c`（以降の変更はドキュメントのみで、JAR には含まれない）
+- ファイルサイズ: 4,347,947 バイト
 - ビルドコマンド: `MOD_VERSION=0.1.0-rc1 ./gradlew :neoforge:build -x :common:test`
-- SHA-256: 下記コマンドで再計算できる。
+- SHA-256: `de53c575fa376d651a54b5f0c33f99b3dbbd2d8391345b3ad0ec76b969d82956`
+  （下記コマンドで再計算できる）
 
 ```bash
 sha256sum neoforge/build/libs/logistics-0.1.0-rc1.jar
