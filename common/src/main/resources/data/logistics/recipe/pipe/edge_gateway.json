@@ -1,0 +1,22 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    " C ",
+    "EPE",
+    " C "
+  ],
+  "key": {
+    "C": {
+      "tag": "c:gears/copper"
+    },
+    "E": {
+      "item": "minecraft:ender_pearl"
+    },
+    "P": {
+      "item": "logistics:pipe/basic_logistics_pipe"
+    }
+  },
+  "result": {
+    "id": "logistics:pipe/edge_gateway"
+  }
+}

@@ -1,6 +1,6 @@
 {
   "parent": "minecraft:block/cube_all",
   "textures": {
-    "all": "logistics:block/pipe/power_junction_on"
+    "all": "logistics:block/pipe/edge_gateway"
   }
 }
