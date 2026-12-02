@@ -685,6 +685,70 @@ public class RemoteGatewayGameTestBody {
         });
     }
 
+    /**
+     * A branch in the nether receives an order placed from the overworld.
+     *
+     * <p>The pair directory is keyed by dimension, so this is the case the whole feature exists for.
+     * The nether chunk is force-loaded for the test, because a block entity that is not ticking can
+     * neither accept cargo nor be observed.
+     */
+    public static void testCrossDimensionOrderArrives(GameTestHelper context) {
+        BlockPos hubPos = new BlockPos(3, Y, 0);
+        context.setBlock(new BlockPos(0, Y, 0), Blocks.CHEST);
+        context.setBlock(new BlockPos(1, Y, 0), LogisticsPipe.BLOCK.PROVIDER_LOGISTICS_PIPE);
+        context.setBlock(new BlockPos(2, Y, 0), LogisticsPipe.BLOCK.REQUESTER_LOGISTICS_PIPE);
+        context.setBlock(new BlockPos(3, Y, 0), LogisticsPipe.BLOCK.HUB_GATEWAY);
+        context.setBlock(new BlockPos(7, Y, 0), LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+        placeChargedJunction(context, new BlockPos(1, Y + 1, 0));
+
+        var nether = context.getLevel().getServer().getLevel(net.minecraft.world.level.Level.NETHER);
+        if (nether == null) {
+            context.fail("the test server has no nether level");
+            return;
+        }
+        // Near the nether origin: the structure's own coordinates would need a chunk generated ~8.8M
+        // blocks out, which does not finish inside a test.
+        BlockPos edgePos = new BlockPos(0, 70, 0);
+        // A forced chunk ticks, so the branch processes cargo: a merely loaded chunk would not.
+        nether.setChunkForced(edgePos.getX() >> 4, edgePos.getZ() >> 4, true);
+        nether.getChunk(edgePos.getX() >> 4, edgePos.getZ() >> 4);
+        nether.setBlockAndUpdate(edgePos, LogisticsPipe.BLOCK.EDGE_GATEWAY.defaultBlockState());
+
+        context.runAfterDelay(3, () -> {
+            if (context.getBlockEntity(new BlockPos(0, Y, 0))
+                    instanceof net.minecraft.world.level.block.entity.ChestBlockEntity chest) {
+                chest.setItem(0, new ItemStack(Items.DIAMOND, 8));
+            }
+        });
+
+        pollFor(context, new int[]{2, 5, 10}, () -> nether.getBlockEntity(edgePos)
+                instanceof com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity, () -> {
+            var edge = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) nether.getBlockEntity(edgePos);
+            whenGatewaysReady(context, hubPos, hubPos, () -> {
+                var hub = (com.logistics.pipe.remote.entity.HubGatewayBlockEntity) gatewayAt(context, hubPos);
+                String id = pairId(context);
+                hub.setPairId(id);
+                edge.setPairId(id);
+
+                pollFor(context, new int[]{0}, () -> edge.counterpart() != null && hub.counterpart() != null,
+                        () -> whenStocked(context, hub, Items.DIAMOND, () -> {
+                            var placed = edge.placeManualOrder(new ItemStack(Items.DIAMOND), 4);
+                            if (!placed.success()) {
+                                context.fail("a cross-dimension order should be accepted: "
+                                        + placed.messageKey());
+                                return;
+                            }
+                            pollFor(context, new int[]{0}, () -> receivedTotal(edge) >= 4, () -> {
+                                nether.setBlockAndUpdate(edgePos, Blocks.AIR.defaultBlockState());
+                                nether.setChunkForced(edgePos.getX() >> 4, edgePos.getZ() >> 4, false);
+                                unregister(context, hubPos);
+                                context.succeed();
+                            }, "the ordered diamonds never reached the nether branch");
+                        }), "the gateways never paired across dimensions");
+            });
+        }, "the nether edge gateway block entity never appeared");
+    }
+
     /** How many of {@code item} a player is carrying. */
     private static int countInInventory(net.minecraft.world.entity.player.Player player,
             net.minecraft.world.item.Item item) {

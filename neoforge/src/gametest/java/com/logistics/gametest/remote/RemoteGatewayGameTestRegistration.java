@@ -320,4 +320,9 @@ public final class RemoteGatewayGameTestRegistration {
     public static void testPairChangeRefusedWhenPartnerIsUnloaded(GameTestHelper context) {
         RemoteGatewayGameTestBody.testPairChangeRefusedWhenPartnerIsUnloaded(context);
     }
+
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 400)
+    public static void testCrossDimensionOrderArrives(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testCrossDimensionOrderArrives(context);
+    }
 }

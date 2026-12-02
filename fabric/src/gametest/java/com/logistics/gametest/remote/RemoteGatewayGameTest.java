@@ -302,4 +302,9 @@ public class RemoteGatewayGameTest {
     public void testPairChangeRefusedWhenPartnerIsUnloaded(GameTestHelper context) {
         RemoteGatewayGameTestBody.testPairChangeRefusedWhenPartnerIsUnloaded(context);
     }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 400)
+    public void testCrossDimensionOrderArrives(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testCrossDimensionOrderArrives(context);
+    }
 }
