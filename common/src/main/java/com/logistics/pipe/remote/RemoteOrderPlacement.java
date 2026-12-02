@@ -81,9 +81,14 @@ public final class RemoteOrderPlacement {
             return new Result(Outcome.UNSATISFIABLE, null, "central network cannot source that amount");
         }
 
-        // FULL: the network delivers all of it or none, matching "an order is for a quantity".
+        // PARTIAL: ship what exists now and keep the remainder owed, so a hub with half the goods
+        // does not sit on the whole order waiting for the rest.
         UUID orderId = network.placeOrder(key, amount, requester,
                 com.logistics.core.lib.network.FulfillmentMode.PARTIAL);
+
+        // Recorded so a later chunk reload can tell "still being worked on" from "the server that
+        // placed this is gone". The id itself is still the network's; this is only a session marker.
+        RemoteOrderSessions.remember(level.getServer(), orderId);
         return new Result(Outcome.PLACED, orderId, null);
     }
 

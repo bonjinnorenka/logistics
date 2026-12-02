@@ -30,10 +30,20 @@ public final class RemoteOrderBook {
     public static final int DEFAULT_HISTORY = 64;
 
     private static final String TAG_ORDERS = "orders";
+    private static final String TAG_HISTORY = "history";
+    private static final String TAG_REQUEST = "request";
+    private static final String TAG_COMPLETED_AT = "completedAt";
 
     private final Map<UUID, RemoteOrder> orders = new LinkedHashMap<>();
     private final Map<UUID, Long> completedAt = new LinkedHashMap<>();
     private Runnable changeListener = () -> {};
+    /** Where "when did this finish" numbers come from; {@code 0} keeps tests free of a level. */
+    private java.util.function.LongSupplier clock = () -> 0L;
+
+    /** Keep completion timestamps meaningful when the book lives inside a block entity. */
+    public void setClock(java.util.function.LongSupplier clock) {
+        this.clock = clock == null ? () -> 0L : clock;
+    }
 
     public void onChange(Runnable listener) {
         this.changeListener = listener == null ? () -> {} : listener;
@@ -57,7 +67,7 @@ public final class RemoteOrderBook {
 
     public RemoteOrder put(RemoteOrder order) {
         orders.put(order.requestId(), order);
-        if (!order.isOpen()) completedAt.put(order.requestId(), 0L);
+        if (!order.isOpen()) completedAt.putIfAbsent(order.requestId(), clock.getAsLong());
         changeListener.run();
         return order;
     }
@@ -113,7 +123,7 @@ public final class RemoteOrderBook {
             if (take <= 0) continue;
             RemoteOrder updated = order.withReceivedAtHub(take);
             orders.put(id, updated);
-            if (!updated.isOpen()) completedAt.put(id, 0L);
+            if (!updated.isOpen()) completedAt.putIfAbsent(id, clock.getAsLong());
             remaining -= take;
             recorded += take;
         }
@@ -141,7 +151,7 @@ public final class RemoteOrderBook {
             if (take <= 0) continue;
             RemoteOrder updated = order.withDeliveredToEdge(take);
             orders.put(id, updated);
-            if (!updated.isOpen()) completedAt.put(id, 0L);
+            if (!updated.isOpen()) completedAt.putIfAbsent(id, clock.getAsLong());
             remaining -= take;
             recorded += take;
         }
@@ -183,13 +193,39 @@ public final class RemoteOrderBook {
      * pruning is bounded rather than immediate.
      */
     public void pruneCompleted(int keep) {
-        while (completedAt.size() > keep) {
-            UUID oldest = completedAt.keySet().iterator().next();
-            completedAt.remove(oldest);
+        pruneCompleted(keep, id -> false);
+    }
+
+    /**
+     * Drop the oldest finished orders once more than {@code keep} have completed, sparing any the
+     * caller still needs.
+     *
+     * <p>An edge holds the id of the order it is waiting for; pruning that id would turn a live
+     * order into "unknown", which is exactly the state the player then has to clear by hand. The
+     * predicate is how the hub says "these are still referenced here".
+     */
+    public void pruneCompleted(int keep, java.util.function.Predicate<UUID> referenced) {
+        if (completedAt.size() <= keep) return;
+        java.util.Iterator<Map.Entry<UUID, Long>> it = completedAt.entrySet().iterator();
+        while (completedAt.size() > keep && it.hasNext()) {
+            UUID oldest = it.next().getKey();
+            if (referenced.test(oldest)) continue;
             RemoteOrder order = orders.get(oldest);
-            if (order == null || order.isOpen()) continue;
+            if (order != null && order.isOpen()) continue;
+            it.remove();
             orders.remove(oldest);
         }
+    }
+
+    /** When an order finished, or {@code -1} while it is still open. */
+    public long completedAt(UUID requestId) {
+        Long at = completedAt.get(requestId);
+        return at == null ? -1L : at;
+    }
+
+    /** How many finished orders are remembered. */
+    public int historySize() {
+        return completedAt.size();
     }
 
     // ==================== NBT ====================
@@ -200,6 +236,18 @@ public final class RemoteOrderBook {
             list.add(order.save(registries));
         }
         parent.put(TAG_ORDERS, list);
+
+        // The history index has to travel with the orders: restoring the orders without it would
+        // make every finished order look like it had just completed, and pruning would then keep
+        // the wrong ones.
+        ListTag history = new ListTag();
+        for (Map.Entry<UUID, Long> entry : completedAt.entrySet()) {
+            CompoundTag tag = new CompoundTag();
+            tag.putString(TAG_REQUEST, entry.getKey().toString());
+            tag.putLong(TAG_COMPLETED_AT, entry.getValue());
+            history.add(tag);
+        }
+        parent.put(TAG_HISTORY, history);
     }
 
     /**
@@ -223,6 +271,30 @@ public final class RemoteOrderBook {
                 continue;
             }
             orders.put(order.requestId(), order);
+            if (!order.isOpen()) completedAt.putIfAbsent(order.requestId(), 0L);
+        }
+
+        if (parent.contains(TAG_HISTORY)) {
+            ListTag history = parent.getList(TAG_HISTORY, CompoundTag.TAG_COMPOUND);
+            for (int i = 0; i < history.size(); i++) {
+                if (!(history.get(i) instanceof CompoundTag tag)) {
+                    problems++;
+                    continue;
+                }
+                UUID id;
+                try {
+                    id = UUID.fromString(tag.getString(TAG_REQUEST));
+                } catch (IllegalArgumentException malformed) {
+                    problems++;
+                    continue;
+                }
+                // Only a finished order belongs in the index; a stale entry for an open order
+                // would make it look prunable.
+                RemoteOrder order = orders.get(id);
+                if (order != null && !order.isOpen()) {
+                    completedAt.put(id, tag.getLong(TAG_COMPLETED_AT));
+                }
+            }
         }
         return problems;
     }

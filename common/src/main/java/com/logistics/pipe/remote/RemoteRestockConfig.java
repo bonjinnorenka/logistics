@@ -159,19 +159,34 @@ public final class RemoteRestockConfig {
         return true;
     }
 
+    /** Why a rule could not be removed, so the screen can say something useful. */
+    public enum RemoveResult {
+        /** The rule and its target are gone. */
+        REMOVED,
+        /** No rule existed for that item. */
+        ABSENT,
+        /** An order is still open for it: removing the rule would forget who is waiting. */
+        ORDER_IN_FLIGHT
+    }
+
     /**
-     * Remove a setting outright.
+     * Remove a setting, unless it is still waiting on an order.
      *
-     * <p>An order it had outstanding is deliberately not cancelled: the goods are already on their
-     * way, and cancelling would strand them. The edge keeps delivering them; only the rule to keep
-     * topping up goes away.
+     * <p>Forgetting a rule whose goods are already on their way loses the only record of why they
+     * are coming; the edge would then keep delivering into a rule nobody can see. Refusing is the
+     * simple, safe answer: the player either waits for the order or resolves it first.
      */
-    public boolean remove(ItemStack item) {
-        if (item.isEmpty()) return false;
+    public RemoveResult remove(ItemStack item) {
+        if (item.isEmpty()) return RemoveResult.ABSENT;
         var key = ItemStorageLookup.of(item);
-        boolean removed = settings.removeIf(setting -> setting.item().equals(key));
-        if (removed) changeListener.run();
-        return removed;
+        for (Setting setting : settings) {
+            if (!setting.item().equals(key)) continue;
+            if (setting.requestId() != null) return RemoveResult.ORDER_IN_FLIGHT;
+            settings.remove(setting);
+            changeListener.run();
+            return RemoveResult.REMOVED;
+        }
+        return RemoveResult.ABSENT;
     }
 
     public void clear() {

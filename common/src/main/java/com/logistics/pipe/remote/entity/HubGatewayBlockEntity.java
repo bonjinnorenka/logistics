@@ -3,6 +3,7 @@ package com.logistics.pipe.remote.entity;
 import com.logistics.core.lib.storage.ItemStorageLookup;
 import com.logistics.pipe.remote.GatewayPairRegistry;
 import com.logistics.pipe.remote.GatewayRole;
+import com.logistics.pipe.remote.IItemStorageTarget;
 import com.logistics.pipe.remote.NetworkInjection;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
@@ -57,6 +58,7 @@ public class HubGatewayBlockEntity extends AbstractGatewayBlockEntity {
     public HubGatewayBlockEntity(BlockPos pos, BlockState state) {
         super(pos, state);
         orders.onChange(this::setChanged);
+        orders.setClock(() -> level == null ? 0L : level.getGameTime());
     }
 
     /** The hub-side order register; the authority on what the edge asked for. */
@@ -199,7 +201,8 @@ public class HubGatewayBlockEntity extends AbstractGatewayBlockEntity {
         // order history bounded so a long-lived hub does not grow a save forever.
         if (level.getGameTime() % 20 == 0) {
             releaseOrphanedOrderGoods();
-            orders.pruneCompleted(com.logistics.pipe.remote.RemoteOrderBook.DEFAULT_HISTORY);
+            orders.pruneCompleted(com.logistics.pipe.remote.RemoteOrderBook.DEFAULT_HISTORY,
+                    this::isReferencedByEdge);
         }
 
 
@@ -297,9 +300,20 @@ public class HubGatewayBlockEntity extends AbstractGatewayBlockEntity {
         for (var order : new java.util.ArrayList<>(orders.open())) {
             if (order.deliveredToEdge() >= order.requested()) continue;
 
+            // Same server: the network is still working on this order, so the reload says nothing
+            // about its fate. Keep it exactly as it was and let the normal delivery path finish it.
+            if (com.logistics.pipe.remote.RemoteOrderSessions.isFromThisSession(
+                    serverLevel.getServer(), order.networkOrderId())) {
+                continue;
+            }
+
+            // A restart: the network's order table is gone. Some of the goods may already be on
+            // their way and some may never come, and nothing here can tell which. Cancelling is the
+            // safe answer — the edge stops instead of ordering a second lot — and it is left for a
+            // player to clear once they have looked at the branch.
             com.logistics.LogisticsMod.LOGGER.warn(
-                    "[Hub gateway @ {}] Interrupting restored remote order {} ({}/{} delivered): "
-                            + "the central order accounting does not survive a restart",
+                    "[Hub gateway @ {}] Order {} ({}/{} delivered) outlived the server that placed it; "
+                            + "stopping it until a player resolves it",
                     worldPosition, order.requestId(), order.deliveredToEdge(), order.requested());
             orders.put(order.withNetworkOrder(null)
                     .withState(com.logistics.pipe.remote.RemoteOrder.State.CANCELLED));
@@ -312,6 +326,27 @@ public class HubGatewayBlockEntity extends AbstractGatewayBlockEntity {
     }
 
     /** Move order-slot stock that no open order is waiting for into the deposit slots. */
+    /**
+     * Whether the paired edge still names this order in its restock table.
+     *
+     * <p>A finished order that the branch is still pointing at is not history to the player: the
+     * screen shows it, and pruning it would turn a completed rule into an unknown one.
+     */
+    private boolean isReferencedByEdge(java.util.UUID requestId) {
+        var partner = counterpart();
+        if (partner == null || partner.role() != GatewayRole.EDGE) return false;
+        var serverLevel = IItemStorageTarget.levelOn(level == null ? null : level.getServer(), partner.where());
+        if (serverLevel == null) return false;
+        if (!(serverLevel.getBlockEntity(partner.where().pos())
+                instanceof EdgeGatewayBlockEntity edge)) {
+            return false;
+        }
+        for (var setting : edge.restock().settings()) {
+            if (requestId.equals(setting.requestId())) return true;
+        }
+        return false;
+    }
+
     private void releaseOrphanedOrderGoods() {
         var partner = counterpart();
         if (partner == null || partner.role() != GatewayRole.EDGE) {

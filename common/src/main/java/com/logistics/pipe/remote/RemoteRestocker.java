@@ -38,6 +38,8 @@ public final class RemoteRestocker {
         IN_FLIGHT,
         /** A refusal is still being waited out. */
         WAITING,
+        /** The order ended in a way that may or may not have delivered; a player must decide. */
+        NEEDS_ATTENTION,
         /** The order's state cannot be determined; the id is kept and nothing new is ordered. */
         UNRESOLVED
     }
@@ -132,7 +134,7 @@ public final class RemoteRestocker {
         return planNewOrder(now, setting, localStock, freeSpace);
     }
 
-    private static Plan planWithOrder(long now, RemoteRestockConfig.Setting setting, long localStock,
+    static Plan planWithOrder(long now, RemoteRestockConfig.Setting setting, long localStock,
             OrderStatus status, long freeSpace) {
         return switch (status) {
             case ACTIVE -> new Plan(Action.IN_FLIGHT, 0, setting, "order " + setting.requestId() + " still active");
@@ -141,11 +143,17 @@ public final class RemoteRestocker {
             case UNKNOWN, NONE -> new Plan(Action.UNRESOLVED, 0, setting,
                     "order " + setting.requestId() + " state unknown (" + status + "); holding");
             case COMPLETED -> planNewOrder(now, setting.withRequest(null), localStock, freeSpace);
-            case REJECTED, CANCELLED -> {
+            case REJECTED -> {
+                // A refusal is a fact: nothing was ever dispatched, so asking again is safe.
                 long retryAt = now + RETRY;
                 yield new Plan(Action.WAITING, 0, setting.withRequest(null).withRetryAt(retryAt),
-                        "order " + status + "; retrying at tick " + retryAt);
+                        "order rejected; retrying at tick " + retryAt);
             }
+            // A cancelled order may have delivered part or all of its goods before it was cancelled.
+            // Ordering again could double up, so the id is kept and the setting stops until a player
+            // looks at the branch and decides.
+            case CANCELLED -> new Plan(Action.NEEDS_ATTENTION, 0, setting,
+                    "order cancelled with delivery uncertain; resolve it before restocking continues");
         };
     }
 

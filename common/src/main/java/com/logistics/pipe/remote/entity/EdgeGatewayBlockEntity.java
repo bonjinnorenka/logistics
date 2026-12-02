@@ -257,8 +257,7 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity {
 
         switch (plan.action()) {
             case IDLE, IN_FLIGHT -> {}
-            case WAITING -> logRestock(serverLevel, setting, plan);
-            case UNRESOLVED -> logRestock(serverLevel, setting, plan);
+            case WAITING, UNRESOLVED, NEEDS_ATTENTION -> logRestock(serverLevel, setting, plan);
             case ORDERED -> placeRestockOrder(setting, plan, item);
         }
     }
