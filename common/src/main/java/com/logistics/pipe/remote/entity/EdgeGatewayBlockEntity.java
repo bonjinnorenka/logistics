@@ -130,9 +130,8 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity {
     protected long acceptInbound(ItemStack stack) {
         long accepted = super.acceptInbound(stack);
         if (accepted > 0) {
-            // The goods are here now, so they are local stock — the pending figure falls by the
-            // same amount, which is what stops the shortfall being ordered a second time.
-            restock.recordArrival(ItemStorageLookup.of(stack), accepted);
+            // The hub attributes the delivery to whichever of its orders is owed the item, so the
+            // edge does not keep a parallel pending figure that a manual order could confuse.
             reportDeliveryToHub(stack, accepted);
         }
         return accepted;
@@ -233,7 +232,8 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity {
      * ticks, taking them in turn.
      *
      * <p>Round-robin rather than "all settings each tick" keeps the cost flat whatever the table
-     * holds, and stops a large table from ordering everything at once.
+     * holds. The cursor only decides which setting is looked at; how long a refused setting waits is
+     * a deadline in game ticks, so the table size never stretches the retry.
      */
     private void tickRestock() {
         if (!(level instanceof ServerLevel serverLevel)) return;
@@ -245,63 +245,86 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity {
         var setting = all.get(restockCursor);
         restockCursor = (restockCursor + 1) % all.size();
 
-        // Countdown first: a setting waiting out a refusal is skipped this round.
-        if (setting.isWaiting()) {
-            restock.put(setting.tickCooldown());
-            return;
-        }
-
         ItemStack item = setting.item().toStack(1);
-        long local = com.logistics.pipe.remote.RemoteRestocker.localStock(receivedInventory(), item);
+        var received = receivedInventory();
+        long local = com.logistics.pipe.remote.RemoteRestocker.localStock(received, item);
+        long free = com.logistics.pipe.remote.RemoteRestocker.freeSpaceFor(received, item);
+        var status = orderStatus(setting.requestId());
 
-        // A pending figure only falls when goods actually land here. If the branch stays full for
-        // long enough that the order is cancelled, nothing is left to deliver and the figure would
-        // never clear — the stock would never be requested again. Confirm the order is still live
-        // before trusting it.
-        if (setting.requestId() != null && !orderStillLive(setting.requestId())) {
-            var itemKey = setting.item();
-            restock.put(setting.withRequest(null));
-            setting = restock.settings().stream()
-                    .filter(s -> s.item().equals(itemKey)).findFirst().orElse(setting);
+        var plan = com.logistics.pipe.remote.RemoteRestocker.plan(
+                serverLevel.getGameTime(), setting, local, status, free);
+        restock.put(plan.setting());
+
+        switch (plan.action()) {
+            case IDLE, IN_FLIGHT -> {}
+            case WAITING -> logRestock(serverLevel, setting, plan);
+            case UNRESOLVED -> logRestock(serverLevel, setting, plan);
+            case ORDERED -> placeRestockOrder(setting, plan, item);
         }
+    }
 
-        long needed = setting.stillNeeded(local);
-        if (needed <= 0) return;
+    /** Place the order a plan asked for, recording the id so it is never placed twice. */
+    private void placeRestockOrder(com.logistics.pipe.remote.RemoteRestockConfig.Setting setting,
+            com.logistics.pipe.remote.RemoteRestocker.Plan plan, ItemStack item) {
+        var order = request(com.logistics.pipe.remote.RemoteRestocker.newRequestId(), item,
+                (int) Math.min(plan.amount(), Integer.MAX_VALUE));
+        if (order == null) return;
 
-        // A batch larger than the shortfall would over-stock the branch.
-        int amount = (int) Math.min(needed, Integer.MAX_VALUE);
-        var order = request(com.logistics.pipe.remote.RemoteRestocker.newRequestId(), item, amount);
-
-        if (order == null) {
-            // No hub to ask, or the link is not safe. Nothing is ordered and nothing is scheduled:
-            // the next interval simply tries again, so a restored connection resumes on its own.
-            return;
-        }
         if (order.state() == com.logistics.pipe.remote.RemoteOrder.State.REJECTED) {
-            // The centre cannot supply it yet. Wait a while instead of asking every interval.
-            restock.put(setting.withCooldown(com.logistics.pipe.remote.RemoteRestocker.RETRY));
+            long retryAt = currentTick() + com.logistics.pipe.remote.RemoteRestocker.RETRY;
+            restock.retryAt(setting.item(), retryAt);
+            com.logistics.LogisticsMod.LOGGER.info(
+                    "[Edge gateway @ {}] restock refused ({}); retrying at tick {}",
+                    worldPosition, plan.detail(), retryAt);
             return;
         }
-
-        // Record incrementally: goods can already have arrived by now, and assign-and-overwrite would
-        // resurrect a pending figure that no later arrival is left to clear.
-        restock.addPending(setting.item(), amount, order.requestId());
+        restock.beginOrder(setting.item(), order.requestId());
+        com.logistics.LogisticsMod.LOGGER.info(
+                "[Edge gateway @ {}] restock ordered {} at tick {} ({}); request {}",
+                worldPosition, plan.amount(), currentTick(), plan.detail(), order.requestId());
     }
 
-    /** Whether the hub still considers this request open. */
-    private boolean orderStillLive(UUID requestId) {
-        if (!(level instanceof ServerLevel serverLevel)) return false;
+    private long currentTick() {
+        return level == null ? 0L : level.getGameTime();
+    }
+
+    /** Log a held or waiting setting once, so a stuck restock is diagnosable from the log. */
+    private void logRestock(ServerLevel serverLevel, com.logistics.pipe.remote.RemoteRestockConfig.Setting setting,
+            com.logistics.pipe.remote.RemoteRestocker.Plan plan) {
+        if (serverLevel.getGameTime() % (com.logistics.pipe.remote.RemoteRestocker.INTERVAL * 6) != 0) return;
+        com.logistics.LogisticsMod.LOGGER.info("[Edge gateway @ {}] restock {}: {}",
+                worldPosition, plan.action(), plan.detail());
+    }
+
+    /**
+     * What the hub says about an order, distinguishing "finished" from "cannot tell".
+     *
+     * <p>A hub that is not loaded, or a pair that is momentarily unresolvable, must not be read as
+     * "the order is gone": that would both lose the record of it and free the setting to order the
+     * same goods again.
+     */
+    private com.logistics.pipe.remote.RemoteRestocker.OrderStatus orderStatus(@Nullable UUID requestId) {
+        if (requestId == null) return com.logistics.pipe.remote.RemoteRestocker.OrderStatus.NONE;
+        if (!(level instanceof ServerLevel serverLevel)) {
+            return com.logistics.pipe.remote.RemoteRestocker.OrderStatus.UNKNOWN;
+        }
         var partner = counterpart();
-        if (partner == null || partner.role() != GatewayRole.HUB) return false;
+        if (partner == null || partner.role() != GatewayRole.HUB) {
+            return com.logistics.pipe.remote.RemoteRestocker.OrderStatus.UNKNOWN;
+        }
         HubGatewayBlockEntity hub = IItemStorageTarget.hubAt(serverLevel.getServer(), partner.where());
-        if (hub == null) return false;
-        var order = hub.orderBook().get(requestId);
-        return order != null && order.isOpen();
+        if (hub == null) return com.logistics.pipe.remote.RemoteRestocker.OrderStatus.UNKNOWN;
+        return com.logistics.pipe.remote.RemoteRestocker.statusOf(hub.orderBook().get(requestId));
     }
 
-    /** Forget in-flight restock orders, e.g. after the link was interrupted. */
+    /**
+     * Drop every restock order record.
+     *
+     * <p>Only for an explicit operator reset: while the link is merely interrupted the records are
+     * kept, because the goods may still be on their way and forgetting them would order a second lot.
+     */
     public void forgetRestockOrders() {
-        restock.forgetPendingOrders();
+        for (var setting : restock.settings()) restock.clearOrder(setting.item());
     }
 
     // ==================== Persistence ====================

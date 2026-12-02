@@ -315,10 +315,13 @@ public class HubGatewayBlockEntity extends AbstractGatewayBlockEntity {
     private void releaseOrphanedOrderGoods() {
         var partner = counterpart();
         if (partner == null || partner.role() != GatewayRole.EDGE) {
-            // No edge to serve: nothing in the order slots is owed to anyone.
-            releaseUnclaimed();
+            // A pair id that does not resolve may simply mean the branch is unloaded. Releasing its
+            // goods then would send them back to central storage and ship a second lot on reload, so
+            // only an unpaired hub treats its order slots as unclaimed.
+            if (getPairId().isEmpty()) releaseUnclaimed();
             return;
         }
+        if (partnerIsUnreachable(partner)) return; // unloaded: the goods are still owed to it
 
         // Count what the EDGE is still owed, not what the hub has yet to receive: goods can arrive
         // here while the branch is full, and those are still owed to it. Cargo already in the
@@ -340,6 +343,20 @@ public class HubGatewayBlockEntity extends AbstractGatewayBlockEntity {
                     ItemStorageLookup.of(stack.copyWithCount(release)), release, false);
             takeFromSlot(orderSlots, slot, moved);
         }
+    }
+
+    /**
+     * Whether the paired branch cannot be inspected right now.
+     *
+     * <p>True when its dimension is not loaded or the chunk holding it is not loaded. A loaded chunk
+     * with no gateway in it is not "unreachable" — the branch is gone, and its goods may be released.
+     */
+    private boolean partnerIsUnreachable(GatewayPairRegistry.Endpoint partner) {
+        if (!(level instanceof ServerLevel serverLevel)) return true;
+        ServerLevel other = com.logistics.pipe.remote.IItemStorageTarget.levelOn(
+                serverLevel.getServer(), partner.where());
+        if (other == null) return true;
+        return !other.isLoaded(partner.where().pos());
     }
 
     /** Release order-slot items that no order claims, for when no edge is paired. */

@@ -13,93 +13,90 @@ import net.minecraft.world.item.ItemStack;
 import org.jetbrains.annotations.Nullable;
 
 /**
- * What an edge keeps stocked, and what it has already asked for.
+ * What an edge keeps stocked, and which order it is waiting on.
  *
- * <h2>Why each setting remembers its own request</h2>
- * A restock must not be re-asked every tick, so each setting holds the id of the order it
- * outstanding, plus how much of that order has not yet arrived. "Needed" is then computed from
- * local stock, target, and this pending figure — never from stock alone, or a slow delivery would
- * be ordered again and again while the first one is still in transit.
+ * <h2>One order per setting</h2>
+ * A setting holds the id of the single restock order it is waiting for, or {@code null} when it has
+ * none. While that id is set nothing new is ordered, so a slow delivery can never be asked for
+ * twice. How much of it is still on its way is read from the hub's order book rather than counted
+ * here: that register is the one place that knows which order a delivery belongs to, so a manual
+ * order for the same item cannot be mistaken for progress on this one.
  *
- * <p>A setting also remembers the numeric target across restarts. It deliberately does <em>not</em>
- * resume a pending order after a restart: the central order accounting does not survive, so the
- * only safe assumption is that the goods may or may not still be coming. Resuming blindly risks
- * over-ordering; the edge instead forgets the order and re-evaluates from its real stock once the
- * link is healthy again.
+ * <h2>Retry timing is absolute</h2>
+ * A refusal stores the game tick at which the setting may be tried again. Storing a tick rather than
+ * a countdown is what keeps the retry interval independent of how many settings share the edge: the
+ * round-robin decides how often a setting is <em>looked at</em>, never how long it <em>waits</em>.
  */
 public final class RemoteRestockConfig {
 
     /** How many settings one edge may hold. Bounded so a tick cannot be made expensive. */
     public static final int MAX_SETTINGS = 9;
 
-    /** The largest target a single setting may hold. */
+    /** Receiving slots an edge has, so the largest useful target is bounded by the slot count. */
+    public static final int CAPACITY_SLOTS = 9;
+
+    /** The largest target a single setting may hold, before the item's own stack size is applied. */
     public static final long MAX_TARGET = 4096;
 
     private static final String TAG_SETTINGS = "restock";
     private static final String TAG_ITEM = "item";
     private static final String TAG_TARGET = "target";
-    private static final String TAG_PENDING = "pending";
     private static final String TAG_REQUEST = "request";
+    private static final String TAG_RETRY_AT = "retryAt";
     private static final String TAG_ENABLED = "enabled";
-    private static final String TAG_COOLDOWN = "cooldown";
 
     /**
      * One item's stocking rule.
      *
      * @param item what to keep in stock
      * @param target how many the edge wants on hand
-     * @param pending how many are ordered but not yet arrived
-     * @param requestId the order currently in flight, or {@code null} when none is
-     * @param cooldownTicks ticks to wait before asking again after a refusal
+     * @param requestId the single restock order in flight, or {@code null} when none is
+     * @param retryAtTick the game tick before which no new order may be placed
      */
-    public record Setting(IItemKey item, long target, long ordered, @Nullable java.util.UUID requestId,
-            int cooldownTicks, long deliveredForRequest) {
+    public record Setting(IItemKey item, long target, @Nullable java.util.UUID requestId, long retryAtTick) {
 
-        public Setting(IItemKey item, long target, long pending, @Nullable java.util.UUID requestId,
-                int cooldownTicks) {
-            this(item, target, pending, requestId, cooldownTicks,
-                    requestId == null ? 0 : Math.max(0, pending));
+        public Setting(IItemKey item, long target) {
+            this(item, target, null, 0);
         }
 
-        /** How much of the current request is still on its way. */
-        public long pending() {
-            if (requestId == null) return 0;
-            return Math.max(0, ordered - deliveredForRequest);
-        }
-
-        /** How many more are wanted, given what is here and what is already on its way. */
+        /** How much more is wanted, from stock actually present here. */
         public long stillNeeded(long localStock) {
-            return Math.max(0, Math.min(MAX_TARGET, target) - localStock - pending());
+            return Math.max(0, effectiveTarget() - localStock);
         }
 
-        public boolean isWaiting() {
-            return cooldownTicks > 0;
+        /** The target after clamping it to what the receiving slots could ever hold. */
+        public long effectiveTarget() {
+            return Math.min(Math.min(MAX_TARGET, target), capacityFor(item));
+        }
+
+        /** Whether a refusal is still being waited out. */
+        public boolean isWaiting(long now) {
+            return now < retryAtTick;
         }
 
         public Setting withTarget(long newTarget) {
-            return new Setting(item, Math.max(0, Math.min(MAX_TARGET, newTarget)), ordered, requestId,
-                    cooldownTicks, deliveredForRequest);
-        }
-
-        public Setting withPending(long newPending) {
-            long delivered = ordered - Math.max(0, newPending);
-            return new Setting(item, target, ordered, requestId, cooldownTicks, delivered);
+            return new Setting(item, Math.max(0, Math.min(MAX_TARGET, newTarget)), requestId, retryAtTick);
         }
 
         public Setting withRequest(@Nullable java.util.UUID id) {
-            // Clearing the request clears what was ordered with it, or the next evaluation would
-            // subtract a figure nothing is coming to satisfy.
-            if (id == null) return new Setting(item, target, 0, null, cooldownTicks, 0);
-            return new Setting(item, target, ordered, id, cooldownTicks, deliveredForRequest);
+            return new Setting(item, target, id, retryAtTick);
         }
 
-        public Setting withCooldown(int ticks) {
-            return new Setting(item, target, ordered, requestId, Math.max(0, ticks), deliveredForRequest);
+        public Setting withRetryAt(long tick) {
+            return new Setting(item, target, requestId, tick);
         }
 
-        public Setting tickCooldown() {
-            return cooldownTicks <= 0 ? this : withCooldown(cooldownTicks - 1);
+        /** A one-line description for diagnostics. */
+        public String describe(long now) {
+            String waiting = isWaiting(now) ? " retryIn=" + (retryAtTick - now) : "";
+            return "item=" + item + " target=" + effectiveTarget() + " rawTarget=" + target
+                    + " request=" + requestId + waiting;
         }
+    }
+
+    /** The most of this item the receiving slots could hold, ignoring what is already there. */
+    public static long capacityFor(IItemKey item) {
+        return (long) CAPACITY_SLOTS * Math.max(1, item.toStack(1).getMaxStackSize());
     }
 
     private final List<Setting> settings = new ArrayList<>();
@@ -128,29 +125,47 @@ public final class RemoteRestockConfig {
         return settings.size();
     }
 
+    /** The setting for an item, or {@code null} when the edge does not stock it. */
+    public @Nullable Setting find(IItemKey item) {
+        for (Setting setting : settings) {
+            if (setting.item().equals(item)) return setting;
+        }
+        return null;
+    }
+
     /**
      * Set (or replace) the target for an item.
+     *
+     * <p>The target is clamped to what the receiving slots can hold, so an unusable figure can
+     * never be used as the reason to keep ordering more.
      *
      * @return false when the table is full and this is a new item
      */
     public boolean setTarget(ItemStack item, long target) {
         if (item.isEmpty() || target <= 0) return false;
         var key = ItemStorageLookup.of(item);
+        long clamped = Math.min(Math.min(MAX_TARGET, target), capacityFor(key));
 
         for (int i = 0; i < settings.size(); i++) {
             if (!settings.get(i).item().equals(key)) continue;
-            settings.set(i, settings.get(i).withTarget(target));
+            settings.set(i, settings.get(i).withTarget(clamped));
             changeListener.run();
             return true;
         }
         if (settings.size() >= MAX_SETTINGS) return false;
 
-        settings.add(new Setting(key, Math.min(MAX_TARGET, target), 0, null, 0));
+        settings.add(new Setting(key, clamped));
         changeListener.run();
         return true;
     }
 
-    /** Remove a setting outright. Any order it had outstanding keeps running to completion. */
+    /**
+     * Remove a setting outright.
+     *
+     * <p>An order it had outstanding is deliberately not cancelled: the goods are already on their
+     * way, and cancelling would strand them. The edge keeps delivering them; only the rule to keep
+     * topping up goes away.
+     */
     public boolean remove(ItemStack item) {
         if (item.isEmpty()) return false;
         var key = ItemStorageLookup.of(item);
@@ -180,80 +195,42 @@ public final class RemoteRestockConfig {
     }
 
     /**
-     * Add to the pending figure for an item, keeping any amount already delivered off it.
-     *
-     * <p>Incremental on purpose: an order can be delivered before this is called (the whole chain is
-     * synchronous), and {@link #recordArrival} would then have run first. Assigning the gross amount
-     * would overwrite that reduction and leave a figure nothing ever lowers — the stock would look
-     * permanently "on its way" and never be re-ordered.
+     * Record that an order was placed for an item.
      *
      * @return false when there is no setting for the item
      */
-    public boolean addPending(IItemKey item, long amount, java.util.UUID requestId) {
+    public boolean beginOrder(IItemKey item, java.util.UUID requestId) {
         for (int i = 0; i < settings.size(); i++) {
             Setting setting = settings.get(i);
             if (!setting.item().equals(item)) continue;
-
-            // Pending is derived, never accumulated: what was ordered for the current request minus
-            // what has arrived for it. Keeping a running counter meant an arrival that landed before
-            // this call was silently overwritten, and the stock then looked "in flight" forever.
-            long deliveredForRequest = setting.requestId() != null
-                            && setting.requestId().equals(requestId)
-                    ? setting.deliveredForRequest()
-                    : 0;
-            long ordered = Math.max(0, amount) + deliveredForRequest;
-            settings.set(i, new Setting(setting.item(), setting.target(), ordered, requestId, 0,
-                    deliveredForRequest));
+            settings.set(i, setting.withRequest(requestId).withRetryAt(0));
             changeListener.run();
             return true;
         }
         return false;
     }
 
-    /**
-     * Reduce the pending figure for an item once some of its order has arrived.
-     *
-     * <p>This is what lets the next evaluation see the truth: delivered goods now count as local
-     * stock, so the pending figure must drop by the same amount or the shortfall would be understated
-     * and the branch would be re-ordered too little.
-     *
-     * @return how much was taken off the pending figures
-     */
-    public long recordArrival(IItemKey item, long amount) {
-        if (amount <= 0) return 0;
-        long remaining = amount;
-        long recorded = 0;
-        for (int i = 0; i < settings.size() && remaining > 0; i++) {
-            Setting setting = settings.get(i);
-            if (!setting.item().equals(item)) continue;
-
-            long take = Math.min(remaining, setting.pending());
-            if (take <= 0) continue;
-            settings.set(i, new Setting(setting.item(), setting.target(), setting.ordered(),
-                    setting.requestId(), setting.cooldownTicks(), setting.deliveredForRequest() + take));
-            remaining -= take;
-            recorded += take;
-        }
-        if (recorded > 0) changeListener.run();
-        return recorded;
-    }
-
-    /**
-     * Forget every in-flight order.
-     *
-     * <p>Used when the link was interrupted: the orders may or may not still be coming, and this end
-     * cannot tell. Forgetting them makes the next evaluation re-read real stock, which favours a
-     * missed restock over a duplicated one.
-     */
-    public void forgetPendingOrders() {
-        boolean changed = false;
+    /** Forget the order a setting was waiting on, keeping its target. */
+    public void clearOrder(IItemKey item) {
         for (int i = 0; i < settings.size(); i++) {
             Setting setting = settings.get(i);
-            if (setting.requestId() == null) continue;
-            settings.set(i, setting.withRequest(null).withPending(0));
-            changed = true;
+            if (!setting.item().equals(item)) continue;
+            if (setting.requestId() == null) return;
+            settings.set(i, setting.withRequest(null));
+            changeListener.run();
+            return;
         }
-        if (changed) changeListener.run();
+    }
+
+    /** Block a setting from ordering until the given tick. */
+    public void retryAt(IItemKey item, long tick) {
+        for (int i = 0; i < settings.size(); i++) {
+            Setting setting = settings.get(i);
+            if (!setting.item().equals(item)) continue;
+            settings.set(i, setting.withRetryAt(tick));
+            changeListener.run();
+            return;
+        }
     }
 
     // ==================== NBT ====================
@@ -269,8 +246,7 @@ public final class RemoteRestockConfig {
                     .result()
                     .ifPresent(encoded -> tag.put(TAG_ITEM, encoded));
             tag.putLong(TAG_TARGET, setting.target());
-            tag.putLong(TAG_PENDING, setting.pending());
-            tag.putInt(TAG_COOLDOWN, setting.cooldownTicks());
+            tag.putLong(TAG_RETRY_AT, setting.retryAtTick());
             if (setting.requestId() != null) tag.putString(TAG_REQUEST, setting.requestId().toString());
             list.add(tag);
         }
@@ -281,7 +257,9 @@ public final class RemoteRestockConfig {
     /**
      * Restore the table.
      *
-     * <p>Pending orders are deliberately dropped: see {@link #forgetPendingOrders}.
+     * <p>An in-flight order is restored with its id but no assumption about its state: the delivery
+     * may or may not still be coming. The next evaluation asks the hub, and if the hub cannot say,
+     * the setting holds the id and orders nothing until it can.
      *
      * @return how many entries could not be read
      */
@@ -312,9 +290,16 @@ public final class RemoteRestockConfig {
                 problems++;
                 continue;
             }
-            // Pending is intentionally not restored: the in-flight order did not survive.
+            java.util.UUID request = null;
+            if (tag.contains(TAG_REQUEST)) {
+                try {
+                    request = java.util.UUID.fromString(tag.getString(TAG_REQUEST));
+                } catch (IllegalArgumentException malformed) {
+                    problems++;
+                }
+            }
             settings.add(new Setting(ItemStorageLookup.of(stack),
-                    Math.min(MAX_TARGET, tag.getLong(TAG_TARGET)), 0, null, 0));
+                    Math.min(MAX_TARGET, tag.getLong(TAG_TARGET)), request, tag.getLong(TAG_RETRY_AT)));
         }
         return problems;
     }

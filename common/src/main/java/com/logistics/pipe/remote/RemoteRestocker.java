@@ -1,7 +1,6 @@
 package com.logistics.pipe.remote;
 
-import java.util.UUID;
-
+import com.logistics.core.lib.storage.IItemKey;
 import com.logistics.core.lib.storage.ItemStorageLookup;
 import net.minecraft.world.item.ItemStack;
 import org.jetbrains.annotations.Nullable;
@@ -11,87 +10,184 @@ import org.jetbrains.annotations.Nullable;
  *
  * <h2>Pacing</h2>
  * One setting is examined per {@code INTERVAL} ticks, round-robin, so a full table of settings
- * costs a bounded amount of work no matter how large it is. A refused order waits {@code RETRY}
- * ticks before that setting is tried again, which stops a temporarily empty centre from being
- * hammered every second.
+ * costs a bounded amount of work no matter how large it is. A refused setting becomes eligible again
+ * {@code RETRY} ticks later, measured as an absolute tick. Expressing the wait as a deadline is what
+ * makes the two numbers independent: the round-robin decides how often a setting is inspected, never
+ * how long it waits, so a full table and a single setting retry at the same delay.
  *
- * <h2>What "pending" means</h2>
- * The shortfall is {@code target - local - pending}, where pending is the amount of the order this
- * end already placed. Counting it is what prevents a slow delivery from being ordered repeatedly;
- * the figure falls only when an order is actually delivered to the edge, or when the link is
- * interrupted and the figure is discarded.
+ * <h2>Order accounting</h2>
+ * The hub's order book is the source of truth. A setting remembers only <em>which</em> order it is
+ * waiting for; whether that order is still open, complete, refused or gone is asked of the hub. That
+ * is what keeps a manual order for the same item from being read as progress on a restock order.
  */
 public final class RemoteRestocker {
 
     /** How often any setting is re-examined, in ticks. */
     public static final int INTERVAL = 20;
 
-    /** How long a refused setting waits before trying again. */
+    /** How long a refused setting waits before trying again, in ticks. */
     public static final int RETRY = 200;
 
     /** Outcome of one evaluation, for tests and diagnostics. */
     public enum Action {
-        /** Nothing to do: disabled, or stock is already sufficient. */
+        /** Nothing to do: stock is already sufficient. */
         IDLE,
         /** An order was placed for the shortfall. */
         ORDERED,
-        /** Waiting out a refusal cooldown. */
-        COOLDOWN,
-        /** The shortfall could not be ordered right now; a retry is scheduled. */
-        REFUSED,
-        /** The link is not usable, so nothing was attempted. */
-        UNAVAILABLE
+        /** An order is still open at the hub; nothing new may be placed. */
+        IN_FLIGHT,
+        /** A refusal is still being waited out. */
+        WAITING,
+        /** The order's state cannot be determined; the id is kept and nothing new is ordered. */
+        UNRESOLVED
     }
+
+    /** What the hub says about the order a setting is waiting for. */
+    public enum OrderStatus {
+        /** No order is recorded for this id. */
+        NONE,
+        /** Accepted and still working its way through the centre. */
+        ACTIVE,
+        /** Delivered to the edge. */
+        COMPLETED,
+        /** The centre refused it. */
+        REJECTED,
+        /** Abandoned before delivery. */
+        CANCELLED,
+        /** The hub is unloaded, or could not be asked. */
+        UNKNOWN
+    }
+
+    /**
+     * What one evaluation decided.
+     *
+     * @param action what to do
+     * @param amount how many to order, when the action is {@link Action#ORDERED}
+     * @param setting the setting after this evaluation
+     * @param detail a line for the log, explaining the decision
+     */
+    public record Plan(Action action, long amount, RemoteRestockConfig.Setting setting, String detail) {}
 
     private RemoteRestocker() {}
 
     /**
-     * Is the edge's stock for one setting, counted from items actually present.
+     * Stock for one item, counted from items physically present in the receiving slots.
      *
-     * <p>Only the received slots count. Items queued for the hub are leaving, and items in flight
-     * from the hub are counted as pending instead.
+     * <p>Items queued for the hub are leaving, and items in flight from the hub are tracked by the
+     * hub's order, not here.
      */
     public static long localStock(net.minecraft.world.Container received, ItemStack item) {
         long total = 0;
+        var key = ItemStorageLookup.of(item);
         for (int slot = 0; slot < received.getContainerSize(); slot++) {
             ItemStack stack = received.getItem(slot);
             if (stack.isEmpty()) continue;
-            if (!ItemStorageLookup.of(stack).equals(ItemStorageLookup.of(item))) continue;
+            if (!ItemStorageLookup.of(stack).equals(key)) continue;
             total += stack.getCount();
         }
         return total;
     }
 
     /**
-     * Evaluate one setting.
+     * How many more of an item the receiving slots would take right now.
      *
-     * @param setting the rule to apply
-     * @param received the edge's received slots
-     * @param orderer places an order and returns the hub's answer, or {@code null} when it cannot
-     * @return what was done
+     * <p>Empty slots count their stack limit, matching slots count only their remaining room. The
+     * answer therefore respects an item's own stack size and whatever other settings have already
+     * filled, which is what bounds an order to something the branch can actually hold.
      */
-    public static Action evaluate(RemoteRestockConfig.Setting setting, net.minecraft.world.Container received,
-            java.util.function.LongFunction<RemoteOrder> orderer) {
-        if (setting.isWaiting()) return Action.COOLDOWN;
+    public static long freeSpaceFor(net.minecraft.world.Container received, ItemStack item) {
+        var key = ItemStorageLookup.of(item);
+        int limit = item.getMaxStackSize();
+        long free = 0;
+        for (int slot = 0; slot < received.getContainerSize(); slot++) {
+            ItemStack stack = received.getItem(slot);
+            if (stack.isEmpty()) {
+                free += limit;
+                continue;
+            }
+            if (!ItemStorageLookup.of(stack).equals(key)) continue;
+            free += Math.max(0, Math.min(limit, stack.getMaxStackSize()) - stack.getCount());
+        }
+        return free;
+    }
 
-        ItemStack item = setting.item().toStack(1);
-        long local = localStock(received, item);
-        long needed = setting.stillNeeded(local);
-        if (needed <= 0) return Action.IDLE;
+    /**
+     * Decide what to do with one setting.
+     *
+     * @param now the current game tick
+     * @param setting the rule
+     * @param localStock stock physically present at the edge
+     * @param status what the hub says about {@code setting.requestId()}
+     * @param freeSpace how much more the edge could accept
+     */
+    public static Plan plan(long now, RemoteRestockConfig.Setting setting, long localStock,
+            OrderStatus status, long freeSpace) {
+        if (setting.requestId() != null) {
+            return planWithOrder(now, setting, localStock, status, freeSpace);
+        }
+        if (setting.isWaiting(now)) {
+            return new Plan(Action.WAITING, 0, setting,
+                    "waiting until tick " + setting.retryAtTick() + " before retrying");
+        }
+        return planNewOrder(now, setting, localStock, freeSpace);
+    }
 
-        RemoteOrder order = orderer.apply(needed);
-        if (order == null) return Action.UNAVAILABLE;
-        if (order.state() == RemoteOrder.State.REJECTED) return Action.REFUSED;
-        return Action.ORDERED;
+    private static Plan planWithOrder(long now, RemoteRestockConfig.Setting setting, long localStock,
+            OrderStatus status, long freeSpace) {
+        return switch (status) {
+            case ACTIVE -> new Plan(Action.IN_FLIGHT, 0, setting, "order " + setting.requestId() + " still active");
+            // Unknowable: keep the id so the same order is never placed twice, and order nothing
+            // until the hub can say what became of it.
+            case UNKNOWN, NONE -> new Plan(Action.UNRESOLVED, 0, setting,
+                    "order " + setting.requestId() + " state unknown (" + status + "); holding");
+            case COMPLETED -> planNewOrder(now, setting.withRequest(null), localStock, freeSpace);
+            case REJECTED, CANCELLED -> {
+                long retryAt = now + RETRY;
+                yield new Plan(Action.WAITING, 0, setting.withRequest(null).withRetryAt(retryAt),
+                        "order " + status + "; retrying at tick " + retryAt);
+            }
+        };
+    }
+
+    private static Plan planNewOrder(long now, RemoteRestockConfig.Setting setting, long localStock,
+            long freeSpace) {
+        long needed = setting.stillNeeded(localStock);
+        if (needed <= 0) {
+            return new Plan(Action.IDLE, 0, setting,
+                    "stock " + localStock + " meets target " + setting.effectiveTarget());
+        }
+        long amount = Math.min(needed, freeSpace);
+        if (amount <= 0) {
+            return new Plan(Action.IDLE, 0, setting,
+                    "short by " + needed + " but the branch has no room");
+        }
+        return new Plan(Action.ORDERED, amount, setting.withRequest(null),
+                "short by " + needed + ", ordering " + amount);
     }
 
     /** A fresh request id for an automatic restock. */
-    public static UUID newRequestId() {
-        return UUID.randomUUID();
+    public static java.util.UUID newRequestId() {
+        return java.util.UUID.randomUUID();
     }
 
     /** Whether an order supposedly still in flight is in fact still open. */
     public static boolean isStillInFlight(@Nullable RemoteOrder order) {
         return order != null && order.isOpen();
+    }
+
+    /** Map a hub order to the status this end reasons about. */
+    public static OrderStatus statusOf(@Nullable RemoteOrder order) {
+        if (order == null) return OrderStatus.NONE;
+        return switch (order.state()) {
+            case PLACED, ARRIVED_AT_HUB -> OrderStatus.ACTIVE;
+            case ARRIVED_AT_EDGE -> OrderStatus.COMPLETED;
+            case REJECTED -> OrderStatus.REJECTED;
+            case CANCELLED -> OrderStatus.CANCELLED;
+        };
+    }
+
+    /** The item key a setting refers to, for callers that need to log it. */
+    public static IItemKey keyOf(RemoteRestockConfig.Setting setting) {
+        return setting.item();
     }
 }
