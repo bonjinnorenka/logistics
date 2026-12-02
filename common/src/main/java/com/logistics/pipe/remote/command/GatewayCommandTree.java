@@ -93,30 +93,49 @@ public final class GatewayCommandTree {
         return applyPair(ctx, gateway, id);
     }
 
+    /**
+     * Set a pair id and report what actually happened.
+     *
+     * <p>The registry, not this command, decides whether a pair is legal. So the command asks it and
+     * relays the answer: a refusal is a failure, never a success with a caveat. Two cases are worth
+     * naming rather than lumping together — a pair that already has this role filled (only one hub and
+     * one edge per pair), and a partner sitting in the same dimension, which is not remote at all.
+     */
     private static int applyPair(CommandContext<CommandSourceStack> ctx, AbstractGatewayBlockEntity gateway, String id) {
         String previous = gateway.getPairId();
-        gateway.setPairId(id);
-
-        GatewayPairRegistry registry = GatewayPairRegistry.get();
+        CommandSourceStack source = ctx.getSource();
         GatewayRole role = gateway.role();
-        boolean accepted = registry.isLinked(gateway.where(), role);
 
-        if (!accepted) {
-            // Say why rather than leaving the player to guess: the usual cause is the same role
-            // already taken in this pair, which the registry refuses on purpose.
-            CommandSourceStack source = ctx.getSource();
-            if (registry.counterpartOf(gateway.where(), role) == null) {
-                source.sendSuccess(() -> Component.literal(
-                        "Pair '" + id + "' set on this " + role.getSerializedName()
-                                + " gateway, but it is not linked yet. A pair needs one hub and one edge,"
-                                + " in different dimensions, with the same id."), false);
-                return 1;
-            }
+        AbstractGatewayBlockEntity.ActionResult applied = gateway.trySetPairId(id);
+        if (!applied.success()) {
+            source.sendFailure(Component.translatable(applied.messageKey()));
+            return 0;
         }
 
-        ctx.getSource().sendSuccess(() -> Component.literal(
+        GatewayPairRegistry registry = GatewayPairRegistry.get();
+        GatewayPairRegistry.Endpoint counterpart = registry.counterpartOf(gateway.where(), role);
+
+        if (counterpart == null) {
+            source.sendSuccess(() -> Component.literal(
+                    "Pair '" + id + "' set on this " + role.getSerializedName() + " gateway, but it is not"
+                            + " linked yet. A pair needs one hub and one edge, in different dimensions, with"
+                            + " the same id."), true);
+            return 1;
+        }
+
+        if (counterpart.where().dimension().equals(gateway.where().dimension())) {
+            source.sendFailure(Component.literal("Refused: both ends of a pair are in "
+                    + counterpart.where().dimension()
+                    + ". Remote logistics only links gateways in different dimensions."));
+            return 0;
+        }
+
+        String note = previous.isEmpty() || previous.equals(id) ? "" : " (was '" + previous + "')";
+        GatewayPairRegistry.Endpoint linked = counterpart;
+        source.sendSuccess(() -> Component.literal(
                 "Paired " + role.getSerializedName() + " gateway " + gateway.where().serialize()
-                        + " as '" + id + "'" + (previous.isEmpty() ? "" : " (was '" + previous + "')")), true);
+                        + " as '" + id + "'" + note + " with " + linked.role().getSerializedName()
+                        + " " + linked.where().serialize()), true);
         return 1;
     }
 
@@ -126,7 +145,11 @@ public final class GatewayCommandTree {
             ctx.getSource().sendFailure(Component.literal("Look at a gateway block within reach."));
             return 0;
         }
-        gateway.setPairId("");
+        AbstractGatewayBlockEntity.ActionResult cleared = gateway.trySetPairId("");
+        if (!cleared.success()) {
+            ctx.getSource().sendFailure(Component.translatable(cleared.messageKey()));
+            return 0;
+        }
         ctx.getSource().sendSuccess(() -> Component.literal(
                 "Unpaired gateway " + gateway.where().serialize()), true);
         return 1;
@@ -145,7 +168,11 @@ public final class GatewayCommandTree {
                 line.append(endpoint.role().getSerializedName()).append(' ').append(endpoint.where().serialize());
                 first = false;
             }
-            if (pair.size() < 2) line.append("  (incomplete)");
+            if (pair.size() < 2) {
+                line.append("  (incomplete: needs one hub and one edge)");
+            } else if (sameDimension(pair)) {
+                line.append("  (refused: both ends are in the same dimension)");
+            }
             lines.add(line.toString());
         }
 
@@ -155,6 +182,14 @@ public final class GatewayCommandTree {
             ctx.getSource().sendSuccess(() -> Component.literal("Gateways:\n" + String.join("\n", lines)), false);
         }
         return lines.size();
+    }
+
+    /** Whether a complete pair sits in one dimension, which this design does not allow. */
+    private static boolean sameDimension(List<GatewayPairRegistry.Endpoint> pair) {
+        for (int i = 1; i < pair.size(); i++) {
+            if (!pair.get(i).where().dimension().equals(pair.get(0).where().dimension())) return false;
+        }
+        return true;
     }
 
     // ==================== Helpers ====================
