@@ -14,6 +14,16 @@ public class RemoteGatewayGameTest {
     }
 
     @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 80)
+    public void testEmptyHandInteractionOpensGatewayMenusAndPairs(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testEmptyHandInteractionOpensGatewayMenusAndPairs(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 80)
+    public void testHeldBlockInteractionStillPlacesAgainstGateway(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testHeldBlockInteractionStillPlacesAgainstGateway(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 80)
     public void testHubToEdgeTransferMovesItems(GameTestHelper context) {
         RemoteGatewayGameTestBody.testHubToEdgeTransferMovesItems(context);
     }

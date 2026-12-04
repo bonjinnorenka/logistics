@@ -32,6 +32,16 @@ public final class RemoteGatewayGameTestRegistration {
     }
 
     @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 80)
+    public static void testEmptyHandInteractionOpensGatewayMenusAndPairs(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testEmptyHandInteractionOpensGatewayMenusAndPairs(context);
+    }
+
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 80)
+    public static void testHeldBlockInteractionStillPlacesAgainstGateway(GameTestHelper context) {
+        RemoteGatewayGameTestBody.testHeldBlockInteractionStillPlacesAgainstGateway(context);
+    }
+
+    @GameTest(template = "empty", batch = "remotegateway", timeoutTicks = 80)
     public static void testHubToEdgeTransferMovesItems(GameTestHelper context) {
         RemoteGatewayGameTestBody.testHubToEdgeTransferMovesItems(context);
     }

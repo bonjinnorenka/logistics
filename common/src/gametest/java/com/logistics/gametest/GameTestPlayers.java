@@ -3,9 +3,13 @@ package com.logistics.gametest;
 import com.mojang.authlib.GameProfile;
 import java.util.UUID;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.network.Connection;
+import net.minecraft.network.protocol.PacketFlow;
 import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.network.CommonListenerCookie;
 import net.minecraft.world.level.GameType;
+import io.netty.channel.embedded.EmbeddedChannel;
 
 /**
  * Server players for GameTest bodies that are never logged in or added to the level, so they need no
@@ -20,6 +24,29 @@ public final class GameTestPlayers {
     /** A server player that reports {@code mode} as its game mode and holds that mode's abilities. */
     public static ServerPlayer mockServerPlayer(GameTestHelper context, GameType mode) {
         return new MockServerPlayer(context, mode, "test-mock-player");
+    }
+
+    /**
+     * A player logged in over an embedded connection. Menu opening goes through the real server-player
+     * container path, which an unconnected mock cannot exercise. Callers must {@link #disconnect} it in
+     * a {@code finally}.
+     */
+    public static ServerPlayer connectedPlayer(GameTestHelper context, GameType mode) {
+        CommonListenerCookie cookie =
+                CommonListenerCookie.createInitial(new GameProfile(UUID.randomUUID(), "test-connected-player"), false);
+        ServerPlayer player = new ServerPlayer(
+                context.getLevel().getServer(), context.getLevel(), cookie.gameProfile(), cookie.clientInformation());
+        Connection connection = new Connection(PacketFlow.SERVERBOUND);
+        new EmbeddedChannel(connection);
+        context.getLevel().getServer().getPlayerList().placeNewPlayer(connection, player, cookie);
+        player.setGameMode(mode);
+        return player;
+    }
+
+    /** Closes the player's menu and logs it out, so it cannot affect neighbouring tests. */
+    public static void disconnect(ServerPlayer player) {
+        player.closeContainer();
+        player.level().getServer().getPlayerList().remove(player);
     }
 
     /**

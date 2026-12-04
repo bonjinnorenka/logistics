@@ -79,6 +79,8 @@ public abstract class AbstractGatewayScreenHandler extends AbstractContainerMenu
         boolean due = !syncSent || ++sinceSync >= SYNC_INTERVAL;
         if (!due) return;
 
+        if (!ServerNetworking.canSend(viewer, SyncGatewayScreenPacket.TYPE)) return;
+
         sinceSync = 0;
         syncSent = true;
         ServerNetworking.send(viewer, snapshot());

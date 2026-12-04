@@ -32,8 +32,8 @@ import org.jetbrains.annotations.Nullable;
  * The two gateway blocks. One class, parameterised by {@link GatewayRole}, because they differ only
  * in which block entity they create and which way their paired traffic runs.
  *
- * <p>An empty-hand right-click opens the matching screen; a click with an item in hand reports the
- * pairing state instead, so placing a pipe against a gateway still works. Breaking drops everything
+ * <p>An empty-hand right-click opens the matching screen. A click with an item in hand stays on the
+ * item's normal use path, so placing a pipe against a gateway still works. Breaking drops everything
  * the gateway holds, whatever state that is in.
  */
 public abstract class RemoteGatewayBlock extends BaseEntityBlock {
@@ -112,25 +112,19 @@ public abstract class RemoteGatewayBlock extends BaseEntityBlock {
     }
 
     /**
-     * Report pairing when right-clicked with an item in hand.
+     * Let an empty hand fall through to {@link #useWithoutItem}, while leaving every held item on its
+     * normal use path.
      *
-     * <p>Deliberately not the path that opens the screen: a held block item must still be able to be
-     * placed against this block, so the screen is bound to an empty hand instead.
+     * <p>{@code SKIP_DEFAULT_BLOCK_INTERACTION} is important for a held item: the default block
+     * interaction would open the screen before the item had a chance to be placed or otherwise used.
      */
     @Override
     protected ItemInteractionResult useItemOn(
             ItemStack stack, BlockState state, Level level, BlockPos pos, Player player,
             InteractionHand hand, net.minecraft.world.phys.BlockHitResult hit) {
-        if (level.isClientSide()) return ItemInteractionResult.SUCCESS;
-        if (level.getBlockEntity(pos) instanceof AbstractGatewayBlockEntity gateway) {
-            GatewayPos where = GatewayPos.of(level.dimension(), pos);
-            String pair = gateway.getPairId().isEmpty() ? "(unset)" : gateway.getPairId();
-            boolean linked = gateway.isLinked();
-            player.displayClientMessage(Component.literal(
-                    "[Logistics] " + role.getSerializedName() + " gateway " + where.serialize()
-                            + " pair=" + pair + (linked ? " [linked]" : " [unlinked]")), false);
-        }
-        return ItemInteractionResult.SUCCESS;
+        return stack.isEmpty()
+                ? ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION
+                : ItemInteractionResult.SKIP_DEFAULT_BLOCK_INTERACTION;
     }
 
     /**
@@ -173,6 +167,6 @@ public abstract class RemoteGatewayBlock extends BaseEntityBlock {
         GatewayPos where = GatewayPos.of(level.dimension(), pos);
         player.displayClientMessage(Component.literal(
                 "[Logistics] " + role.getSerializedName() + " gateway at " + where.serialize()
-                        + " — set a pair with /logistics gateway pair here <id>"), false);
+                        + " — open with an empty hand to set a pair"), false);
     }
 }

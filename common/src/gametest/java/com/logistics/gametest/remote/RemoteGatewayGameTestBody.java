@@ -1,13 +1,23 @@
 package com.logistics.gametest.remote;
 
 import com.logistics.LogisticsPipe;
+import com.logistics.gametest.GameTestPlayers;
+import com.logistics.pipe.network.packet.GatewayActionPacket;
 import com.logistics.pipe.remote.GatewayPairRegistry;
 import com.logistics.pipe.remote.entity.AbstractGatewayBlockEntity;
+import com.logistics.pipe.ui.EdgeGatewayScreenHandler;
+import com.logistics.pipe.ui.HubGatewayScreenHandler;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.Vec3;
 
 import java.util.UUID;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
@@ -3372,4 +3382,86 @@ public class RemoteGatewayGameTestBody {
             });
         }, "gateway block entities never appeared");
     }
+
+    /** Right-clicking either gateway with an empty main hand must open its menu through the real use path. */
+    public static void testEmptyHandInteractionOpensGatewayMenusAndPairs(GameTestHelper context) {
+        BlockPos hubPos = new BlockPos(0, Y, 0);
+        BlockPos edgePos = new BlockPos(4, Y, 0);
+        placeHub(context, hubPos);
+        placeEdge(context, edgePos);
+
+        whenGatewaysReady(context, hubPos, edgePos, () -> {
+            ServerPlayer player = GameTestPlayers.connectedPlayer(context, net.minecraft.world.level.GameType.SURVIVAL);
+            String id = pairId(context) + "-gui";
+            try {
+                standAt(player, context.absolutePos(hubPos));
+                assertUseOpensMenu(context, player, hubPos, HubGatewayScreenHandler.class, "hub");
+                GatewayActionPacket.setPair(context.absolutePos(hubPos), id).handle(player);
+                context.assertTrue(id.equals(gatewayAt(context, hubPos).getPairId()),
+                        "the hub screen action should set the pair id");
+                player.closeContainer();
+
+                standAt(player, context.absolutePos(edgePos));
+                assertUseOpensMenu(context, player, edgePos, EdgeGatewayScreenHandler.class, "edge");
+                GatewayActionPacket.setPair(context.absolutePos(edgePos), id).handle(player);
+                context.assertTrue(id.equals(gatewayAt(context, edgePos).getPairId()),
+                        "the edge screen action should set the pair id");
+                context.assertTrue(gatewayAt(context, hubPos).isLinked(),
+                        "the two screen-configured gateways should link");
+                player.closeContainer();
+            } finally {
+                GameTestPlayers.disconnect(player);
+                unregister(context, hubPos, edgePos);
+            }
+            context.succeed();
+        });
+    }
+
+    /** A held block must still use the normal placement path instead of being eaten by the gateway. */
+    public static void testHeldBlockInteractionStillPlacesAgainstGateway(GameTestHelper context) {
+        BlockPos hubPos = new BlockPos(1, Y, 0);
+        BlockPos placedPos = hubPos.above();
+        placeHub(context, hubPos);
+
+        pollFor(context, new int[]{0}, () -> gatewayAt(context, hubPos) != null, () -> {
+            ServerPlayer player = GameTestPlayers.connectedPlayer(context, net.minecraft.world.level.GameType.SURVIVAL);
+            try {
+                BlockPos absolute = context.absolutePos(hubPos);
+                player.setPos(absolute.getX() + 0.5, absolute.getY() + 1.0, absolute.getZ() + 2.5);
+                player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.COBBLESTONE));
+                InteractionResult result = useMainHandOn(context, player, hubPos);
+
+                context.assertTrue(result.consumesAction(), "placing a block should consume the interaction");
+                context.assertFalse(player.containerMenu instanceof HubGatewayScreenHandler,
+                        "a held block must not open the gateway menu");
+                context.assertTrue(context.getBlockState(placedPos).is(Blocks.COBBLESTONE),
+                        "the held cobblestone should be placed above the gateway");
+            } finally {
+                GameTestPlayers.disconnect(player);
+            }
+            context.succeed();
+        }, "hub gateway block entity never appeared");
+    }
+
+    private static void standAt(ServerPlayer player, BlockPos absolute) {
+        player.setPos(absolute.getX() + 0.5, absolute.getY() + 1.0, absolute.getZ() + 0.5);
+    }
+
+    private static InteractionResult useMainHandOn(GameTestHelper context, ServerPlayer player, BlockPos relativePos) {
+        BlockPos absolute = context.absolutePos(relativePos);
+        BlockHitResult hit = new BlockHitResult(Vec3.atCenterOf(absolute), Direction.UP, absolute, false);
+        return player.gameMode.useItemOn(
+                player, context.getLevel(), player.getMainHandItem(), InteractionHand.MAIN_HAND, hit);
+    }
+
+    private static void assertUseOpensMenu(GameTestHelper context, ServerPlayer player, BlockPos pos,
+            Class<?> menuType, String label) {
+        player.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+        InteractionResult result = useMainHandOn(context, player, pos);
+        context.assertTrue(result.consumesAction(), "empty-hand use on the " + label + " should be consumed");
+        context.assertTrue(menuType.isInstance(player.containerMenu),
+                "empty-hand use should open the " + label + " menu, got "
+                        + player.containerMenu.getClass().getSimpleName());
+    }
+
 }

@@ -20,7 +20,7 @@ import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 
 /**
- * {@code /logistics gateway ...} — the provisional way to pair gateways until the screen exists.
+ * {@code /logistics gateway ...} — operator and recovery commands for gateway pairs.
  *
  * <pre>
  *   /logistics gateway pair here &lt;id&gt;          pair the gateway you are looking at
