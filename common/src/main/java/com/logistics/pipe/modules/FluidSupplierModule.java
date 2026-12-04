@@ -13,7 +13,7 @@ import com.logistics.core.lib.fluids.IFluidView;
 import com.logistics.core.lib.fluids.SimpleFluidKey;
 import com.logistics.core.lib.network.FulfillmentMode;
 import com.logistics.core.lib.network.ILogisticsNetwork;
-import com.logistics.core.lib.pipe.Module;
+import com.logistics.core.lib.pipe.MenuModule;
 import com.logistics.core.lib.pipe.PipeContext;
 import com.logistics.core.lib.pipe.PipeHud;
 import com.logistics.core.lib.pipe.RoutePlan;
@@ -74,7 +74,7 @@ import java.util.Locale;
  * <p>The target tank is discovered by scanning all six faces for an {@link IFluidStorage}, mirroring how
  * {@link FluidProviderModule} locates its adjacent tank.
  */
-public class FluidSupplierModule implements Module, TickingModule, RoutingModule, TransferHandlerModule {
+public class FluidSupplierModule implements MenuModule, TickingModule, RoutingModule, TransferHandlerModule {
 
     private static final String FILTER_FLUID = "filter_fluid";
     private static final String TARGET_MB = "target_mb";
@@ -298,7 +298,8 @@ public class FluidSupplierModule implements Module, TickingModule, RoutingModule
     @Override
     public InteractionResult onUseWithoutItem(PipeContext ctx, UseOnContext usage) {
         Player player = usage.getPlayer();
-        if (player == null || !player.isShiftKeyDown()) return InteractionResult.PASS;
+        if (player == null) return InteractionResult.PASS;
+        if (!player.isShiftKeyDown()) return onWrench(ctx, player);
         if (getFilterFluid(ctx) == null && ctx.getLong(this, TARGET_MB, 0) <= 0) return InteractionResult.PASS;
 
         if (ctx.world().isClientSide()) return InteractionResult.SUCCESS;

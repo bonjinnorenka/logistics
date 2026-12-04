@@ -4,7 +4,7 @@ import com.logistics.core.lib.pipe.RoutingModule;
 
 import com.logistics.LogisticsPipe;
 import com.logistics.core.lib.pipe.*;
-import com.logistics.core.lib.pipe.Module;
+import com.logistics.core.lib.pipe.MenuModule;
 import com.logistics.core.lib.resource.ResourceId;
 import com.logistics.core.lib.serialization.DirectionSerializer;
 import com.logistics.pipe.block.entity.PipeBlockEntity;
@@ -38,7 +38,7 @@ import java.util.List;
  * <p>GUI: Accessible with wrench. Each filter entry stores the representative item ID;
  * the mod namespace is derived from it for matching.
  */
-public class ModSinkModule implements Module, TickingModule, RoutingModule, ItemAcceptingModule {
+public class ModSinkModule implements MenuModule, TickingModule, RoutingModule, ItemAcceptingModule {
     public static final String MOD_IDS = "mod_ids";
     public static final int MAX_FILTERS = 10;
     private static final String SINK_DIRECTION = "sink_direction";

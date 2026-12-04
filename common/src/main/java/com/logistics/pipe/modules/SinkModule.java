@@ -4,7 +4,7 @@ import com.logistics.core.lib.pipe.RoutingModule;
 
 import com.logistics.LogisticsPipe;
 import com.logistics.core.lib.pipe.*;
-import com.logistics.core.lib.pipe.Module;
+import com.logistics.core.lib.pipe.MenuModule;
 import com.logistics.pipe.network.NetDbg;
 import com.logistics.core.lib.network.ILogisticsNetwork;
 import com.logistics.core.lib.resource.ResourceId;
@@ -40,7 +40,7 @@ import java.util.List;
  *
  * <p>This is the Basic Logistics Pipe from LogisticsPipes - pulls items out of the network.
  */
-public class SinkModule implements Module, TickingModule, RoutingModule, ItemAcceptingModule {
+public class SinkModule implements MenuModule, TickingModule, RoutingModule, ItemAcceptingModule {
     public static final String FILTERS = "filters";
     public static final String DEFAULT_ROUTE = "default_route";
     private static final String SINK_DIRECTION = "sink_direction";

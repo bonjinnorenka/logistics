@@ -192,7 +192,7 @@ public class PipeBlock extends BaseEntityBlock
 
     @Override
     protected InteractionResult useWithoutItem(BlockState state, Level world, BlockPos pos, Player player, BlockHitResult hit) {
-        if (pipe == null) {
+        if (pipe == null || !player.getMainHandItem().isEmpty()) {
             return InteractionResult.PASS;
         }
 

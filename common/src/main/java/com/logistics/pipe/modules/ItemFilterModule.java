@@ -4,7 +4,7 @@ import com.logistics.core.lib.pipe.RoutingModule;
 
 import com.logistics.core.lib.items.ItemMatcher;
 import com.logistics.pipe.network.NetDbg;
-import com.logistics.core.lib.pipe.Module;
+import com.logistics.core.lib.pipe.MenuModule;
 import com.logistics.core.lib.compat.NbtCompat;
 import com.logistics.core.lib.pipe.PipeContext;
 import com.logistics.core.lib.pipe.PipeHud;
@@ -37,7 +37,7 @@ import net.minecraft.world.level.Level;
  * If the item matches any filtered sides, choose among those.
  * Otherwise, route to any side with no filters.
  */
-public class ItemFilterModule implements Module, RoutingModule {
+public class ItemFilterModule implements MenuModule, RoutingModule {
     public static final String FILTERS = "filters"; // NBT key for save compatibility
     public static final int FILTER_SLOTS_PER_SIDE = 8;
     public static final Direction[] FILTER_ORDER = {

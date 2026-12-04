@@ -8,7 +8,7 @@ import com.logistics.pipe.block.entity.PipeBlockEntity;
 import com.logistics.LogisticsPipe;
 import com.logistics.core.lib.network.ILogisticsNetwork;
 import com.logistics.core.lib.pipe.DispatchableModule;
-import com.logistics.core.lib.pipe.Module;
+import com.logistics.core.lib.pipe.MenuModule;
 import com.logistics.core.lib.pipe.TickingModule;
 import com.logistics.pipe.network.NetDbg;
 import com.logistics.core.lib.resource.ResourceId;
@@ -89,7 +89,7 @@ import java.util.UUID;
  * is disabled for them and RESERVE/GUARDED behave as SUPPLY rather than silently meaning something
  * else. SEEDED and SAMPLE are per-view and keep working everywhere.
  */
-public class ProviderModule implements Module, TickingModule, DispatchableModule {
+public class ProviderModule implements MenuModule, TickingModule, DispatchableModule {
     private static final String TICKS_SINCE_SCAN = "ticks_since_scan";
     public static final String MODE = "mode";
     public static final String FILTER_ITEMS = "filter_items";

@@ -5,7 +5,7 @@ import com.logistics.LogisticsPipe;
 
 import com.logistics.LogisticsPipe;
 import com.logistics.pipe.network.NetDbg;
-import com.logistics.core.lib.pipe.Module;
+import com.logistics.core.lib.pipe.MenuModule;
 import com.logistics.core.lib.pipe.TickingModule;
 import com.logistics.core.lib.resource.ResourceId;
 import com.logistics.core.lib.serialization.DirectionSerializer;
@@ -41,7 +41,7 @@ import java.util.List;
  * <p>Parameterised at construction, but only the top of the ladder in {@link ExtractorTier} uses
  * it: {@link ExtractorTier#MKIII}. The two tiers below run on {@link BasicExtractorModule}.
  */
-public class AdvancedExtractorModule implements Module, TickingModule {
+public class AdvancedExtractorModule implements MenuModule, TickingModule {
     private static final String EXTRACT_DIRECTION = "extract_direction";
     private static final String TICKS_SINCE_PULL = "ticks_since_pull";
     public static final String FILTER_ITEMS = "filter_items";
