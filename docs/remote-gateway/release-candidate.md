@@ -1,4 +1,4 @@
-# リモートゲートウェイ Release Candidate（0.1.0-rc1）
+# リモートゲートウェイ Release Candidate（0.1.0-rc2）
 
 Phase 6 の修正（回収数量・ペア解除の安全確認・在庫一覧・長時間運用）と Phase 7 の検証をまとめた
 検証用ビルドです。**正式リリースではありません**。PR は未マージのまま、本番サーバーにも未適用です。
@@ -7,21 +7,27 @@ Phase 6 の修正（回収数量・ペア解除の安全確認・在庫一覧・
 
 | 項目 | 値 |
 | --- | --- |
-| ファイル名 | `logistics-0.1.0-rc1.jar` |
-| リポジトリ内のパス | `neoforge/build/libs/logistics-0.1.0-rc1.jar` |
-| SHA-256 | `de53c575fa376d651a54b5f0c33f99b3dbbd2d8391345b3ad0ec76b969d82956` |
-| MOD バージョン | `0.1.0-rc1`（`neoforge.mods.toml` の `version`） |
+| ファイル名 | `logistics-0.1.0-rc2.jar` |
+| リポジトリ内のパス | `neoforge/build/libs/logistics-0.1.0-rc2.jar` |
+| SHA-256 | `87c907476d3630f1853115e6eaefd8a18b873cfc1f9b9b30419dc9b3cec634f0` |
+| MOD バージョン | `0.1.0-rc2`（`neoforge.mods.toml` の `version`） |
 | Minecraft | 1.21.1（対応範囲 1.21〜1.21.2） |
 | NeoForge | 21.1.228 以上 |
 | ローダー | NeoForge 版のみ（Fabric 版は今回の配布対象外） |
 | MOD ID | `logistics` |
+
+
+RC2 は RC1 の配布物に、ゲートウェイ画面が素手右クリックで開かない不具合の修正と、GUI 付き物流パイプの
+素手右クリック操作を加えたものです。レンチ操作も従来どおり使えます。取得しやすい単体コピーは
+`~/exp/work/rc1-acceptance/distribution/logistics-0.1.0-rc2.jar` と `~/exp/work/logistics-0.1.0-rc2.jar`
+に置いてあります（ディレクトリ名は既存環境との互換のため rc1 のまま）。
 
 ## 導入
 
 1. NeoForge 21.1.228 以上のクライアント／サーバーを用意する。
 2. `mods/` に **既存の Logistics の JAR があれば退避**する（同じ MOD ID のため、2 つ入れると
    起動時に重複エラーで止まる。フォーク版と本家版の併用は不可）。
-3. `logistics-0.1.0-rc1.jar` を `mods/` に置く。
+3. `logistics-0.1.0-rc2.jar` を `mods/` に置く。
 4. 起動後、`/logistics gateway status` が応答すれば導入できている。
 5. 既存ワールドはそのまま開ける（ブロック・アイテムの ID は変更していない）。
 
@@ -56,11 +62,12 @@ Phase 6 の修正（回収数量・ペア解除の安全確認・在庫一覧・
 
 | 検証 | 結果 |
 | --- | --- |
-| `:fabric:runGametest` | 427 / 427 成功 |
-| `:neoforge:runGameTestServer` | 424 / 424 成功 |
+| `:neoforge:runGameTestServer` | 429 / 429 成功（素手 GUI、レンチ互換、ブロック設置非競合を含む） |
+| `:neoforge:build` | 成功（NeoForge 単体テストを含む） |
+| Fabric / NeoForge のゲームテストソース | コンパイル成功 |
 | `:common:test` | 2660 件中 12 件失敗（すべて既知の `BuiltInRegistries` 初期化順フレーク。対象テストは個別実行で成功）、1 件スキップ |
 | `checkImportBoundaries` | 成功 |
-| `checkFeatureTestParity` | 成功（共有 GameTest 423 件が両ローダーに配線済み） |
+| `checkFeatureTestParity` | 成功（共有 GameTest 426 件が両ローダーに配線済み） |
 | `spotlessCheck` | 成功 |
 
 追加した回帰テスト:
@@ -88,7 +95,7 @@ Phase 6 の修正（回収数量・ペア解除の安全確認・在庫一覧・
 
 `~/exp/work/rc1-acceptance/` に、クライアントから実際に触れる隔離環境を用意した（README 同梱）。
 
-- Minecraft 1.21.1 / **NeoForge 21.1.238** / Logistics 0.1.0-rc1 / Mekanism 10.7.19.85 /
+- Minecraft 1.21.1 / **NeoForge 21.1.238** / Logistics 0.1.0-rc2 / Mekanism 10.7.19.85 /
   Mekanism Generators 10.7.19.85 / JEI 19.64.0.455 / Java 21
 - NeoForge は 21.1.228 指定だったが、JEI 19.64.0.455 が `neoforge [21.1.238,)` を要求するため
   21.1.238 に上げた（Logistics 本体の要求は `[21.1.228,)` のままで、21.1.228 での自動試験も
@@ -100,12 +107,12 @@ Phase 6 の修正（回収数量・ペア解除の安全確認・在庫一覧・
 
 ## ビルド記録
 
-- ソースのコミット: `79ce14f9c`（以降の変更はドキュメントのみで、JAR には含まれない）
-- ファイルサイズ: 4,347,947 バイト
-- ビルドコマンド: `MOD_VERSION=0.1.0-rc1 ./gradlew :neoforge:build -x :common:test`
-- SHA-256: `de53c575fa376d651a54b5f0c33f99b3dbbd2d8391345b3ad0ec76b969d82956`
+- ソースのコミット: `0d2d9cd62`
+- ファイルサイズ: 4,348,849 バイト
+- ビルドコマンド: `MOD_VERSION=0.1.0-rc2 ./gradlew :neoforge:build -x :common:test`
+- SHA-256: `87c907476d3630f1853115e6eaefd8a18b873cfc1f9b9b30419dc9b3cec634f0`
   （下記コマンドで再計算できる）
 
 ```bash
-sha256sum neoforge/build/libs/logistics-0.1.0-rc1.jar
+sha256sum neoforge/build/libs/logistics-0.1.0-rc2.jar
 ```
