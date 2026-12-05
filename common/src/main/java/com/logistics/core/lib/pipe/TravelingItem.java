@@ -58,13 +58,16 @@ public class TravelingItem {
                     BlockPos.CODEC.optionalFieldOf("destination").forGetter(t -> java.util.Optional.ofNullable(t.destination)),
                     Codec.INT.optionalFieldOf("ttl", ITEM_TTL).forGetter(t -> t.remainingTtl),
                     Codec.BOOL.optionalFieldOf("remoteOrderDelivery", false).forGetter(t -> t.remoteOrderDelivery),
-                    Codec.BOOL.optionalFieldOf("fallbackSinkDelivery", false).forGetter(t -> t.fallbackSinkDelivery))
+                    Codec.BOOL.optionalFieldOf("fallbackSinkDelivery", false).forGetter(t -> t.fallbackSinkDelivery),
+                    Codec.STRING.xmap(java.util.UUID::fromString, java.util.UUID::toString)
+                            .optionalFieldOf("deliveryId")
+                            .forGetter(t -> java.util.Optional.ofNullable(t.deliveryId)))
             .apply(instance, TravelingItem::fromCodec));
 
     private static TravelingItem fromCodec(
             ItemStack stack, Direction direction, float speed, float progress, boolean routed,
             java.util.Optional<BlockPos> destination, int remainingTtl, boolean remoteOrderDelivery,
-            boolean fallbackSinkDelivery) {
+            boolean fallbackSinkDelivery, java.util.Optional<java.util.UUID> deliveryId) {
         TravelingItem item = new TravelingItem(stack, direction, speed);
         item.progress = progress;
         item.routed = routed;
@@ -72,6 +75,7 @@ public class TravelingItem {
         item.remainingTtl = remainingTtl;
         item.remoteOrderDelivery = remoteOrderDelivery;
         item.fallbackSinkDelivery = fallbackSinkDelivery;
+        item.deliveryId = deliveryId.orElse(null);
         return item;
     }
 
@@ -82,7 +86,8 @@ public class TravelingItem {
     private boolean routed; // True once the item has been routed at the center
     @Nullable private BlockPos destination; // Optional destination for network routing
     private int remainingTtl = ITEM_TTL; // Ticks remaining before destination is cleared (serialized)
-    // Not serialized — lost on chunk reload; notifyDelivery accounting is best-effort
+    // Serialized so an unloaded chunk can resume the same in-flight accounting in the same server
+    // session. A full restart still rebuilds network order books independently of this id.
     @Nullable private UUID deliveryId;
     /**
      * Whether this packet is cargo already supplied through a remote gateway for a local order.
@@ -233,7 +238,7 @@ public class TravelingItem {
     /**
      * Delivery tracking ID. When non-null, PipeRuntime calls network.notifyDelivery() when
      * this item is physically inserted into an inventory.
-     * Not serialized — lost on chunk reload; orderedForRequester will drift but remains bounded.
+     * Serialized with the traveling item so same-session chunk reloads preserve accounting.
      */
     @Nullable
     public UUID getDeliveryId() {

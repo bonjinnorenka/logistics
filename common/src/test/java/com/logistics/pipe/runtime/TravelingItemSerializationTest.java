@@ -84,4 +84,20 @@ class TravelingItemSerializationTest extends MinecraftTestEnvironment {
         assertThat(decoded.getStack().getCount()).isEqualTo(16);
         assertThat(decoded.getStack().getItem()).isEqualTo(Items.IRON_INGOT);
     }
+    @Test
+    @DisplayName("round-trips delivery id and remote-order marker for same-session chunk reloads")
+    void roundTripPreservesDeliveryAccounting() {
+        java.util.UUID deliveryId = java.util.UUID.randomUUID();
+        TravelingItem original = new TravelingItem(new ItemStack(Items.DIAMOND, 8), Direction.WEST, 0.08f,
+                new BlockPos(3, 70, 9));
+        original.setDeliveryId(deliveryId);
+        original.markRemoteOrderDelivery();
+
+        Tag encoded = TravelingItem.CODEC.encodeStart(ops, original).getOrThrow();
+        TravelingItem decoded = TravelingItem.CODEC.parse(ops, encoded).getOrThrow();
+
+        assertThat(decoded.getDeliveryId()).isEqualTo(deliveryId);
+        assertThat(decoded.isRemoteOrderDelivery()).isTrue();
+    }
+
 }

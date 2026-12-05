@@ -635,6 +635,8 @@ public class PipeBlockEntity extends BaseBlockEntity
         TravelingItem newItem = new TravelingItem(stack, fromDirection.getOpposite(), speed, source.getDestination());
         newItem.setDeliveryId(source.getDeliveryId());
         newItem.setRemainingTtl(source.getRemainingTtl());
+        if (source.isRemoteOrderDelivery()) newItem.markRemoteOrderDelivery();
+        if (source.isFallbackSinkDelivery()) newItem.markFallbackSinkDelivery();
         travelingItems.add(newItem);
         markDirtyAndSync();
     }
