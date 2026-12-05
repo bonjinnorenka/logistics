@@ -929,7 +929,6 @@ public class CraftingModule implements MenuModule, TickingModule, RoutingModule,
             Direction autocrafterDir = findAutocrafterDirection(ctx);
             if (autocrafterDir != null && options.contains(autocrafterDir)) {
                 if (isIngredient(ctx, item.getStack())) {
-                    item.setDestination(null);
                     return RoutePlan.reroute(autocrafterDir);
                 }
             }

@@ -4,6 +4,8 @@ import com.logistics.LogisticsPipe;
 import com.logistics.core.lib.energy.IEnergyStorage;
 import com.logistics.core.lib.pipe.Module;
 import com.logistics.core.lib.pipe.PipeContext;
+import com.logistics.core.lib.pipe.RoutePlan;
+import com.logistics.core.lib.pipe.TravelingItem;
 import com.logistics.core.lib.compat.NbtCompat;
 import com.logistics.core.lib.network.FulfillmentMode;
 import com.logistics.core.lib.storage.ItemStorageLookup;
@@ -31,6 +33,7 @@ import net.minecraft.world.level.block.entity.BlastFurnaceBlockEntity;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.block.entity.CrafterBlockEntity;
 
+import java.util.List;
 import java.util.UUID;
 
 /**
@@ -328,6 +331,43 @@ public class CraftingProcessSatelliteGameTestBody {
                                 + " queue=" + liveQueue.size());
             }
         });
+    }
+
+    /**
+     * The autocrafter hand-off may be partial when its input slots are congested. The reroute must
+     * keep the original order destination on the remaining TravelingItem; otherwise a refusal
+     * cannot be acknowledged against the in-flight order and the crafter's pending-ingredient
+     * accounting stays permanently inflated.
+     */
+    public static void testIngredientReroutePreservesOrderDestination(GameTestHelper context) {
+        BlockPos craftingPos = new BlockPos(2, 1, 1);
+        BlockPos crafterPos = new BlockPos(2, 1, 0);
+        context.setBlock(crafterPos, Blocks.CRAFTER);
+        context.setBlock(craftingPos, LogisticsPipe.BLOCK.CRAFTING_LOGISTICS_PIPE);
+        configureRecipe(context, craftingPos, Items.OAK_LOG, new int[] {0}, Items.OAK_PLANKS, 4);
+
+        CraftingModule crafting = module(context, craftingPos, CraftingModule.class);
+        PipeContext pipeCtx = ctx(context, craftingPos);
+        BlockPos absCrafting = context.absolutePos(craftingPos);
+        var direction = crafting.findAutocrafterDirection(pipeCtx);
+        if (direction == null) throw new GameTestAssertException("No autocrafter direction");
+
+        ListTag queue = new ListTag();
+        queue.add(craftQueueEntry(absCrafting, UUID.randomUUID(), UUID.randomUUID(), 4));
+        pipeCtx.moduleState(crafting).put("queue", queue);
+        pipeCtx.markDirtyAndSync();
+
+        TravelingItem ingredient = new TravelingItem(
+                new ItemStack(Items.OAK_LOG, 1), direction.getOpposite(), 0.05f, absCrafting);
+        ingredient.setDeliveryId(UUID.randomUUID());
+        RoutePlan plan = crafting.route(pipeCtx, ingredient, List.of(direction));
+        if (plan.getType() != RoutePlan.Type.REROUTE || ingredient.getDestination() == null
+                || !ingredient.getDestination().equals(absCrafting)) {
+            throw new GameTestAssertException(
+                    "Ingredient reroute lost its order destination: plan=" + plan.getType()
+                            + " destination=" + ingredient.getDestination());
+        }
+        context.succeed();
     }
 
     /**
