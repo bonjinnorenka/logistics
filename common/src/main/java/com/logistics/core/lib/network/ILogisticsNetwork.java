@@ -38,6 +38,35 @@ public interface ILogisticsNetwork {
     void registerSupply(BlockPos pos, Map<IItemKey, Long> items, int priority);
 
     /**
+     * Register supply whose physical stock and on-demand crafting capability are independent.
+     * Implementations may represent both facts for the same item at one provider position.
+     * Existing stock-display semantics are unchanged: this is a supply-registration/snapshot API,
+     * not a reinterpretation of {@link #getAllAvailableItems()}.
+     */
+    default void registerSupplyCapabilities(
+            BlockPos pos, Map<IItemKey, SupplyCapability> items, int priority) {
+        Map<IItemKey, Long> flattened = new java.util.HashMap<>();
+        items.forEach((item, capability) -> {
+            if (capability.stock() > 0) flattened.put(item, capability.stock());
+            else if (capability.craftable()) flattened.put(item, 0L);
+        });
+        registerSupply(pos, flattened, priority);
+    }
+
+    /**
+     * Current physical-stock and crafting capabilities keyed by item. Positive stock never implies
+     * crafting capability, and crafting capability never implies infinite physical stock.
+     */
+    default Map<IItemKey, SupplyCapability> getSupplyCapabilities() {
+        return Map.of();
+    }
+
+    /** Bounded read-only diagnostic snapshot of active item orders. */
+    default java.util.List<OrderSnapshot> snapshotOrders(int limit) {
+        return java.util.List.of();
+    }
+
+    /**
      * Get the total available amount of an item across all providers.
      *
      * @param stack Item to query
@@ -86,6 +115,24 @@ public interface ILogisticsNetwork {
      */
     void cancelOrder(UUID orderId);
 
+    /** Amount still in flight for {@code orderId}, or zero when unknown or merely queued. */
+    long getInTransitAmount(UUID orderId);
+
+    /**
+     * Restore an already-dispatched delivery under its original id after surviving cargo and
+     * delivery metadata are recovered from persistent storage. Implementations must not queue a
+     * replacement dispatch for this amount.
+     */
+    void restoreInTransitOrder(UUID orderId, IItemKey item, long amount, BlockPos requester,
+            BlockPos provider, FulfillmentMode fulfillmentMode);
+
+    /**
+     * Restore the queued and physically committed portions of one interrupted order under its
+     * original id. Used by persisted logistics endpoints after a server restart.
+     */
+    void restoreOrderState(UUID orderId, IItemKey item, long queuedAmount, long inTransitAmount,
+            BlockPos requester, FulfillmentMode fulfillmentMode);
+
     /**
      * Register a fulfillment-check callback for a dynamic provider (crafter, machine, etc.).
      * The network calls this before dispatching to the provider to validate the ingredient chain.
@@ -118,6 +165,14 @@ public interface ILogisticsNetwork {
     List<IItemKey> getMissingIngredients(IItemKey item, long amount);
 
     /**
+     * As {@link #getMissingIngredients}, but treats every still-undispatched queued order as
+     * already claimed. Remote order placement uses this stronger check because the requesting edge
+     * is outside the central network and otherwise two hubs could both pass a check against the
+     * same unshipped central stock.
+     */
+    List<IItemKey> getMissingIngredientsAfterQueuedOrders(IItemKey item, long amount);
+
+    /**
      * Get the total amount of an item currently ordered for a requester but not yet delivered.
      * Used by supplier/requester pipes to avoid placing duplicate orders.
      *
@@ -126,6 +181,13 @@ public interface ILogisticsNetwork {
      * @return Total ordered amount for this requester that has not yet been delivered
      */
     long getOrderedAmountFor(BlockPos requester, ItemStack stack);
+
+    /**
+     * Undispatched queued order amount for {@code stack} across every requester in this network.
+     * Remote supply proxies subtract this figure from advertised stock. In-flight goods are already
+     * absent from the positive supply table, so only the undispatched queue must be counted here.
+     */
+    long getUndispatchedOrderAmount(ItemStack stack);
 
     /**
      * Record physical delivery of items to a requester inventory.
@@ -418,6 +480,36 @@ public interface ILogisticsNetwork {
      */
     @Nullable
     BlockPos findFilteredSinkFor(ItemStack stack, BlockPos source);
+
+
+    // ===== Fallback Sink Operations =====
+
+    /**
+     * Register {@code pos} as a fallback sink endpoint. Fallback sinks are considered only when no
+     * ordinary sink accepts an unrouted item; unlike ordinary sink registrations they live in a
+     * separate table, so a moduleless pipe can represent an adjacent non-pipe receiver without
+     * conflicting with sink modules on the same pipe.
+     */
+    default void registerFallbackSink(BlockPos pos) {}
+
+    /** Remove a fallback sink endpoint. */
+    default void unregisterFallbackSink(BlockPos pos) {}
+
+    /** Whether {@code pos} is currently a fallback sink endpoint. */
+    default boolean isFallbackSink(BlockPos pos) { return false; }
+
+    /** Whether this network has any fallback sink endpoint, even one that is temporarily full. */
+    default boolean hasFallbackSinks() { return false; }
+
+    /** Find a fallback sink that accepts {@code stack} and has room for it right now. */
+    @Nullable
+    default BlockPos findFallbackSinkFor(ItemStack stack, BlockPos source) { return null; }
+
+    /** Whether any queued or in-flight order for {@code item} still exists. */
+    default boolean hasActiveOrderFor(IItemKey item) { return false; }
+
+    /** Whether {@code orderId} is still queued or in flight in this network. */
+    default boolean isOrderActive(UUID orderId) { return false; }
 
     // ===== Stray Recovery =====
 

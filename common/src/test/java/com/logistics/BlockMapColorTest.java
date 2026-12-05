@@ -41,14 +41,23 @@ class BlockMapColorTest extends MinecraftTestEnvironment {
         "core/quartz_crystal",
         "automation/laser_quarry_frame");
 
+    /**
+     * Solid machines that live under {@code pipe/} but are full cubes — the domain prefix is about
+     * the feature they belong to, not about their shape.
+     */
+    private static final Set<String> SOLID_PIPE_BLOCKS = Set.of(
+        "pipe/power_junction",
+        "pipe/hub_gateway",
+        "pipe/edge_gateway");
+
     @BeforeAll
     static void registerDomains() {
         DomainRegistrations.ensureRegistered();
     }
 
-    /** Pipes, tanks and cables are all see-through; the power junction is a full machine cube. */
+    /** Pipes, tanks and cables are see-through; the full-cube machines among them are not. */
     private static boolean isSeeThrough(String path) {
-        return (path.startsWith("pipe/") && !path.equals("pipe/power_junction"))
+        return (path.startsWith("pipe/") && !SOLID_PIPE_BLOCKS.contains(path))
             || path.endsWith("_cable")
             || SEE_THROUGH.contains(path);
     }

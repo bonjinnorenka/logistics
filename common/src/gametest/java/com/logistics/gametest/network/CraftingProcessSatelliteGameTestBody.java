@@ -4,6 +4,11 @@ import com.logistics.LogisticsPipe;
 import com.logistics.core.lib.energy.IEnergyStorage;
 import com.logistics.core.lib.pipe.Module;
 import com.logistics.core.lib.pipe.PipeContext;
+import com.logistics.core.lib.pipe.RoutePlan;
+import com.logistics.core.lib.pipe.TravelingItem;
+import com.logistics.core.lib.compat.NbtCompat;
+import com.logistics.core.lib.network.FulfillmentMode;
+import com.logistics.core.lib.storage.ItemStorageLookup;
 import com.logistics.pipe.block.PipeBlock;
 import com.logistics.pipe.block.entity.PipeBlockEntity;
 import com.logistics.pipe.block.entity.PowerJunctionBlockEntity;
@@ -11,8 +16,12 @@ import com.logistics.pipe.modules.CraftingModule;
 import com.logistics.pipe.modules.ProcessModule;
 import com.logistics.pipe.modules.RequesterModule;
 import com.logistics.pipe.modules.SatelliteModule;
+import com.logistics.pipe.network.NetworkRegistry;
+import com.logistics.pipe.network.PipeNetwork;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
 import net.minecraft.gametest.framework.GameTestAssertException;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.world.Container;
@@ -22,6 +31,10 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BlastFurnaceBlockEntity;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
+import net.minecraft.world.level.block.entity.CrafterBlockEntity;
+
+import java.util.List;
+import java.util.UUID;
 
 /**
  * Shared in-world GameTest bodies for the Crafting, Process and Satellite Logistics Pipes — the
@@ -244,6 +257,181 @@ public class CraftingProcessSatelliteGameTestBody {
                 throw new GameTestAssertException("The single oak log should have been consumed for the planks");
             }
         });
+    }
+
+    /**
+     * Parallel craft orders share one fungible ingredient pool in the autocrafter. If output
+     * produced from the second order's already-delivered ingredient is consumed by the first
+     * queue entry, completing that first entry must not cancel its own still-queued ingredient
+     * order — that incoming ingredient is what rebalances the pool for the second entry.
+     */
+    public static void testParallelCraftOrdersDoNotStarveAfterSharedIngredientUse(GameTestHelper context) {
+        BlockPos sourcePos = new BlockPos(0, 1, 1);
+        BlockPos providerPos = new BlockPos(1, 1, 1);
+        BlockPos craftingPos = new BlockPos(2, 1, 1);
+        BlockPos crafterPos = new BlockPos(2, 1, 0);
+        BlockPos requesterPos = new BlockPos(3, 1, 1);
+        BlockPos destPos = new BlockPos(4, 1, 1);
+
+        context.setBlock(destPos, Blocks.CHEST);
+        context.setBlock(requesterPos, LogisticsPipe.BLOCK.REQUESTER_LOGISTICS_PIPE);
+        context.setBlock(crafterPos, Blocks.CRAFTER);
+        context.setBlock(craftingPos, LogisticsPipe.BLOCK.CRAFTING_LOGISTICS_PIPE);
+        context.setBlock(sourcePos, Blocks.CHEST);
+        context.setBlock(providerPos, LogisticsPipe.BLOCK.PROVIDER_LOGISTICS_PIPE);
+        placeChargedPowerJunction(context, providerPos.above());
+        configureRecipe(context, craftingPos, Items.OAK_LOG, new int[] {0}, Items.OAK_PLANKS, 4);
+
+        CraftingModule crafting = module(context, craftingPos, CraftingModule.class);
+        PipeContext pipeCtx = ctx(context, craftingPos);
+        BlockPos absCrafting = context.absolutePos(craftingPos);
+        BlockPos absRequester = context.absolutePos(requesterPos);
+        PipeNetwork network = NetworkRegistry.getOrCreateNetwork(context.getLevel(), absCrafting);
+
+        UUID firstInputOrder = UUID.randomUUID();
+        UUID secondInputOrder = UUID.randomUUID();
+        UUID firstOutputOrder = UUID.randomUUID();
+        UUID secondOutputOrder = UUID.randomUUID();
+        var logKey = ItemStorageLookup.of(new ItemStack(Items.OAK_LOG));
+        var planksKey = ItemStorageLookup.of(new ItemStack(Items.OAK_PLANKS));
+
+        network.restoreOrderState(firstInputOrder, logKey, 1, 0, absCrafting, FulfillmentMode.PARTIAL);
+        network.restoreOrderState(secondInputOrder, logKey, 0, 1, absCrafting, FulfillmentMode.PARTIAL);
+        network.restoreOrderState(firstOutputOrder, planksKey, 0, 4, absRequester, FulfillmentMode.PARTIAL);
+        network.restoreOrderState(secondOutputOrder, planksKey, 0, 4, absRequester, FulfillmentMode.PARTIAL);
+
+        ListTag queue = new ListTag();
+        queue.add(craftQueueEntry(absRequester, firstOutputOrder, firstInputOrder, 4));
+        queue.add(craftQueueEntry(absRequester, secondOutputOrder, secondInputOrder, 4));
+        pipeCtx.moduleState(crafting).put("queue", queue);
+        pipeCtx.markDirtyAndSync();
+
+        // Simulate the second ingredient parcel arriving first. Its delivery accounting is real,
+        // but the physical ingredient itself is fungible and may be consumed for the head entry.
+        CrafterBlockEntity crafter = (CrafterBlockEntity) context.getBlockEntity(crafterPos);
+        crafter.setItem(0, new ItemStack(Items.OAK_LOG, 1));
+        network.notifyDelivery(secondInputOrder, absCrafting, logKey, 1);
+
+        boolean[] replacementInserted = {false};
+        context.onEachTick(() -> {
+            if (replacementInserted[0]) return;
+            ListTag liveQueue = NbtCompat.getListOrEmpty(pipeCtx.moduleState(crafting), "queue");
+            if (liveQueue.size() == 1) {
+                ((ChestBlockEntity) context.getBlockEntity(sourcePos)).setItem(0, new ItemStack(Items.OAK_LOG, 1));
+                replacementInserted[0] = true;
+            }
+        });
+
+        context.succeedWhen(() -> {
+            int planks = count(context, destPos, Items.OAK_PLANKS);
+            ListTag liveQueue = NbtCompat.getListOrEmpty(pipeCtx.moduleState(crafting), "queue");
+            if (planks < 8 || !liveQueue.isEmpty()) {
+                throw new GameTestAssertException(
+                        "Expected both shared-ingredient craft orders to finish, planks=" + planks
+                                + " queue=" + liveQueue.size());
+            }
+        });
+    }
+
+    /**
+     * The autocrafter hand-off may be partial when its input slots are congested. The reroute must
+     * keep the original order destination on the remaining TravelingItem; otherwise a refusal
+     * cannot be acknowledged against the in-flight order and the crafter's pending-ingredient
+     * accounting stays permanently inflated.
+     */
+    public static void testIngredientReroutePreservesOrderDestination(GameTestHelper context) {
+        BlockPos craftingPos = new BlockPos(2, 1, 1);
+        BlockPos crafterPos = new BlockPos(2, 1, 0);
+        context.setBlock(crafterPos, Blocks.CRAFTER);
+        context.setBlock(craftingPos, LogisticsPipe.BLOCK.CRAFTING_LOGISTICS_PIPE);
+        configureRecipe(context, craftingPos, Items.OAK_LOG, new int[] {0}, Items.OAK_PLANKS, 4);
+
+        CraftingModule crafting = module(context, craftingPos, CraftingModule.class);
+        PipeContext pipeCtx = ctx(context, craftingPos);
+        BlockPos absCrafting = context.absolutePos(craftingPos);
+        var direction = crafting.findAutocrafterDirection(pipeCtx);
+        if (direction == null) throw new GameTestAssertException("No autocrafter direction");
+
+        ListTag queue = new ListTag();
+        queue.add(craftQueueEntry(absCrafting, UUID.randomUUID(), UUID.randomUUID(), 4));
+        pipeCtx.moduleState(crafting).put("queue", queue);
+        pipeCtx.markDirtyAndSync();
+
+        TravelingItem ingredient = new TravelingItem(
+                new ItemStack(Items.OAK_LOG, 1), direction.getOpposite(), 0.05f, absCrafting);
+        ingredient.setDeliveryId(UUID.randomUUID());
+        RoutePlan plan = crafting.route(pipeCtx, ingredient, List.of(direction));
+        if (plan.getType() != RoutePlan.Type.REROUTE || ingredient.getDestination() == null
+                || !ingredient.getDestination().equals(absCrafting)) {
+            throw new GameTestAssertException(
+                    "Ingredient reroute lost its order destination: plan=" + plan.getType()
+                            + " destination=" + ingredient.getDestination());
+        }
+        context.succeed();
+    }
+
+    /**
+     * A queued craft whose ingredient order was cancelled after admission must not wait forever.
+     * Once raw stock exists again, the crafter reconciles physical plus pending input against the
+     * remaining queue and orders only the missing replacement coverage.
+     */
+    public static void testCancelledIngredientCoverageIsReordered(GameTestHelper context) {
+        BlockPos sourcePos = new BlockPos(0, 1, 1);
+        BlockPos providerPos = new BlockPos(1, 1, 1);
+        BlockPos craftingPos = new BlockPos(2, 1, 1);
+        BlockPos crafterPos = new BlockPos(2, 1, 0);
+        BlockPos requesterPos = new BlockPos(3, 1, 1);
+        BlockPos destPos = new BlockPos(4, 1, 1);
+
+        context.setBlock(destPos, Blocks.CHEST);
+        context.setBlock(requesterPos, LogisticsPipe.BLOCK.REQUESTER_LOGISTICS_PIPE);
+        context.setBlock(crafterPos, Blocks.CRAFTER);
+        context.setBlock(craftingPos, LogisticsPipe.BLOCK.CRAFTING_LOGISTICS_PIPE);
+        context.setBlock(sourcePos, Blocks.CHEST);
+        context.setBlock(providerPos, LogisticsPipe.BLOCK.PROVIDER_LOGISTICS_PIPE);
+        placeChargedPowerJunction(context, providerPos.above());
+        configureRecipe(context, craftingPos, Items.OAK_LOG, new int[] {0}, Items.OAK_PLANKS, 4);
+        ((ChestBlockEntity) context.getBlockEntity(sourcePos)).setItem(0, new ItemStack(Items.OAK_LOG, 1));
+
+        CraftingModule crafting = module(context, craftingPos, CraftingModule.class);
+        PipeContext pipeCtx = ctx(context, craftingPos);
+        BlockPos absCrafting = context.absolutePos(craftingPos);
+        BlockPos absRequester = context.absolutePos(requesterPos);
+        PipeNetwork network = NetworkRegistry.getOrCreateNetwork(context.getLevel(), absCrafting);
+
+        UUID inputOrder = UUID.randomUUID();
+        UUID outputOrder = UUID.randomUUID();
+        var logKey = ItemStorageLookup.of(new ItemStack(Items.OAK_LOG));
+        var planksKey = ItemStorageLookup.of(new ItemStack(Items.OAK_PLANKS));
+        network.restoreOrderState(inputOrder, logKey, 1, 0, absCrafting, FulfillmentMode.PARTIAL);
+        network.cancelOrder(inputOrder);
+        network.restoreOrderState(outputOrder, planksKey, 0, 4, absRequester, FulfillmentMode.PARTIAL);
+
+        ListTag queue = new ListTag();
+        queue.add(craftQueueEntry(absRequester, outputOrder, inputOrder, 4));
+        pipeCtx.moduleState(crafting).put("queue", queue);
+        pipeCtx.markDirtyAndSync();
+
+        context.succeedWhen(() -> {
+            int planks = count(context, destPos, Items.OAK_PLANKS);
+            ListTag liveQueue = NbtCompat.getListOrEmpty(pipeCtx.moduleState(crafting), "queue");
+            if (planks < 4 || !liveQueue.isEmpty()) {
+                throw new GameTestAssertException(
+                        "Expected cancelled ingredient coverage to be reordered, planks=" + planks
+                                + " queue=" + liveQueue.size());
+            }
+        });
+    }
+
+    private static CompoundTag craftQueueEntry(BlockPos requester, UUID outputOrder, UUID inputOrder, long amount) {
+        CompoundTag entry = new CompoundTag();
+        entry.putString("req", requester.getX() + "," + requester.getY() + "," + requester.getZ());
+        entry.putString("dlv", outputOrder.toString());
+        entry.putLong("amt", amount);
+        CompoundTag ingredientIds = new CompoundTag();
+        ingredientIds.putString("minecraft:oak_log", inputOrder.toString());
+        entry.put("ids", ingredientIds);
+        return entry;
     }
 
     /**

@@ -224,7 +224,8 @@ public class RequesterScreenHandler extends AbstractContainerMenu {
         super.broadcastChanges();
 
         // Send initial sync on first broadcast, to the viewer only
-        if (!initialSyncSent && pipeEntity != null && viewer != null && !pipeEntity.getLevel().isClientSide()) {
+        if (!initialSyncSent && pipeEntity != null && viewer != null && !pipeEntity.getLevel().isClientSide()
+                && ServerNetworking.canSend(viewer, SyncRequesterInventoryPacket.TYPE)) {
             var itemsAndAmounts = requestInventory.getAllItemsWithAmounts();
             ServerNetworking.send(viewer, new SyncRequesterInventoryPacket(
                     containerId,

@@ -50,6 +50,15 @@ public interface IWorldView {
     }
 
     /**
+     * Whether the pipe at {@code pos} is adjacent to a non-pipe fallback sink that accepts
+     * {@code stack}. Used to rediscover endpoint-backed fallback sinks after a network object is
+     * recreated before the endpoint has had its first periodic republish tick.
+     */
+    default boolean hasFallbackSinkHandlerAt(BlockPos pos, net.minecraft.world.item.ItemStack stack) {
+        return false;
+    }
+
+    /**
      * Ask the provider pipe at {@code provider} to extract and dispatch items to {@code requester}.
      * Finds the pipe's modules and calls {@code onDispatch()} on the first module that can fulfill.
      *
@@ -77,6 +86,12 @@ public interface IWorldView {
     default long dispatchFluid(BlockPos provider, BlockPos requester, Fluid fluid, long amountMb, UUID deliveryId) {
         return 0;
     }
+
+    /**
+     * Notify any non-pipe logistics endpoint adjacent to {@code requester} that part of an order has
+     * been committed to a provider queue or travelling cargo. Default no-op for fake world views.
+     */
+    default void orderDispatched(BlockPos requester, IItemKey item, long amount, UUID orderId) {}
 
     /**
      * Check if this is a client-side world.

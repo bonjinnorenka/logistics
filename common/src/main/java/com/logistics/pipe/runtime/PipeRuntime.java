@@ -9,6 +9,7 @@ import com.logistics.core.lib.pipe.TravelingItem;
 import com.logistics.pipe.network.NetDbg;
 import com.logistics.core.lib.block.capability.PipeConnection;
 import com.logistics.core.lib.network.ILogisticsNetwork;
+import com.logistics.core.lib.network.NetworkSinkHandler;
 import com.logistics.pipe.ItemPipe;
 import com.logistics.pipe.modules.NetworkRouterModule;
 import com.logistics.core.lib.pipe.PipeContext;
@@ -465,16 +466,15 @@ public final class PipeRuntime {
         // This preserves TravelingItem metadata (speed, delivery ID, destination).
         if (world.getBlockEntity(targetPos) instanceof PipeBlockEntity targetPipe) {
             PipeItemStorage pipeStorage = targetPipe.getItemStorage(direction.getOpposite());
-            if (pipeStorage != null) {
-                long inserted = pipeStorage.insertTravelingItem(item);
-                if (unacceptedCount(item, inserted) > 0) {
-                    // Only the accepted portion continues in the target pipe; the source item is
-                    // shrunk to what was left over and that remainder is reported and dropped.
-                    item.getStack().shrink((int) inserted);
+            long inserted = pipeStorage == null ? 0 : pipeStorage.insertTravelingItem(item);
+            if (unacceptedCount(item, inserted) > 0) {
+                // Only the accepted portion continues in the target pipe. The source pipe has just
+                // vacated at least the remainder's capacity, so congestion must push the remainder
+                // back upstream as backpressure rather than turn it into a loose item.
+                item.getStack().shrink((int) inserted);
+                if (!returnRemainderToSourcePipe(ctx, item)) {
                     notifyDropAndDrop(world, pos, item);
                 }
-            } else {
-                notifyDropAndDrop(world, pos, item);
             }
             return;
         }
@@ -483,6 +483,16 @@ public final class PipeRuntime {
         IItemStorage storage = ItemStorageLookup.find(world, targetPos, direction.getOpposite());
 
         if (storage != null) {
+            if (world.getBlockEntity(targetPos) instanceof NetworkSinkHandler networkSink) {
+                long handled = networkSink.insertNetworkSinkTraveling(pos, item);
+                if (handled >= 0) {
+                    if (handled < item.getStack().getCount()) {
+                        item.getStack().shrink((int) handled);
+                        notifyDropAndDrop(world, pos, item);
+                    }
+                    return;
+                }
+            }
             // Give modules a chance to handle insertion (e.g., slot-specific insertion into an autocrafter).
             if (ctx.hasPipe()) {
                 TravelingItem remaining = ctx.pipe().handleTransfer(ctx.pipeContext(), item, direction);
@@ -570,8 +580,32 @@ public final class PipeRuntime {
 
         // This pipe is both where the item is travelling from and the sink to skip.
         BlockPos here = ctx.pos();
+
+        // Remote-order cargo still belongs to its original delivery. Sending it to an ordinary sink
+        // or abandoning it here would make the network order a replacement while the physical stack
+        // survives, which is the duplication path. Route it back to the gateway fallback endpoint
+        // instead; the edge recognises the metadata and holds it for another targeted attempt.
+        if (item.isRemoteOrderDelivery()) {
+            BlockPos fallback = network.findFallbackSinkFor(item.getStack(), here);
+            if (fallback == null) return false;
+            Direction refusedToward = item.getDirection();
+            item.setDestination(fallback);
+            item.markFallbackSinkDelivery();
+            ctx.blockEntity().forceAddItem(item, refusedToward);
+            return true;
+        }
+
         BlockPos sink = network.findSinkWithRoomFor(item.getStack(), here, here);
-        if (sink == null) return false;
+        if (sink == null) {
+            // Gateway fallback cargo has no ordinary destination on the edge network. When the
+            // fallback gateway is temporarily full, keep the remainder inside the pipe graph so
+            // backpressure does not become an unintended drop.
+            if (!item.isFallbackSinkDelivery()) return false;
+            Direction refusedTowardNoSink = item.getDirection();
+            item.resetTtl();
+            ctx.blockEntity().forceAddItem(item, refusedTowardNoSink);
+            return true;
+        }
 
         Direction refusedToward = item.getDirection();
         Deliveries.abandon(network, item);
@@ -583,6 +617,17 @@ public final class PipeRuntime {
         // Enters from the side that refused it, so the pipe routes it back out by another arm.
         ctx.blockEntity().forceAddItem(item, refusedToward);
         return true;
+    }
+
+    /**
+     * Put the unaccepted remainder of a pipe-to-pipe hand-off back into the pipe it just left.
+     * The item had already occupied capacity here, so this is the bounded backpressure path; the
+     * reverse insertion also makes an upstream junction reconsider alternate routes.
+     */
+    private static boolean returnRemainderToSourcePipe(TickContext ctx, TravelingItem item) {
+        if (item.getStack().isEmpty()) return true;
+        Direction refusedToward = item.getDirection();
+        return ctx.blockEntity().forceAddItem(item, refusedToward);
     }
 
     /**

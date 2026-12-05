@@ -32,6 +32,8 @@ import com.logistics.pipe.screen.AdvancedExtractorScreen;
 import com.logistics.pipe.screen.ChassisScreen;
 import com.logistics.pipe.screen.CraftingScreen;
 import com.logistics.pipe.screen.FluidSupplierScreen;
+import com.logistics.pipe.screen.HubGatewayScreen;
+import com.logistics.pipe.screen.EdgeGatewayScreen;
 import com.logistics.pipe.screen.ItemFilterScreen;
 import com.logistics.pipe.screen.ModSinkScreen;
 import com.logistics.pipe.screen.ProcessScreen;
@@ -48,6 +50,8 @@ import com.logistics.neoforge.NeoForgePacketRegistration;
 import com.logistics.neoforge.client.render.NeoForgeEngineBlockEntityRenderer;
 import com.logistics.neoforge.client.render.NeoForgeModelLoader;
 import com.logistics.pipe.item.MarkingFluidItem;
+import com.logistics.pipe.network.packet.SyncGatewayScreenPacket;
+import com.logistics.pipe.network.packet.SyncOrderMonitorPacket;
 import com.logistics.pipe.network.packet.SyncRequesterInventoryPacket;
 import com.logistics.pipe.render.PipeBlockEntityRenderer;
 import com.logistics.power.screen.ReactionEngineScreen;
@@ -92,6 +96,8 @@ public final class NeoForgeClientSetup {
 
     public static void register(IEventBus modBus) {
         NeoForgePacketRegistration.registerSyncRequesterInventoryHandler(NeoForgeClientSetup::handleSyncRequesterInventory);
+        NeoForgePacketRegistration.registerSyncGatewayScreenHandler(NeoForgeClientSetup::handleSyncGatewayScreen);
+        NeoForgePacketRegistration.registerSyncOrderMonitorHandler(NeoForgeClientSetup::handleSyncOrderMonitor);
         NeoForgePacketRegistration.registerSyncFabricatorOutputsHandler(NeoForgeClientSetup::handleSyncFabricatorOutputs);
         NeoForgePacketRegistration.registerSyncMachineRecipesHandler(NeoForgeClientSetup::handleSyncMachineRecipes);
         NeoForgePacketRegistration.registerConfigSyncHandler(ClientConfigSync::accept);
@@ -210,6 +216,8 @@ public final class NeoForgeClientSetup {
 
         event.register(LogisticsPipe.SCREEN.ITEM_FILTER, ItemFilterScreen::new);
         event.register(LogisticsPipe.SCREEN.REQUESTER, RequesterScreen::new);
+        event.register(LogisticsPipe.SCREEN.HUB_GATEWAY, HubGatewayScreen::new);
+        event.register(LogisticsPipe.SCREEN.EDGE_GATEWAY, EdgeGatewayScreen::new);
         event.register(LogisticsPipe.SCREEN.SUPPLIER, SupplierScreen::new);
         event.register(LogisticsPipe.SCREEN.FLUID_SUPPLIER, FluidSupplierScreen::new);
         event.register(LogisticsPipe.SCREEN.PROVIDER, ProviderScreen::new);
@@ -224,6 +232,7 @@ public final class NeoForgeClientSetup {
         event.register(LogisticsPipe.SCREEN.CHASSIS_MK5, ChassisScreen::new);
         event.register(LogisticsPipe.SCREEN.ADVANCED_EXTRACTOR, AdvancedExtractorScreen::new);
         event.register(LogisticsPipe.SCREEN.MOD_SINK, ModSinkScreen::new);
+        event.register(LogisticsPipe.SCREEN.ORDER_MONITOR, com.logistics.pipe.screen.OrderMonitorScreen::new);
 
         event.register(LogisticsPower.SCREEN.STIRLING_ENGINE, StirlingEngineScreen::new);
         event.register(LogisticsPower.SCREEN.REACTION_ENGINE, ReactionEngineScreen::new);
@@ -332,6 +341,22 @@ public final class NeoForgeClientSetup {
                 LogisticsPower.BLOCK.STEAM_ENGINE,
                 LogisticsPower.BLOCK.FUEL_ENGINE,
                 LogisticsPower.BLOCK.CREATIVE_ENGINE);
+    }
+
+    private static void handleSyncGatewayScreen(SyncGatewayScreenPacket packet) {
+        var screen = ClientScreenCompat.currentScreen();
+        if (screen instanceof com.logistics.pipe.screen.HubGatewayScreen hubScreen) {
+            hubScreen.applySync(packet);
+        } else if (screen instanceof com.logistics.pipe.screen.EdgeGatewayScreen edgeScreen) {
+            edgeScreen.applySync(packet);
+        }
+    }
+
+    private static void handleSyncOrderMonitor(SyncOrderMonitorPacket packet) {
+        var screen = ClientScreenCompat.currentScreen();
+        if (screen instanceof com.logistics.pipe.screen.OrderMonitorScreen monitorScreen) {
+            monitorScreen.applySync(packet);
+        }
     }
 
     private static void handleSyncRequesterInventory(SyncRequesterInventoryPacket packet) {

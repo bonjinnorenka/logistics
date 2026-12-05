@@ -207,6 +207,9 @@ public class ExtractionModule implements Module, TickingModule {
             if (view.amount() <= 0) {
                 continue;
             }
+            if (!ExtractorBackpressure.mayExtract(ctx, key)) {
+                continue;
+            }
 
             long extracted = storage.extract(key, maxItems, false);
             if (extracted > 0) {

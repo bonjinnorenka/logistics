@@ -3,6 +3,7 @@ package com.logistics.pipe.network;
 import com.logistics.core.lib.network.FulfillmentMode;
 import com.logistics.core.lib.network.NetworkGraph;
 import com.logistics.core.lib.network.RoutingPreference;
+import com.logistics.core.lib.network.SupplyCapability;
 import com.logistics.core.lib.storage.IItemKey;
 import com.logistics.test.MinecraftTestEnvironment;
 import com.logistics.test.TestItemKey;
@@ -137,6 +138,29 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
         assertNotNull(cmd2);
         assertEquals(PROVIDER2, cmd2.provider(), "Should dispatch remainder from crafter");
         assertEquals(11L, cmd2.amount(), "Should dispatch exactly the remaining amount");
+    }
+
+    @Test
+    void testDispatch_mixedStockAndCraftFromSameProvider() {
+        // A remote proxy republishes both facts from one non-pipe position: one physical item and
+        // the ability to craft more. The physical item must be used first, then the remainder must
+        // still reach the dynamic entry rather than being hidden by the shared provider position.
+        controller.registerSupplyCapabilities(PROVIDER1,
+                Map.of(diamond(), new SupplyCapability(5L, true)), 9);
+        controller.registerProviderCheck(PROVIDER1, (amount, checker) -> List.of());
+
+        UUID orderId = controller.placeOrder(diamond(), 6L, REQUESTER);
+
+        NetworkController.DispatchCommand first = controller.nextDispatchable();
+        assertNotNull(first, "mixed stock/craft supply should dispatch its physical stock first");
+        assertEquals(PROVIDER1, first.provider());
+        assertEquals(5L, first.amount());
+        controller.recordDispatched(orderId, 5L);
+
+        NetworkController.DispatchCommand second = controller.nextDispatchable();
+        assertNotNull(second, "the craftable remainder should dispatch after the physical stock");
+        assertEquals(PROVIDER1, second.provider());
+        assertEquals(1L, second.amount());
     }
 
     // ===== Supply Reservation =====
@@ -316,6 +340,41 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
                 "Retry delivery should clear the remaining requester accounting exactly once");
     }
 
+
+    @Test
+    void testRestoreInTransitOrder_restoresAccountingWithoutQueuedReplacement() {
+        UUID restoredId = UUID.randomUUID();
+        controller.restoreInTransitOrder(restoredId, diamond(), 24L, REQUESTER, PROVIDER1,
+                FulfillmentMode.PARTIAL);
+
+        assertTrue(controller.isOrderActive(restoredId));
+        assertEquals(24L, controller.getInTransitAmount(restoredId));
+        assertEquals(24L, controller.getOrderedAmountFor(REQUESTER, diamond()));
+        assertNull(controller.nextDispatchable(),
+                "A restored in-transit delivery must not queue replacement stock");
+
+        controller.notifyDelivery(restoredId, REQUESTER, diamond(), 24L);
+        assertEquals(0L, controller.getOrderedAmountFor(REQUESTER, diamond()));
+        assertFalse(controller.isOrderActive(restoredId));
+    }
+
+
+    @Test
+    void testRestoreOrderState_splitsQueuedAndInTransitWithSingleAccounting() {
+        UUID restoredId = UUID.randomUUID();
+        controller.restoreOrderState(restoredId, diamond(), 7L, 17L, REQUESTER,
+                FulfillmentMode.PARTIAL);
+
+        assertTrue(controller.hasOrder(restoredId));
+        assertEquals(17L, controller.getInTransitAmount(restoredId));
+        assertEquals(24L, controller.getOrderedAmountFor(REQUESTER, diamond()));
+
+        controller.notifyDelivery(restoredId, REQUESTER, diamond(), 17L);
+        assertEquals(7L, controller.getOrderedAmountFor(REQUESTER, diamond()));
+        assertTrue(controller.isOrderActive(restoredId),
+                "the undispatched remainder must survive delivery of the in-flight portion");
+    }
+
     // ===== validated acknowledgement =====
 
     /** Ships {@code amount} of diamonds to {@code REQUESTER} and returns the tracked delivery id. */
@@ -435,6 +494,39 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
         assertNotNull(second);
         assertEquals(12L, second.amount(),
                 "A partial delivery must release only what arrived, not the whole reservation");
+    }
+
+    @Test
+    void testPartialDispatchesDoNotLeakReservations() {
+        // Stock trickles in two partial fills while the first shipment is still in flight, so the
+        // order ends up backed by two reservations. Once every item is delivered, no reservation
+        // may survive: anything left behind silently deducts from the provider's effective stock
+        // for the rest of the session and eventually starves every later order.
+        controller.registerSupply(PROVIDER1, Map.of(diamond(), 2L), 1);
+        UUID orderId = controller.placeOrder(diamond(), 4L, REQUESTER);
+
+        NetworkController.DispatchCommand first = controller.nextDispatchable();
+        assertNotNull(first);
+        assertEquals(2L, first.amount());
+        controller.recordDispatched(first.orderId(), 2L);
+
+        // The provider rescans while the first partial shipment is still travelling: the chest
+        // physically holds 4 but 2 are spoken for, so only 2 more can be committed.
+        controller.registerSupply(PROVIDER1, Map.of(diamond(), 4L), 1);
+        NetworkController.DispatchCommand second = controller.nextDispatchable();
+        assertNotNull(second);
+        assertEquals(2L, second.amount());
+        controller.recordDispatched(second.orderId(), 2L);
+
+        controller.notifyDelivery(orderId, REQUESTER, diamond(), 4L);
+
+        controller.registerSupply(PROVIDER1, Map.of(diamond(), 4L), 1);
+        controller.placeOrder(diamond(), 4L, REQUESTER2);
+        NetworkController.DispatchCommand followup = controller.nextDispatchable();
+        assertNotNull(followup,
+                "Reservations backing a fully delivered order must not outlive it");
+        assertEquals(4L, followup.amount(),
+                "Delivering every reserved item must return the provider's full stock");
     }
 
     @Test
@@ -617,6 +709,36 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
 
         Map<ItemStack, Long> items = controller.getAllAvailableItems();
         assertEquals(2, items.size());
+    }
+
+    @Test
+    void testSnapshotOrdersReportsQueuedTransitDeliveredAndReservedAmounts() {
+        controller.registerSupply(PROVIDER1, Map.of(diamond(), 10L), 1);
+        UUID orderId = controller.placeOrder(diamond(), 10L, REQUESTER);
+
+        NetworkController.DispatchCommand command = controller.nextDispatchable();
+        assertNotNull(command);
+        assertEquals(10L, command.amount());
+        controller.recordDispatched(orderId, 4L);
+
+        var inProgress = controller.snapshotOrders(10);
+        assertEquals(1, inProgress.size());
+        var snapshot = inProgress.get(0);
+        assertEquals(orderId, snapshot.orderId());
+        assertEquals(6L, snapshot.queued());
+        assertEquals(4L, snapshot.inTransit());
+        assertEquals(0L, snapshot.delivered());
+        assertEquals(10L, snapshot.ordered());
+        assertEquals(10L, snapshot.reserved());
+        assertEquals(List.of(PROVIDER1), snapshot.providers());
+
+        controller.notifyDelivery(orderId, REQUESTER, diamond(), 2L);
+        var afterDelivery = controller.snapshotOrders(10).get(0);
+        assertEquals(6L, afterDelivery.queued());
+        assertEquals(2L, afterDelivery.inTransit());
+        assertEquals(2L, afterDelivery.delivered());
+        assertEquals(10L, afterDelivery.ordered());
+        assertEquals("processing", afterDelivery.stateKey());
     }
 
     // ===== Ingredient chain validation =====

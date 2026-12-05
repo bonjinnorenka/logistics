@@ -3,6 +3,7 @@ package com.logistics.test;
 import com.logistics.core.lib.storage.ItemStorageLookup;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.Registry;
+import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.Bootstrap;
 import org.junit.jupiter.api.BeforeAll;
@@ -51,6 +52,17 @@ public abstract class MinecraftTestEnvironment {
 
             bootstrapped = true;
         }
+    }
+
+    /**
+     * Registry access for codecs that need it (e.g. {@code ItemStack.CODEC}).
+     *
+     * <p>Built from the bootstrapped built-in registries, so a test can serialize an item with its
+     * data components exactly as a live save does.
+     */
+    public static RegistryAccess registries() {
+        bootstrapMinecraft();
+        return RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
     }
 
     /**

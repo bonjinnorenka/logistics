@@ -2,6 +2,8 @@ package com.logistics;
 
 import com.logistics.core.bootstrap.ClientDomainBootstrap;
 import com.logistics.pipe.item.MarkingFluidItem;
+import com.logistics.pipe.network.packet.SyncGatewayScreenPacket;
+import com.logistics.pipe.network.packet.SyncOrderMonitorPacket;
 import com.logistics.pipe.network.packet.SyncRequesterInventoryPacket;
 import com.logistics.pipe.render.PipeBlockEntityRenderer;
 import com.logistics.pipe.screen.ItemFilterScreen;
@@ -58,6 +60,8 @@ public final class LogisticsPipeClient implements ClientDomainBootstrap {
 
         MenuScreens.register(LogisticsPipe.SCREEN.ITEM_FILTER, ItemFilterScreen::new);
         MenuScreens.register(LogisticsPipe.SCREEN.REQUESTER, com.logistics.pipe.screen.RequesterScreen::new);
+        MenuScreens.register(LogisticsPipe.SCREEN.HUB_GATEWAY, com.logistics.pipe.screen.HubGatewayScreen::new);
+        MenuScreens.register(LogisticsPipe.SCREEN.EDGE_GATEWAY, com.logistics.pipe.screen.EdgeGatewayScreen::new);
         MenuScreens.register(LogisticsPipe.SCREEN.SUPPLIER, com.logistics.pipe.screen.SupplierScreen::new);
         MenuScreens.register(LogisticsPipe.SCREEN.FLUID_SUPPLIER, com.logistics.pipe.screen.FluidSupplierScreen::new);
         MenuScreens.register(LogisticsPipe.SCREEN.PROVIDER, com.logistics.pipe.screen.ProviderScreen::new);
@@ -72,12 +76,34 @@ public final class LogisticsPipeClient implements ClientDomainBootstrap {
         MenuScreens.register(LogisticsPipe.SCREEN.CHASSIS_MK5, com.logistics.pipe.screen.ChassisScreen::new);
         MenuScreens.register(LogisticsPipe.SCREEN.ADVANCED_EXTRACTOR, com.logistics.pipe.screen.AdvancedExtractorScreen::new);
         MenuScreens.register(LogisticsPipe.SCREEN.MOD_SINK, com.logistics.pipe.screen.ModSinkScreen::new);
+        MenuScreens.register(LogisticsPipe.SCREEN.ORDER_MONITOR, com.logistics.pipe.screen.OrderMonitorScreen::new);
 
         DebugLog.register("render");
         registerPacketReceivers();
     }
 
     private void registerPacketReceivers() {
+        ClientPlayNetworking.registerGlobalReceiver(SyncGatewayScreenPacket.TYPE, (packet, context) -> {
+            context.client().execute(() -> {
+                if (ClientScreenCompat.currentScreen()
+                        instanceof com.logistics.pipe.screen.HubGatewayScreen hubScreen) {
+                    hubScreen.applySync(packet);
+                } else if (ClientScreenCompat.currentScreen()
+                        instanceof com.logistics.pipe.screen.EdgeGatewayScreen edgeScreen) {
+                    edgeScreen.applySync(packet);
+                }
+            });
+        });
+
+        ClientPlayNetworking.registerGlobalReceiver(SyncOrderMonitorPacket.TYPE, (packet, context) -> {
+            context.client().execute(() -> {
+                if (ClientScreenCompat.currentScreen()
+                        instanceof com.logistics.pipe.screen.OrderMonitorScreen monitorScreen) {
+                    monitorScreen.applySync(packet);
+                }
+            });
+        });
+
         // Sync requester inventory from server
         ClientPlayNetworking.registerGlobalReceiver(SyncRequesterInventoryPacket.TYPE, (packet, context) -> {
             context.client().execute(() -> {

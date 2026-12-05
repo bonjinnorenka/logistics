@@ -3,7 +3,7 @@ package com.logistics.pipe.modules;
 import com.logistics.core.lib.pipe.RoutingModule;
 
 import com.logistics.LogisticsPipe;
-import com.logistics.core.lib.pipe.Module;
+import com.logistics.core.lib.pipe.MenuModule;
 import com.logistics.core.lib.pipe.TickingModule;
 import com.logistics.pipe.network.NetDbg;
 import com.logistics.pipe.network.NetworkRegistry;
@@ -52,7 +52,7 @@ import java.util.function.LongSupplier;
  *
  * <p>Energy: charges {@value #RF_PER_DISPATCH_CYCLE} RF per active supply cycle, drawn through the Power Junction.
  */
-public class SupplierModule implements Module, TickingModule, RoutingModule {
+public class SupplierModule implements MenuModule, TickingModule, RoutingModule {
     /**
      * Supply modes for the Supplier Pipe.
      * Based on LogisticsPipes supply modes.

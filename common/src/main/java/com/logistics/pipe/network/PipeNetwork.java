@@ -41,6 +41,7 @@ public class PipeNetwork implements ILogisticsNetwork {
     private final FluidOrderBook fluidOrderBook;
     private final JobCoordinator jobCoordinator;
     private final SinkResolver sinkResolver;
+    private final Set<BlockPos> fallbackSinks = new LinkedHashSet<>();
 
     // Satellite registry: logical ID → pipe position
     private final Map<String, BlockPos> satellites = new HashMap<>();
@@ -123,6 +124,7 @@ public class PipeNetwork implements ILogisticsNetwork {
         fluidOrderBook.removeSupply(pos);
         fluidOrderBook.cancelOrdersFor(pos);
         sinkResolver.remove(pos);
+        fallbackSinks.remove(pos);
         satellites.entrySet().removeIf(e -> pos.equals(e.getValue()));
     }
 
@@ -160,6 +162,22 @@ public class PipeNetwork implements ILogisticsNetwork {
     @Override
     public void registerSupply(BlockPos pos, Map<IItemKey, Long> items, int priority) {
         controller.registerSupply(pos, items, priority);
+    }
+
+    @Override
+    public void registerSupplyCapabilities(
+            BlockPos pos, Map<IItemKey, SupplyCapability> items, int priority) {
+        controller.registerSupplyCapabilities(pos, items, priority);
+    }
+
+    @Override
+    public Map<IItemKey, SupplyCapability> getSupplyCapabilities() {
+        return controller.getSupplyCapabilities();
+    }
+
+    @Override
+    public java.util.List<com.logistics.core.lib.network.OrderSnapshot> snapshotOrders(int limit) {
+        return controller.snapshotOrders(limit);
     }
 
     @Override
@@ -208,8 +226,18 @@ public class PipeNetwork implements ILogisticsNetwork {
     }
 
     @Override
+    public List<IItemKey> getMissingIngredientsAfterQueuedOrders(IItemKey item, long amount) {
+        return controller.getMissingIngredientsAfterQueuedOrders(item, amount);
+    }
+
+    @Override
     public long getOrderedAmountFor(BlockPos requester, ItemStack stack) {
         return controller.getOrderedAmountFor(requester, ItemStorageLookup.of(stack));
+    }
+
+    @Override
+    public long getUndispatchedOrderAmount(ItemStack stack) {
+        return controller.getUndispatchedOrderAmount(ItemStorageLookup.of(stack));
     }
 
     /**
@@ -395,6 +423,9 @@ public class PipeNetwork implements ILogisticsNetwork {
                             getNetworkIdShort(id), cmd.orderId().toString().substring(0, 8),
                             result.itemsHandled());
                     controller.recordDispatched(cmd.orderId(), result.itemsHandled());
+                    if (worldView != null) {
+                        worldView.orderDispatched(cmd.requester(), cmd.item(), result.itemsHandled(), cmd.orderId());
+                    }
                 } else if (result.isDeferred()) {
                     // Provider temporarily unavailable (e.g. crafter buffer full): skip this
                     // provider for the rest of this tick but leave supply in the table so the
@@ -454,6 +485,84 @@ public class PipeNetwork implements ILogisticsNetwork {
                 fluidOrderBook.removeSupply(cmd.provider());
             }
         }
+    }
+
+
+    @Override
+    public void registerFallbackSink(BlockPos pos) {
+        fallbackSinks.add(pos);
+    }
+
+    @Override
+    public void unregisterFallbackSink(BlockPos pos) {
+        fallbackSinks.remove(pos);
+    }
+
+    @Override
+    public boolean isFallbackSink(BlockPos pos) {
+        return fallbackSinks.contains(pos);
+    }
+
+    @Override
+    public boolean hasFallbackSinks() {
+        return !fallbackSinks.isEmpty();
+    }
+
+    @Override
+    @Nullable
+    public BlockPos findFallbackSinkFor(ItemStack stack, @Nullable BlockPos source) {
+        if (worldView == null) return null;
+        BlockPos best = null;
+        for (BlockPos pos : fallbackSinks) {
+            if (!graph.contains(pos)) continue;
+            if (!worldView.matchesSinkFilter(pos, stack)) continue;
+            if (!worldView.sinkHasRoomFor(pos, stack)) continue;
+            if (best == null || RoutingPreference.among(source, graph::hopDistance).compare(pos, best) < 0) {
+                best = pos;
+            }
+        }
+        if (best != null) return best;
+
+        // Fallback registration is an in-memory republish cache. A restarted or newly split network
+        // can route restored cargo before the gateway's first periodic registration tick, so scan
+        // the graph once in that miss path and rediscover endpoint-backed fallback sinks from the
+        // actual adjacent block instead of treating the network as a dead end.
+        for (BlockPos pos : graph.getNodes()) {
+            if (fallbackSinks.contains(pos)) continue;
+            if (!worldView.hasFallbackSinkHandlerAt(pos, stack)) continue;
+            if (!worldView.sinkHasRoomFor(pos, stack)) continue;
+            if (best == null || RoutingPreference.among(source, graph::hopDistance).compare(pos, best) < 0) {
+                best = pos;
+            }
+        }
+        return best;
+    }
+
+    @Override
+    public boolean hasActiveOrderFor(IItemKey item) {
+        return controller.hasActiveOrderFor(item);
+    }
+
+    @Override
+    public boolean isOrderActive(UUID orderId) {
+        return controller.isOrderActive(orderId);
+    }
+
+    @Override
+    public long getInTransitAmount(UUID orderId) {
+        return controller.getInTransitAmount(orderId);
+    }
+
+    @Override
+    public void restoreInTransitOrder(UUID orderId, IItemKey item, long amount, BlockPos requester,
+            BlockPos provider, com.logistics.core.lib.network.FulfillmentMode fulfillmentMode) {
+        controller.restoreInTransitOrder(orderId, item, amount, requester, provider, fulfillmentMode);
+    }
+
+    @Override
+    public void restoreOrderState(UUID orderId, IItemKey item, long queuedAmount, long inTransitAmount,
+            BlockPos requester, com.logistics.core.lib.network.FulfillmentMode fulfillmentMode) {
+        controller.restoreOrderState(orderId, item, queuedAmount, inTransitAmount, requester, fulfillmentMode);
     }
 
     @Override
@@ -648,6 +757,7 @@ public class PipeNetwork implements ILogisticsNetwork {
         fluidOrderBook.merge(other.fluidOrderBook);
         jobCoordinator.merge(other.jobCoordinator);
         sinkResolver.merge(other.sinkResolver);
+        fallbackSinks.addAll(other.fallbackSinks);
         energySources.addAll(other.energySources);
         other.satellites.forEach((satId, pos) -> {
             BlockPos existing = satellites.get(satId);

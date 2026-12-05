@@ -133,6 +133,8 @@ public final class LogisticsCommandTree {
             configCommands.group(config);
         }
         configCommands.buildInto(root);
+        // Remote gateway operator/recovery commands.
+        root.then(com.logistics.pipe.remote.command.GatewayCommandTree.build());
         return root;
     }
 
