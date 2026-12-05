@@ -1068,7 +1068,11 @@ public class CraftingModule implements MenuModule, TickingModule, RoutingModule,
 
             available -= (int) toSend;
             if (toSend >= entryOrdered) {
-                cancelEntryOrders(ctx, entry);
+                // Do not cancel this entry's ingredient orders here. Ingredients are a shared
+                // fungible pool once inside the autocrafter: parallel queued entries can consume
+                // input that was delivered under a sibling order. If this entry completed while
+                // its own ingredient order was still queued or in flight, that order represents
+                // the replacement input owed to later entries rather than surplus work.
                 queue.remove(0);
                 headChanged = true;
             } else {
