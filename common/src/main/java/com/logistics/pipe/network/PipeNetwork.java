@@ -521,6 +521,20 @@ public class PipeNetwork implements ILogisticsNetwork {
                 best = pos;
             }
         }
+        if (best != null) return best;
+
+        // Fallback registration is an in-memory republish cache. A restarted or newly split network
+        // can route restored cargo before the gateway's first periodic registration tick, so scan
+        // the graph once in that miss path and rediscover endpoint-backed fallback sinks from the
+        // actual adjacent block instead of treating the network as a dead end.
+        for (BlockPos pos : graph.getNodes()) {
+            if (fallbackSinks.contains(pos)) continue;
+            if (!worldView.hasFallbackSinkHandlerAt(pos, stack)) continue;
+            if (!worldView.sinkHasRoomFor(pos, stack)) continue;
+            if (best == null || RoutingPreference.among(source, graph::hopDistance).compare(pos, best) < 0) {
+                best = pos;
+            }
+        }
         return best;
     }
 

@@ -99,6 +99,17 @@ public class MinecraftWorldView implements IWorldView {
     }
 
     @Override
+    public boolean hasFallbackSinkHandlerAt(BlockPos pos, ItemStack stack) {
+        for (Direction direction : Direction.values()) {
+            if (level.getBlockEntity(pos.relative(direction)) instanceof NetworkSinkHandler handler
+                    && handler.acceptsNetworkSink(pos, stack)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @Override
     public boolean sinkHasRoomFor(BlockPos pos, ItemStack stack) {
         if (!(level.getBlockEntity(pos) instanceof PipeBlockEntity pipeEntity)) {
             return false;

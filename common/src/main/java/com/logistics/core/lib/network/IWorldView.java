@@ -50,6 +50,15 @@ public interface IWorldView {
     }
 
     /**
+     * Whether the pipe at {@code pos} is adjacent to a non-pipe fallback sink that accepts
+     * {@code stack}. Used to rediscover endpoint-backed fallback sinks after a network object is
+     * recreated before the endpoint has had its first periodic republish tick.
+     */
+    default boolean hasFallbackSinkHandlerAt(BlockPos pos, net.minecraft.world.item.ItemStack stack) {
+        return false;
+    }
+
+    /**
      * Ask the provider pipe at {@code provider} to extract and dispatch items to {@code requester}.
      * Finds the pipe's modules and calls {@code onDispatch()} on the first module that can fulfill.
      *
