@@ -26,6 +26,26 @@ public final class RemoteGatewayV2GameTestRegistration {
         RemoteGatewayV2GameTestBody.testRequesterReceivesCentrallyCraftedItem(context);
     }
 
+    @GameTest(template = "empty", batch = "remotegatewayv2", timeoutTicks = 500)
+    public static void testExactCentralStockOfTwoChestsCompletesWithoutRestocking(GameTestHelper context) {
+        RemoteGatewayV2GameTestBody.testExactCentralStockOfTwoChestsCompletesWithoutRestocking(context);
+    }
+
+    @GameTest(template = "empty", batch = "remotegatewayv2", timeoutTicks = 500)
+    public static void testExactCentralStockOfTwoUnstackablesCompletesWithoutRestocking(GameTestHelper context) {
+        RemoteGatewayV2GameTestBody.testExactCentralStockOfTwoUnstackablesCompletesWithoutRestocking(context);
+    }
+
+    @GameTest(template = "empty", batch = "remotegatewayv2", timeoutTicks = 500)
+    public static void testExactCentralStockSplitAcrossProvidersCompletesWithoutRestocking(GameTestHelper context) {
+        RemoteGatewayV2GameTestBody.testExactCentralStockSplitAcrossProvidersCompletesWithoutRestocking(context);
+    }
+
+    @GameTest(template = "empty", batch = "remotegatewayv2", timeoutTicks = 500)
+    public static void testExactStockCompletesWhenHubOrdersThroughProviderPipe(GameTestHelper context) {
+        RemoteGatewayV2GameTestBody.testExactStockCompletesWhenHubOrdersThroughProviderPipe(context);
+    }
+
     @GameTest(template = "empty", batch = "remotegatewayv2", timeoutTicks = 600)
     public static void testMixedCentralStockAndCraftingCompletesOrderForTwo(GameTestHelper context) {
         RemoteGatewayV2GameTestBody.testMixedCentralStockAndCraftingCompletesOrderForTwo(context);
@@ -68,5 +88,6 @@ public final class RemoteGatewayV2GameTestRegistration {
     public static void testRemoteOrderSurvivesSimulatedServerRestart(GameTestHelper context) {
         RemoteGatewayV2GameTestBody.testRemoteOrderSurvivesSimulatedServerRestart(context);
     }
+
 
 }

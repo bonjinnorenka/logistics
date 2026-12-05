@@ -20,6 +20,26 @@ public class RemoteGatewayV2GameTest {
         RemoteGatewayV2GameTestBody.testRequesterReceivesCentrallyCraftedItem(context);
     }
 
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 500)
+    public void testExactCentralStockOfTwoChestsCompletesWithoutRestocking(GameTestHelper context) {
+        RemoteGatewayV2GameTestBody.testExactCentralStockOfTwoChestsCompletesWithoutRestocking(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 500)
+    public void testExactCentralStockOfTwoUnstackablesCompletesWithoutRestocking(GameTestHelper context) {
+        RemoteGatewayV2GameTestBody.testExactCentralStockOfTwoUnstackablesCompletesWithoutRestocking(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 500)
+    public void testExactCentralStockSplitAcrossProvidersCompletesWithoutRestocking(GameTestHelper context) {
+        RemoteGatewayV2GameTestBody.testExactCentralStockSplitAcrossProvidersCompletesWithoutRestocking(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 500)
+    public void testExactStockCompletesWhenHubOrdersThroughProviderPipe(GameTestHelper context) {
+        RemoteGatewayV2GameTestBody.testExactStockCompletesWhenHubOrdersThroughProviderPipe(context);
+    }
+
     @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 600)
     public void testMixedCentralStockAndCraftingCompletesOrderForTwo(GameTestHelper context) {
         RemoteGatewayV2GameTestBody.testMixedCentralStockAndCraftingCompletesOrderForTwo(context);
@@ -62,5 +82,6 @@ public class RemoteGatewayV2GameTest {
     public void testRemoteOrderSurvivesSimulatedServerRestart(GameTestHelper context) {
         RemoteGatewayV2GameTestBody.testRemoteOrderSurvivesSimulatedServerRestart(context);
     }
+
 
 }

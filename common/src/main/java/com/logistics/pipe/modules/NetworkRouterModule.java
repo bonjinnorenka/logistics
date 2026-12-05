@@ -91,6 +91,8 @@ public class NetworkRouterModule implements Module, RoutingModule {
         }
 
         if (item.getDestination().equals(ctx.pos())) {
+            Direction terminalFace = orderedDeliveryTerminalFace(ctx, item, options);
+            if (terminalFace != null) return RoutePlan.reroute(terminalFace);
             if (item.isFallbackSinkDelivery() && network.isFallbackSink(ctx.pos())) {
                 Direction sinkFace = fallbackSinkFace(ctx, item, options);
                 if (sinkFace != null) return RoutePlan.reroute(sinkFace);
@@ -171,6 +173,20 @@ public class NetworkRouterModule implements Module, RoutingModule {
         return true;
     }
 
+
+    /** Direction toward an adjacent block explicitly waiting for this ordered delivery, if any. */
+    @Nullable
+    private static Direction orderedDeliveryTerminalFace(PipeContext ctx, TravelingItem item, List<Direction> options) {
+        for (Direction direction : options) {
+            if (ctx.world().getBlockEntity(ctx.pos().relative(direction))
+                    instanceof com.logistics.core.lib.network.NetworkDeliveryTerminal terminal
+                    && terminal.acceptsNetworkDelivery(ctx.pos(), item.getStack())
+                    && terminal.hasRoomForNetworkDelivery(ctx.pos(), item.getStack())) {
+                return direction;
+            }
+        }
+        return null;
+    }
 
     /** Direction toward an adjacent non-pipe fallback sink, when this pipe is only its graph endpoint. */
     @Nullable

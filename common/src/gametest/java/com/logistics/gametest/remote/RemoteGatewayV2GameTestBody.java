@@ -85,6 +85,7 @@ public final class RemoteGatewayV2GameTestBody {
         return (ChestBlockEntity) context.getBlockEntity(pos);
     }
 
+
     private static void fillChest(GameTestHelper context, BlockPos pos, Item item, int amount) {
         ChestBlockEntity chest = chest(context, pos);
         int remaining = amount;
@@ -242,6 +243,7 @@ public final class RemoteGatewayV2GameTestBody {
         fillChest(context, source, item, amount);
     }
 
+
     /** Put a one-ingredient crafting pipe onto the central network branch north of its hub pipe. */
     private static void addCentralCrafter(GameTestHelper context) {
         BlockPos craftingPipe = new BlockPos(2, Y, 1);
@@ -280,6 +282,162 @@ public final class RemoteGatewayV2GameTestBody {
                     () -> "central crafting capability was never proxied into the branch network");
         });
     }
+
+    /** P1-B reproduction: two centrally stocked unstackable items must both reach the branch requester. */
+    public static void testExactCentralStockOfTwoUnstackablesCompletesWithoutRestocking(GameTestHelper context) {
+        placeCorePair(context);
+        placeConsumerChain(context, false);
+        context.runAfterDelay(4, () -> {
+            // Match the player's physical setup exactly: two individual unstackable items in separate
+            // inventory slots, not one stack of two. Exact-stock extraction must cross slot boundaries.
+            chest(context, CENTRAL_CHEST).setItem(0, new ItemStack(Items.WHITE_SHULKER_BOX, 1));
+            chest(context, CENTRAL_CHEST).setItem(1, new ItemStack(Items.WHITE_SHULKER_BOX, 1));
+            HubGatewayBlockEntity hub = (HubGatewayBlockEntity) context.getBlockEntity(HUB);
+            EdgeGatewayBlockEntity edge = (EdgeGatewayBlockEntity) context.getBlockEntity(EDGE);
+            hub.setPairId(pairId(context));
+            edge.setPairId(pairId(context));
+            poll(context, new int[]{0}, () -> {
+                PipeNetwork branch = networkAt(context, EDGE_PIPE);
+                return branch != null && branch.getAvailableAmount(new ItemStack(Items.WHITE_SHULKER_BOX)) >= 2;
+            }, () -> {
+            module(context, EDGE_CONSUMER_PIPE, RequesterModule.class)
+                    .requestItem(pipeContext(context, EDGE_CONSUMER_PIPE), new ItemStack(Items.WHITE_SHULKER_BOX), 2);
+            int[] stable = {0};
+            poll(context, new int[]{0}, () -> {
+                if (count(context, EDGE_CONSUMER_CHEST, Items.WHITE_SHULKER_BOX) == 2
+                        && count(context, CENTRAL_CHEST, Items.WHITE_SHULKER_BOX) == 0) stable[0]++;
+                else stable[0] = 0;
+                return stable[0] >= 40;
+            }, () -> finish(context), () -> "exact central stock did not complete without restocking: delivered="
+                    + count(context, EDGE_CONSUMER_CHEST, Items.WHITE_SHULKER_BOX)
+                    + ", central=" + count(context, CENTRAL_CHEST, Items.WHITE_SHULKER_BOX));
+            }, () -> "separate-slot central stock was never proxied into the branch network");
+        });
+    }
+
+    /** P1-B reproduction: two centrally stocked chest items must both reach the branch requester. */
+    public static void testExactCentralStockOfTwoChestsCompletesWithoutRestocking(GameTestHelper context) {
+        placeCorePair(context);
+        placeConsumerChain(context, false);
+        context.runAfterDelay(4, () -> {
+            // Match the player's physical setup exactly: two individual chest items in separate
+            // inventory slots, not one stack of two. Exact-stock extraction must cross slot boundaries.
+            chest(context, CENTRAL_CHEST).setItem(0, new ItemStack(Items.CHEST, 1));
+            chest(context, CENTRAL_CHEST).setItem(1, new ItemStack(Items.CHEST, 1));
+            HubGatewayBlockEntity hub = (HubGatewayBlockEntity) context.getBlockEntity(HUB);
+            EdgeGatewayBlockEntity edge = (EdgeGatewayBlockEntity) context.getBlockEntity(EDGE);
+            hub.setPairId(pairId(context));
+            edge.setPairId(pairId(context));
+            poll(context, new int[]{0}, () -> {
+                PipeNetwork branch = networkAt(context, EDGE_PIPE);
+                return branch != null && branch.getAvailableAmount(new ItemStack(Items.CHEST)) >= 2;
+            }, () -> {
+            module(context, EDGE_CONSUMER_PIPE, RequesterModule.class)
+                    .requestItem(pipeContext(context, EDGE_CONSUMER_PIPE), new ItemStack(Items.CHEST), 2);
+            int[] stable = {0};
+            poll(context, new int[]{0}, () -> {
+                if (count(context, EDGE_CONSUMER_CHEST, Items.CHEST) == 2
+                        && count(context, CENTRAL_CHEST, Items.CHEST) == 0) stable[0]++;
+                else stable[0] = 0;
+                return stable[0] >= 40;
+            }, () -> finish(context), () -> "exact central stock did not complete without restocking: delivered="
+                    + count(context, EDGE_CONSUMER_CHEST, Items.CHEST)
+                    + ", central=" + count(context, CENTRAL_CHEST, Items.CHEST));
+            }, () -> "separate-slot central stock was never proxied into the branch network");
+        });
+    }
+
+    /** P1-B matrix case: exact stock split across two independent central Providers. */
+    public static void testExactCentralStockSplitAcrossProvidersCompletesWithoutRestocking(GameTestHelper context) {
+        placeCorePair(context);
+        placeConsumerChain(context, false);
+
+        BlockPos providerB = new BlockPos(1, Y, 1);
+        BlockPos chestB = new BlockPos(1, Y, 2);
+        context.setBlock(providerB, LogisticsPipe.BLOCK.PROVIDER_LOGISTICS_PIPE);
+        context.setBlock(chestB, Blocks.CHEST);
+
+        context.runAfterDelay(4, () -> {
+            chest(context, CENTRAL_CHEST).setItem(0, new ItemStack(Items.CHEST, 1));
+            chest(context, chestB).setItem(0, new ItemStack(Items.CHEST, 1));
+            HubGatewayBlockEntity hub = (HubGatewayBlockEntity) context.getBlockEntity(HUB);
+            EdgeGatewayBlockEntity edge = (EdgeGatewayBlockEntity) context.getBlockEntity(EDGE);
+            hub.setPairId(pairId(context));
+            edge.setPairId(pairId(context));
+            poll(context, new int[]{0}, () -> {
+                PipeNetwork branch = networkAt(context, EDGE_PIPE);
+                return branch != null && branch.getAvailableAmount(new ItemStack(Items.CHEST)) >= 2;
+            }, () -> {
+                module(context, EDGE_CONSUMER_PIPE, RequesterModule.class)
+                        .requestItem(pipeContext(context, EDGE_CONSUMER_PIPE), new ItemStack(Items.CHEST), 2);
+                int[] stable = {0};
+                poll(context, new int[]{0}, () -> {
+                    if (count(context, EDGE_CONSUMER_CHEST, Items.CHEST) == 2
+                            && count(context, CENTRAL_CHEST, Items.CHEST) == 0
+                            && count(context, chestB, Items.CHEST) == 0) stable[0]++;
+                    else stable[0] = 0;
+                    return stable[0] >= 40;
+                }, () -> finish(context), () -> "split exact central stock did not complete: delivered="
+                        + count(context, EDGE_CONSUMER_CHEST, Items.CHEST)
+                        + ", centralA=" + count(context, CENTRAL_CHEST, Items.CHEST)
+                        + ", centralB=" + count(context, chestB, Items.CHEST));
+            }, () -> "split central stock was never proxied into the branch network");
+        });
+    }
+
+    /** P1-B layout case: the pipe through which the hub orders is itself the Provider holding the stock. */
+    public static void testExactStockCompletesWhenHubOrdersThroughProviderPipe(GameTestHelper context) {
+        placeCorePair(context);
+        placeConsumerChain(context, false);
+
+        // Real central networks do not reserve a special delivery pipe beside the hub. Replace the
+        // hub's neighbour with the very Provider pipe that exposes the stock, as in a normal compact
+        // Home installation; the adjacent chest holds two individual chest items.
+        context.setBlock(CENTRAL_REQUESTER, LogisticsPipe.BLOCK.PROVIDER_LOGISTICS_PIPE);
+        BlockPos stockChest = new BlockPos(2, Y, 1);
+        context.setBlock(stockChest, Blocks.CHEST);
+
+        context.runAfterDelay(4, () -> {
+            chest(context, stockChest).setItem(0, new ItemStack(Items.CHEST, 1));
+            chest(context, stockChest).setItem(1, new ItemStack(Items.CHEST, 1));
+            HubGatewayBlockEntity hub = (HubGatewayBlockEntity) context.getBlockEntity(HUB);
+            EdgeGatewayBlockEntity edge = (EdgeGatewayBlockEntity) context.getBlockEntity(EDGE);
+            hub.setPairId(pairId(context));
+            edge.setPairId(pairId(context));
+            poll(context, new int[]{0}, () -> {
+                PipeNetwork branch = networkAt(context, EDGE_PIPE);
+                return branch != null && branch.getAvailableAmount(new ItemStack(Items.CHEST)) >= 2;
+            }, () -> {
+                module(context, EDGE_CONSUMER_PIPE, RequesterModule.class)
+                        .requestItem(pipeContext(context, EDGE_CONSUMER_PIPE), new ItemStack(Items.CHEST), 2);
+                context.runAfterDelay(180, () -> {
+                    if (count(context, EDGE_CONSUMER_CHEST, Items.CHEST) >= 2) return;
+                    PipeNetwork central = networkAt(context, CENTRAL_REQUESTER);
+                    PipeNetwork branch = networkAt(context, EDGE_PIPE);
+                    String detail = "delivered=" + count(context, EDGE_CONSUMER_CHEST, Items.CHEST)
+                            + ", centralChest=" + count(context, stockChest, Items.CHEST)
+                            + ", hubOrderSlots=" + componentContents(hub.orderSlots())
+                            + ", hubDepositSlots=" + componentContents(hub.depositSlots())
+                            + ", hubOrders=" + remoteOrderSummary(hub)
+                            + ", centralQueued=" + (central == null ? -1 : central.getUndispatchedOrderAmount(new ItemStack(Items.CHEST)))
+                            + ", branchQueued=" + (branch == null ? -1 : branch.getUndispatchedOrderAmount(new ItemStack(Items.CHEST)))
+                            + ", centralAvail=" + (central == null ? -1 : central.getAvailableAmount(new ItemStack(Items.CHEST)))
+                            + ", branchAvail=" + (branch == null ? -1 : branch.getAvailableAmount(new ItemStack(Items.CHEST)));
+                    context.fail("provider-neighbour exact order stalled: " + detail);
+                });
+                int[] stable = {0};
+                poll(context, new int[]{0}, () -> {
+                    if (count(context, EDGE_CONSUMER_CHEST, Items.CHEST) == 2
+                            && count(context, stockChest, Items.CHEST) == 0) stable[0]++;
+                    else stable[0] = 0;
+                    return stable[0] >= 40;
+                }, () -> finish(context), () -> "exact stock through the hub's provider neighbour did not complete: delivered="
+                        + count(context, EDGE_CONSUMER_CHEST, Items.CHEST)
+                        + ", central=" + count(context, stockChest, Items.CHEST));
+            }, () -> "provider-neighbour central stock was never proxied into the branch network");
+        });
+    }
+
     /** P1-A reproduction: one real crafting table plus central crafting must satisfy an order for two. */
     public static void testMixedCentralStockAndCraftingCompletesOrderForTwo(GameTestHelper context) {
         placeCorePair(context);
@@ -547,6 +705,7 @@ public final class RemoteGatewayV2GameTestBody {
                         }), () -> "central provider never dispatched the requested diamonds")));
     }
 
+
     /**
      * A11: ordinary extractor overflow is held in gateway buffers while the centre has no room,
      * remains held when room appears but power is unavailable, and is retried safely afterwards.
@@ -614,6 +773,7 @@ public final class RemoteGatewayV2GameTestBody {
             }, () -> "gateway-buffered extractor output never reached the central sink after room and power returned");
         });
     }
+
 
     /** Count an item in a chest that lives outside the GameTest structure dimension. */
     private static int count(net.minecraft.server.level.ServerLevel level, BlockPos pos, Item item) {
@@ -705,6 +865,7 @@ public final class RemoteGatewayV2GameTestBody {
         });
     }
 
+
     /**
      * A13/A14: simulate a server restart by discarding every in-memory network and letting the same
      * loaded pipes form fresh ones. Persisted cargo, delivery ids, edge forwarding debt and requester
@@ -777,5 +938,6 @@ public final class RemoteGatewayV2GameTestBody {
                                     () -> "the hub never restored the original central order accounting after restart");
                         }), () -> "the first 16 central diamonds were never dispatched before the restart")));
     }
+
 
 }

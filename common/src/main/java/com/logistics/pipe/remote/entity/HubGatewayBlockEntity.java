@@ -31,7 +31,8 @@ import net.minecraft.world.level.block.state.BlockState;
  * over-delivery cannot make the hub push unordered items at a branch.
  */
 public class HubGatewayBlockEntity extends AbstractGatewayBlockEntity
-        implements com.logistics.core.lib.network.NetworkOrderDispatchObserver {
+        implements com.logistics.core.lib.network.NetworkOrderDispatchObserver,
+        com.logistics.core.lib.network.NetworkDeliveryTerminal {
 
     /** How many received slots to try to drain per tick, so one busy slot cannot starve the rest. */
     private static final int DRAIN_PER_TICK = 9;
@@ -129,6 +130,23 @@ public class HubGatewayBlockEntity extends AbstractGatewayBlockEntity
         orders.recordArrivedAtHub(key, inserted);
         markDirtyAndSync();
         return inserted;
+    }
+
+    /**
+     * Ordered goods routed to the neighbouring pipe are owed to this hub. This terminal marker lets
+     * the network router choose the hub face deliberately; without it arrival at the pipe degenerates
+     * into ordinary random routing and some packets re-enter the network or the provider inventory.
+     */
+    @Override
+    public boolean acceptsNetworkDelivery(BlockPos pipePos, ItemStack stack) {
+        if (stack.isEmpty() || pipePos.distManhattan(worldPosition) != 1) return false;
+        return orders.outstandingAtHubFor(ItemStorageLookup.of(stack)) > 0;
+    }
+
+    @Override
+    public boolean hasRoomForNetworkDelivery(BlockPos pipePos, ItemStack stack) {
+        if (!acceptsNetworkDelivery(pipePos, stack)) return false;
+        return orderSlotStorage.insert(ItemStorageLookup.of(stack), stack.getCount(), true) >= stack.getCount();
     }
 
     /**
