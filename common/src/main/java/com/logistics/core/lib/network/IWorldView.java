@@ -79,6 +79,12 @@ public interface IWorldView {
     }
 
     /**
+     * Notify any non-pipe logistics endpoint adjacent to {@code requester} that part of an order has
+     * been committed to a provider queue or travelling cargo. Default no-op for fake world views.
+     */
+    default void orderDispatched(BlockPos requester, IItemKey item, long amount, UUID orderId) {}
+
+    /**
      * Check if this is a client-side world.
      */
     boolean isClientSide();

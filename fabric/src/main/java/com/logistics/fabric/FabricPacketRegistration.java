@@ -8,9 +8,12 @@ import com.logistics.power.engine.reaction.ReactionRecipeSyncPacket;
 import com.logistics.core.lib.platform.ServerNetworking;
 import com.logistics.pipe.network.packet.ClickFluidSupplierGaugePacket;
 import com.logistics.pipe.network.packet.OpenChassisSlotPacket;
+import com.logistics.pipe.network.packet.GatewayActionPacket;
 import com.logistics.pipe.network.packet.RequestItemPacket;
 import com.logistics.pipe.network.packet.SetFluidSupplierPacket;
 import com.logistics.pipe.network.packet.SetSatelliteIdPacket;
+import com.logistics.pipe.network.packet.SyncGatewayScreenPacket;
+import com.logistics.pipe.network.packet.SyncOrderMonitorPacket;
 import com.logistics.pipe.network.packet.SyncRequesterInventoryPacket;
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
@@ -40,6 +43,10 @@ public final class FabricPacketRegistration {
         ServerPlayNetworking.registerGlobalReceiver(ClickFluidSupplierGaugePacket.TYPE,
                 (packet, context) -> context.server().execute(() -> packet.handle(context.player())));
 
+        PayloadTypeRegistry.playC2S().register(GatewayActionPacket.TYPE, GatewayActionPacket.CODEC);
+        ServerPlayNetworking.registerGlobalReceiver(GatewayActionPacket.TYPE,
+                (packet, context) -> context.server().execute(() -> packet.handle(context.player())));
+
         PayloadTypeRegistry.playC2S().register(OpenChassisSlotPacket.TYPE, OpenChassisSlotPacket.CODEC);
         ServerPlayNetworking.registerGlobalReceiver(OpenChassisSlotPacket.TYPE,
                 (packet, context) -> context.server().execute(() -> packet.handle(context.player())));
@@ -51,6 +58,8 @@ public final class FabricPacketRegistration {
 
         // Clientbound packets (type registration only; receiver registered in LogisticsPipeClient)
         PayloadTypeRegistry.playS2C().register(SyncRequesterInventoryPacket.TYPE, SyncRequesterInventoryPacket.CODEC);
+        PayloadTypeRegistry.playS2C().register(SyncGatewayScreenPacket.TYPE, SyncGatewayScreenPacket.CODEC);
+        PayloadTypeRegistry.playS2C().register(SyncOrderMonitorPacket.TYPE, SyncOrderMonitorPacket.CODEC);
         PayloadTypeRegistry.playS2C().register(
                 SyncFabricatorOutputsPacket.TYPE, SyncFabricatorOutputsPacket.CODEC);
         PayloadTypeRegistry.playS2C().register(

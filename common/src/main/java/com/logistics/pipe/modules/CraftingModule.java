@@ -9,7 +9,7 @@ import com.logistics.core.lib.pipe.TransferHandlerModule;
 import com.logistics.LogisticsPipe;
 import com.logistics.pipe.network.NetDbg;
 import com.logistics.core.lib.pipe.*;
-import com.logistics.core.lib.pipe.Module;
+import com.logistics.core.lib.pipe.MenuModule;
 import com.logistics.pipe.network.CraftBatchingService;
 import com.logistics.core.lib.network.CrafterBufferState;
 import com.logistics.core.lib.network.CrafterSnapshot;
@@ -70,7 +70,7 @@ import java.util.UUID;
  * ingredient orders for all queued entries are placed immediately so materials arrive in
  * parallel rather than serially.
  */
-public class CraftingModule implements Module, TickingModule, RoutingModule, DispatchableModule, TransferHandlerModule {
+public class CraftingModule implements MenuModule, TickingModule, RoutingModule, DispatchableModule, TransferHandlerModule {
     // Energy cost per item dispatched (drawn through the Power Junction).
     private static final long RF_PER_ITEM = 20;
 

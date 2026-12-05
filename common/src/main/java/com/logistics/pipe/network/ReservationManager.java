@@ -172,6 +172,26 @@ public class ReservationManager {
 
     // ===== Query =====
 
+    /** Active reserved amount backing one order, across every provider. */
+    public long amountForOrder(UUID orderId) {
+        long total = 0;
+        for (ItemReservation res : byId.values()) {
+            if (res.orderId.equals(orderId) && res.state.isActive()) total += res.amount;
+        }
+        return total;
+    }
+
+    /** Provider positions backing one order, in first-seen order. */
+    public List<BlockPos> providersForOrder(UUID orderId) {
+        List<BlockPos> result = new ArrayList<>();
+        for (ItemReservation res : byId.values()) {
+            if (res.orderId.equals(orderId) && res.state.isActive() && !result.contains(res.provider)) {
+                result.add(res.provider);
+            }
+        }
+        return result;
+    }
+
     /**
      * Return all reservations (in any state) for a given provider, for diagnostics.
      */

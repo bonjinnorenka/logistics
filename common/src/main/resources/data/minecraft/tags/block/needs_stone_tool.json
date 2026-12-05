@@ -28,6 +28,8 @@
     "logistics:power/basic_battery",
     "logistics:power/conductive_battery",
     "logistics:power/resonant_battery",
-    "logistics:power/deep_battery"
+    "logistics:power/deep_battery",
+    "logistics:pipe/hub_gateway",
+    "logistics:pipe/edge_gateway"
   ]
 }

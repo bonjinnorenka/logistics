@@ -8,6 +8,7 @@ import com.logistics.core.lib.pipe.RoutingModule;
 import com.logistics.pipe.network.NetDbg;
 import com.logistics.core.lib.pipe.Module;
 import com.logistics.core.lib.network.ILogisticsNetwork;
+import com.logistics.core.lib.network.NetworkSinkHandler;
 import com.logistics.core.lib.network.StrayClaim;
 import com.logistics.core.lib.pipe.Deliveries;
 import com.logistics.core.lib.pipe.PipeContext;
@@ -89,7 +90,15 @@ public class NetworkRouterModule implements Module, RoutingModule {
             }
         }
 
-        if (item.getDestination().equals(ctx.pos())) return RoutePlan.pass();
+        if (item.getDestination().equals(ctx.pos())) {
+            Direction terminalFace = orderedDeliveryTerminalFace(ctx, item, options);
+            if (terminalFace != null) return RoutePlan.reroute(terminalFace);
+            if (item.isFallbackSinkDelivery() && network.isFallbackSink(ctx.pos())) {
+                Direction sinkFace = fallbackSinkFace(ctx, item, options);
+                if (sinkFace != null) return RoutePlan.reroute(sinkFace);
+            }
+            return RoutePlan.pass();
+        }
 
         Direction nextHop = network.getNextHop(ctx.pos(), item.getDestination());
         if (nextHop != null && options.contains(nextHop)) {
@@ -103,6 +112,23 @@ public class NetworkRouterModule implements Module, RoutingModule {
         BlockPos unreachable = item.getDestination();
         NetDbg.out("[NetworkRouter @ {}] No valid hop for {} → {} (nextHop={}, options={}), re-homing",
                 ctx.pos(), item.getStack().getItem(), unreachable, nextHop, options);
+
+        // Remote-order cargo is already owed to a player-visible order. A transiently missing route
+        // (for example while a newly placed requester pipe is still being added to the graph) must
+        // not cancel that order and turn the cargo into ordinary stock. Send it back to the gateway
+        // fallback sink with the same delivery id instead; the edge can reinject it when the route
+        // appears. Ordinary cargo keeps the existing abandon-and-rehome behaviour below.
+        if (item.isRemoteOrderDelivery()) {
+            BlockPos fallback = network.findFallbackSinkFor(item.getStack(), ctx.pos());
+            if (fallback != null && !fallback.equals(unreachable)) {
+                item.setDestination(fallback);
+                item.markFallbackSinkDelivery();
+                item.resetTtl();
+                Direction retry = network.getNextHop(ctx.pos(), fallback);
+                if (retry != null && options.contains(retry)) return RoutePlan.reroute(retry);
+            }
+        }
+
         Deliveries.abandon(network, item);
         if (assignDestination(ctx, network, item, unreachable)) {
             Direction retry = network.getNextHop(ctx.pos(), item.getDestination());
@@ -136,6 +162,20 @@ public class NetworkRouterModule implements Module, RoutingModule {
                         ctx.pos(), sink, item.getStack().getItem());
                 return true;
             }
+
+            // Remote-order cargo must never be attracted back into the gateway that supplied it.
+            // Once it enters the requester inventory the TravelingItem metadata disappears, so the
+            // same physical item can be exported later after genuine local use or processing.
+            if (!item.isRemoteOrderDelivery()) {
+                BlockPos fallback = network.findFallbackSinkFor(item.getStack(), ctx.pos());
+                if (fallback != null) {
+                    item.setDestination(fallback);
+                    item.markFallbackSinkDelivery();
+                    NetDbg.out("[NetworkRouter @ {}] Assigned fallback destination {} for {}",
+                            ctx.pos(), fallback, item.getStack().getItem());
+                    return true;
+                }
+            }
         }
 
         StrayClaim claim = network.claimStrayDelivery(item.getStack(), ctx.pos(), exclude);
@@ -150,4 +190,30 @@ public class NetworkRouterModule implements Module, RoutingModule {
         return true;
     }
 
+
+    /** Direction toward an adjacent block explicitly waiting for this ordered delivery, if any. */
+    @Nullable
+    private static Direction orderedDeliveryTerminalFace(PipeContext ctx, TravelingItem item, List<Direction> options) {
+        for (Direction direction : options) {
+            if (ctx.world().getBlockEntity(ctx.pos().relative(direction))
+                    instanceof com.logistics.core.lib.network.NetworkDeliveryTerminal terminal
+                    && terminal.acceptsNetworkDelivery(ctx.pos(), item.getStack())
+                    && terminal.hasRoomForNetworkDelivery(ctx.pos(), item.getStack())) {
+                return direction;
+            }
+        }
+        return null;
+    }
+
+    /** Direction toward an adjacent non-pipe fallback sink, when this pipe is only its graph endpoint. */
+    @Nullable
+    private static Direction fallbackSinkFace(PipeContext ctx, TravelingItem item, List<Direction> options) {
+        for (Direction direction : options) {
+            if (ctx.world().getBlockEntity(ctx.pos().relative(direction)) instanceof NetworkSinkHandler handler
+                    && handler.acceptsNetworkSink(ctx.pos(), item.getStack())) {
+                return direction;
+            }
+        }
+        return null;
+    }
 }

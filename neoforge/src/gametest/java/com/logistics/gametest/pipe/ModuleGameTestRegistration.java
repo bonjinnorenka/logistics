@@ -186,4 +186,19 @@ public final class ModuleGameTestRegistration {
     public static void testChassisDropsModulesOnNonPlayerBreak(GameTestHelper context) {
         ModuleGameTestBody.testChassisDropsModulesOnNonPlayerBreak(context);
     }
+    @GameTest(template = "empty", batch = "module", timeoutTicks = 100)
+    public static void testEmptyHandUseOpensPipeMenus(GameTestHelper context) {
+        ModuleGameTestBody.testEmptyHandUseOpensPipeMenus(context);
+    }
+
+    @GameTest(template = "empty", batch = "module", timeoutTicks = 60)
+    public static void testHeldBlockStillPlacesAgainstPipe(GameTestHelper context) {
+        ModuleGameTestBody.testHeldBlockStillPlacesAgainstPipe(context);
+    }
+
+    @GameTest(template = "empty", batch = "module", timeoutTicks = 80)
+    public static void testWrenchUseAndDirectionPipeAreUnchanged(GameTestHelper context) {
+        ModuleGameTestBody.testWrenchUseAndDirectionPipeAreUnchanged(context);
+    }
+
 }

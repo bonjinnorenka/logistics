@@ -178,4 +178,19 @@ public class ModuleGameTest {
     public void testChassisDropsModulesOnNonPlayerBreak(GameTestHelper context) {
         ModuleGameTestBody.testChassisDropsModulesOnNonPlayerBreak(context);
     }
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 100)
+    public void testEmptyHandUseOpensPipeMenus(GameTestHelper context) {
+        ModuleGameTestBody.testEmptyHandUseOpensPipeMenus(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 60)
+    public void testHeldBlockStillPlacesAgainstPipe(GameTestHelper context) {
+        ModuleGameTestBody.testHeldBlockStillPlacesAgainstPipe(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 80)
+    public void testWrenchUseAndDirectionPipeAreUnchanged(GameTestHelper context) {
+        ModuleGameTestBody.testWrenchUseAndDirectionPipeAreUnchanged(context);
+    }
+
 }

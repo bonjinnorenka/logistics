@@ -56,17 +56,26 @@ public class TravelingItem {
                     Codec.FLOAT.optionalFieldOf("progress", 0.0f).forGetter(t -> t.progress),
                     Codec.BOOL.optionalFieldOf("routed", false).forGetter(t -> t.routed),
                     BlockPos.CODEC.optionalFieldOf("destination").forGetter(t -> java.util.Optional.ofNullable(t.destination)),
-                    Codec.INT.optionalFieldOf("ttl", ITEM_TTL).forGetter(t -> t.remainingTtl))
+                    Codec.INT.optionalFieldOf("ttl", ITEM_TTL).forGetter(t -> t.remainingTtl),
+                    Codec.BOOL.optionalFieldOf("remoteOrderDelivery", false).forGetter(t -> t.remoteOrderDelivery),
+                    Codec.BOOL.optionalFieldOf("fallbackSinkDelivery", false).forGetter(t -> t.fallbackSinkDelivery),
+                    Codec.STRING.xmap(java.util.UUID::fromString, java.util.UUID::toString)
+                            .optionalFieldOf("deliveryId")
+                            .forGetter(t -> java.util.Optional.ofNullable(t.deliveryId)))
             .apply(instance, TravelingItem::fromCodec));
 
     private static TravelingItem fromCodec(
             ItemStack stack, Direction direction, float speed, float progress, boolean routed,
-            java.util.Optional<BlockPos> destination, int remainingTtl) {
+            java.util.Optional<BlockPos> destination, int remainingTtl, boolean remoteOrderDelivery,
+            boolean fallbackSinkDelivery, java.util.Optional<java.util.UUID> deliveryId) {
         TravelingItem item = new TravelingItem(stack, direction, speed);
         item.progress = progress;
         item.routed = routed;
         item.destination = destination.orElse(null);
         item.remainingTtl = remainingTtl;
+        item.remoteOrderDelivery = remoteOrderDelivery;
+        item.fallbackSinkDelivery = fallbackSinkDelivery;
+        item.deliveryId = deliveryId.orElse(null);
         return item;
     }
 
@@ -77,8 +86,17 @@ public class TravelingItem {
     private boolean routed; // True once the item has been routed at the center
     @Nullable private BlockPos destination; // Optional destination for network routing
     private int remainingTtl = ITEM_TTL; // Ticks remaining before destination is cleared (serialized)
-    // Not serialized — lost on chunk reload; notifyDelivery accounting is best-effort
+    // Serialized so an unloaded chunk can resume the same in-flight accounting in the same server
+    // session. A full restart still rebuilds network order books independently of this id.
     @Nullable private UUID deliveryId;
+    /**
+     * Whether this packet is cargo already supplied through a remote gateway for a local order.
+     * The flag lives only while the stack is a TravelingItem: once it enters the requester's
+     * inventory it becomes ordinary stock again and may later be exported like any other item.
+     */
+    private boolean remoteOrderDelivery;
+    /** Whether {@code destination} denotes a fallback sink endpoint rather than an order/requester. */
+    private boolean fallbackSinkDelivery;
 
     public TravelingItem(ItemStack stack, Direction direction, float speed) {
         this.stack = stack.copy();
@@ -220,7 +238,7 @@ public class TravelingItem {
     /**
      * Delivery tracking ID. When non-null, PipeRuntime calls network.notifyDelivery() when
      * this item is physically inserted into an inventory.
-     * Not serialized — lost on chunk reload; orderedForRequester will drift but remains bounded.
+     * Serialized with the traveling item so same-session chunk reloads preserve accounting.
      */
     @Nullable
     public UUID getDeliveryId() {
@@ -229,5 +247,27 @@ public class TravelingItem {
 
     public void setDeliveryId(@Nullable UUID deliveryId) {
         this.deliveryId = deliveryId;
+    }
+
+    /** Mark this packet as remote-order cargo that must not be attracted back to a gateway sink. */
+    public void markRemoteOrderDelivery() {
+        this.remoteOrderDelivery = true;
+    }
+
+    public boolean isRemoteOrderDelivery() {
+        return remoteOrderDelivery;
+    }
+
+    /** Mark that this packet's destination was chosen as a non-pipe fallback sink endpoint. */
+    public void markFallbackSinkDelivery() {
+        this.fallbackSinkDelivery = true;
+    }
+
+    public boolean isFallbackSinkDelivery() {
+        return fallbackSinkDelivery;
+    }
+
+    public void clearFallbackSinkDelivery() {
+        this.fallbackSinkDelivery = false;
     }
 }

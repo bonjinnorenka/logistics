@@ -3,7 +3,7 @@ package com.logistics.pipe.modules;
 import com.logistics.core.lib.pipe.RoutingModule;
 
 import com.logistics.pipe.network.NetDbg;
-import com.logistics.core.lib.pipe.Module;
+import com.logistics.core.lib.pipe.MenuModule;
 import com.logistics.core.lib.pipe.PipeContext;
 import com.logistics.core.lib.pipe.PipeHud;
 import com.logistics.core.lib.pipe.TickingModule;
@@ -32,7 +32,7 @@ import java.util.List;
  * <p>When items destined for this pipe arrive, the module redirects them into the
  * adjacent machine inventory.
  */
-public class SatelliteModule implements Module, TickingModule, RoutingModule {
+public class SatelliteModule implements MenuModule, TickingModule, RoutingModule {
     public static final String KEY_ID = "satellite_id";
     private static final String TICKS_KEY = "sync_ticks";
     private static final String SINK_DIR_KEY = "sink_dir";

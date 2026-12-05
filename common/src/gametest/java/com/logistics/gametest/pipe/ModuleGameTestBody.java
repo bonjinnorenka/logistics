@@ -1,6 +1,8 @@
 package com.logistics.gametest.pipe;
 
+import com.logistics.LogisticsCore;
 import com.logistics.LogisticsPipe;
+import com.logistics.gametest.GameTestPlayers;
 import com.logistics.core.lib.compat.NbtCompat;
 import com.logistics.core.lib.energy.IEnergyStorage;
 import com.logistics.pipe.block.entity.PowerJunctionBlockEntity;
@@ -19,6 +21,9 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -27,6 +32,8 @@ import net.minecraft.world.Container;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.Vec3;
 
 import java.util.List;
 
@@ -759,4 +766,139 @@ public class ModuleGameTestBody {
 
         context.succeed();
     }
+
+    private record MenuPipeCase(net.minecraft.world.level.block.Block block, Class<?> menuType, String label) {}
+
+    /** Plain empty-hand right-clicks open every pipe configuration screen through the real use path. */
+    public static void testEmptyHandUseOpensPipeMenus(GameTestHelper context) {
+        List<MenuPipeCase> cases = List.of(
+                new MenuPipeCase(LogisticsPipe.BLOCK.ITEM_FILTER_PIPE,
+                        com.logistics.pipe.ui.ItemFilterScreenHandler.class, "item filter"),
+                new MenuPipeCase(LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE,
+                        com.logistics.pipe.ui.SinkScreenHandler.class, "sink"),
+                new MenuPipeCase(LogisticsPipe.BLOCK.PROVIDER_LOGISTICS_PIPE,
+                        com.logistics.pipe.ui.ProviderScreenHandler.class, "provider"),
+                new MenuPipeCase(LogisticsPipe.BLOCK.REQUESTER_LOGISTICS_PIPE,
+                        com.logistics.pipe.ui.RequesterScreenHandler.class, "requester"),
+                new MenuPipeCase(LogisticsPipe.BLOCK.SUPPLIER_LOGISTICS_PIPE,
+                        com.logistics.pipe.ui.SupplierScreenHandler.class, "supplier"),
+                new MenuPipeCase(LogisticsPipe.BLOCK.FLUID_SUPPLIER_LOGISTICS_PIPE,
+                        com.logistics.pipe.ui.FluidSupplierScreenHandler.class, "fluid supplier"),
+                new MenuPipeCase(LogisticsPipe.BLOCK.CRAFTING_LOGISTICS_PIPE,
+                        com.logistics.pipe.ui.CraftingScreenHandler.class, "crafting"),
+                new MenuPipeCase(LogisticsPipe.BLOCK.PROCESS_LOGISTICS_PIPE,
+                        com.logistics.pipe.ui.ProcessScreenHandler.class, "process"),
+                new MenuPipeCase(LogisticsPipe.BLOCK.SATELLITE_LOGISTICS_PIPE,
+                        com.logistics.pipe.ui.SatelliteScreenHandler.class, "satellite"),
+                new MenuPipeCase(LogisticsPipe.BLOCK.CHASSIS_LOGISTICS_PIPE_MK1,
+                        com.logistics.pipe.ui.ChassisScreenHandler.class, "chassis mk1"),
+                new MenuPipeCase(LogisticsPipe.BLOCK.CHASSIS_LOGISTICS_PIPE_MK2,
+                        com.logistics.pipe.ui.ChassisScreenHandler.class, "chassis mk2"),
+                new MenuPipeCase(LogisticsPipe.BLOCK.CHASSIS_LOGISTICS_PIPE_MK3,
+                        com.logistics.pipe.ui.ChassisScreenHandler.class, "chassis mk3"),
+                new MenuPipeCase(LogisticsPipe.BLOCK.CHASSIS_LOGISTICS_PIPE_MK4,
+                        com.logistics.pipe.ui.ChassisScreenHandler.class, "chassis mk4"),
+                new MenuPipeCase(LogisticsPipe.BLOCK.CHASSIS_LOGISTICS_PIPE_MK5,
+                        com.logistics.pipe.ui.ChassisScreenHandler.class, "chassis mk5"));
+
+        List<BlockPos> positions = new java.util.ArrayList<>();
+        for (int i = 0; i < cases.size(); i++) {
+            BlockPos pos = new BlockPos((i % 4) * 2, 1, (i / 4) * 2);
+            positions.add(pos);
+            context.setBlock(pos, cases.get(i).block());
+        }
+
+        ServerPlayer player = GameTestPlayers.connectedPlayer(context, net.minecraft.world.level.GameType.SURVIVAL);
+        try {
+            for (int i = 0; i < cases.size(); i++) {
+                MenuPipeCase pipeCase = cases.get(i);
+                BlockPos absolute = context.absolutePos(positions.get(i));
+                player.setPos(absolute.getX() + 0.5, absolute.getY() + 1.0, absolute.getZ() + 0.5);
+                player.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+                InteractionResult result = useMainHandOn(context, player, positions.get(i));
+                context.assertTrue(result.consumesAction(),
+                        "empty-hand use should be consumed for " + pipeCase.label());
+                context.assertTrue(pipeCase.menuType().isInstance(player.containerMenu),
+                        "empty-hand use should open the " + pipeCase.label() + " menu, got "
+                                + player.containerMenu.getClass().getSimpleName());
+                player.closeContainer();
+            }
+        } finally {
+            GameTestPlayers.disconnect(player);
+        }
+        context.succeed();
+    }
+
+    /** A held block still places against a GUI pipe instead of opening its menu. */
+    public static void testHeldBlockStillPlacesAgainstPipe(GameTestHelper context) {
+        BlockPos pipePos = new BlockPos(2, 1, 2);
+        BlockPos placedPos = pipePos.above();
+        context.setBlock(pipePos, LogisticsPipe.BLOCK.REQUESTER_LOGISTICS_PIPE);
+
+        ServerPlayer player = GameTestPlayers.connectedPlayer(context, net.minecraft.world.level.GameType.SURVIVAL);
+        try {
+            BlockPos absolute = context.absolutePos(pipePos);
+            player.setPos(absolute.getX() + 0.5, absolute.getY() + 1.0, absolute.getZ() + 2.5);
+            player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.COBBLESTONE));
+            InteractionResult result = useMainHandOn(context, player, pipePos);
+            context.assertTrue(result.consumesAction(), "placing a block should consume the interaction");
+            context.assertFalse(player.containerMenu instanceof com.logistics.pipe.ui.RequesterScreenHandler,
+                    "a held block must not open the requester menu");
+            context.assertTrue(context.getBlockState(placedPos).is(Blocks.COBBLESTONE),
+                    "the held cobblestone should be placed above the pipe");
+        } finally {
+            GameTestPlayers.disconnect(player);
+        }
+        context.succeed();
+    }
+
+    /** Wrench use remains intact, while a direction-cycling extractor is not treated as a GUI pipe. */
+    public static void testWrenchUseAndDirectionPipeAreUnchanged(GameTestHelper context) {
+        BlockPos requesterPos = new BlockPos(0, 1, 0);
+        BlockPos extractorPos = new BlockPos(4, 1, 0);
+        context.setBlock(requesterPos, LogisticsPipe.BLOCK.REQUESTER_LOGISTICS_PIPE);
+        context.setBlock(extractorPos, LogisticsPipe.BLOCK.ITEM_EXTRACTOR_PIPE);
+        context.setBlock(extractorPos.west(), Blocks.CHEST);
+        context.setBlock(extractorPos.east(), Blocks.CHEST);
+
+        ServerPlayer player = GameTestPlayers.connectedPlayer(context, net.minecraft.world.level.GameType.SURVIVAL);
+        try {
+            player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(LogisticsCore.ITEM.WRENCH));
+            useMainHandOn(context, player, requesterPos);
+            context.assertTrue(player.containerMenu instanceof com.logistics.pipe.ui.RequesterScreenHandler,
+                    "wrench use should still open the requester menu");
+            player.closeContainer();
+
+            PipeBlockEntity extractorEntity = (PipeBlockEntity) context.getBlockEntity(extractorPos);
+            PipeBlock extractorBlock = (PipeBlock) context.getBlockState(extractorPos).getBlock();
+            com.logistics.pipe.modules.ExtractionModule extraction = extractorBlock.getPipe()
+                    .getModule(com.logistics.pipe.modules.ExtractionModule.class, extractorEntity);
+            PipeContext extractorContext = extractorEntity.createContext();
+            String before = NbtCompat.getString(extractorContext.moduleState(extraction), "extract_direction", "");
+
+            player.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+            useMainHandOn(context, player, extractorPos);
+            String afterEmptyHand = NbtCompat.getString(extractorContext.moduleState(extraction), "extract_direction", "");
+            context.assertTrue(before.equals(afterEmptyHand),
+                    "empty-hand use must not cycle the extractor direction");
+            context.assertFalse(player.containerMenu instanceof com.logistics.pipe.ui.RequesterScreenHandler,
+                    "the direction-only extractor must not open a pipe menu");
+
+            player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(LogisticsCore.ITEM.WRENCH));
+            useMainHandOn(context, player, extractorPos);
+            String afterWrench = NbtCompat.getString(extractorContext.moduleState(extraction), "extract_direction", "");
+            context.assertFalse(before.equals(afterWrench), "wrench use should still cycle the extractor direction");
+        } finally {
+            GameTestPlayers.disconnect(player);
+        }
+        context.succeed();
+    }
+
+    private static InteractionResult useMainHandOn(GameTestHelper context, ServerPlayer player, BlockPos relativePos) {
+        BlockPos absolute = context.absolutePos(relativePos);
+        BlockHitResult hit = new BlockHitResult(Vec3.atCenterOf(absolute), Direction.UP, absolute, false);
+        return player.gameMode.useItemOn(
+                player, context.getLevel(), player.getMainHandItem(), InteractionHand.MAIN_HAND, hit);
+    }
+
 }

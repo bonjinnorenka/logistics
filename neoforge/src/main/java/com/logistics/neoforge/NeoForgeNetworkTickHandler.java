@@ -14,12 +14,24 @@ public final class NeoForgeNetworkTickHandler {
     public static void register(IEventBus gameBus) {
         gameBus.addListener(NeoForgeNetworkTickHandler::onServerTick);
         gameBus.addListener(NeoForgeNetworkTickHandler::onLevelUnload);
+        gameBus.addListener(NeoForgeNetworkTickHandler::onServerStopping);
     }
 
     private static void onServerTick(ServerTickEvent.Post event) {
         NetworkRegistry.tickNetworks(event.getServer());
         CableNetworkManager.tickAll(event.getServer());
         CrudeOilEffects.tickAll(event.getServer());
+    }
+
+    /**
+     * Forget the gateway directory when the server stops.
+     *
+     * <p>Block entities are removed as their levels unload, but an unloaded chunk keeps its
+     * {@code setRemoved} silent in some paths, so a stale entry could survive into the next world
+     * loaded in this JVM and appear to be a live gateway from the previous one.
+     */
+    private static void onServerStopping(net.neoforged.neoforge.event.server.ServerStoppingEvent event) {
+        com.logistics.pipe.remote.GatewayPairRegistry.get().clear();
     }
 
     private static void onLevelUnload(LevelEvent.Unload event) {

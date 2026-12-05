@@ -504,6 +504,10 @@ public class ChassisPipe extends ItemPipe {
 
     @Override
     public InteractionResult onUseWithoutItem(PipeContext ctx, UseOnContext usage) {
+        Player player = usage.getPlayer();
+        if (player != null && !player.isShiftKeyDown()) {
+            return onWrench(ctx, player);
+        }
         for (DynamicModule entry : getDynamicModuleEntries(ctx)) {
             InteractionResult result = entry.module().onUseWithoutItem(entry.scopedContext(ctx), usage);
             if (result != InteractionResult.PASS) return result;

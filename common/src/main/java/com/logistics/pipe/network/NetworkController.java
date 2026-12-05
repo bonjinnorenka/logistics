@@ -89,6 +89,10 @@ public class NetworkController implements PlanningView {
     // How many items each requester has outstanding (ordered but not yet delivered)
     private final Map<BlockPos, Map<IItemKey, Long>> orderedForRequester = new HashMap<>();
 
+    // Delivered portions of still-active orders, used only for diagnostics. Completed orders are
+    // dropped with their live records; the monitor is a view of work in progress, not a history DB.
+    private final Map<UUID, Long> deliveredForOrder = new HashMap<>();
+
     // Fulfillment-check callbacks for dynamic providers (crafters, machines, etc.)
     private final Map<BlockPos, ProviderCanFulfill> providerChecks = new HashMap<>();
 
@@ -146,19 +150,47 @@ public class NetworkController implements PlanningView {
      * @param priority dispatch priority (lower = preferred; 1 = real stock, 5 = crafter)
      */
     public void registerSupply(BlockPos pos, Map<IItemKey, Long> items, int priority) {
-        // Remove all existing entries for this position
-        for (List<SupplyEntry> entries : supplyTable.values()) {
-            entries.removeIf(e -> e.pos.equals(pos));
-        }
-        supplyTable.entrySet().removeIf(e -> e.getValue().isEmpty());
+        clearSupplyEntries(pos);
 
         // Add fresh entries, keeping the list in the priority-then-position base order
         for (Map.Entry<IItemKey, Long> entry : items.entrySet()) {
             if (entry.getValue() < 0) continue;
-            List<SupplyEntry> list = supplyTable.computeIfAbsent(entry.getKey(), k -> new ArrayList<>());
-            list.add(new SupplyEntry(pos, entry.getValue(), priority));
-            list.sort(BASE_ORDER);
+            addSupplyEntry(entry.getKey(), pos, entry.getValue(), priority);
         }
+    }
+
+    /**
+     * Register physical stock and crafting capability as independent facts for one provider.
+     *
+     * <p>A mixed capability creates at most two entries: the positive stock entry is inserted first
+     * so it is preferred at equal priority, while the zero entry remains the network's established
+     * dynamic-provider marker. Neither fact is collapsed into the other's display semantics.
+     */
+    public void registerSupplyCapabilities(
+            BlockPos pos, Map<IItemKey, SupplyCapability> items, int priority) {
+        clearSupplyEntries(pos);
+        for (Map.Entry<IItemKey, SupplyCapability> entry : items.entrySet()) {
+            SupplyCapability capability = entry.getValue();
+            if (capability.stock() > 0) {
+                addSupplyEntry(entry.getKey(), pos, capability.stock(), priority);
+            }
+            if (capability.craftable()) {
+                addSupplyEntry(entry.getKey(), pos, 0L, priority);
+            }
+        }
+    }
+
+    private void clearSupplyEntries(BlockPos pos) {
+        for (List<SupplyEntry> entries : supplyTable.values()) {
+            entries.removeIf(e -> e.pos.equals(pos));
+        }
+        supplyTable.entrySet().removeIf(e -> e.getValue().isEmpty());
+    }
+
+    private void addSupplyEntry(IItemKey item, BlockPos pos, long amount, int priority) {
+        List<SupplyEntry> list = supplyTable.computeIfAbsent(item, k -> new ArrayList<>());
+        list.add(new SupplyEntry(pos, amount, priority));
+        list.sort(BASE_ORDER);
     }
 
     /**
@@ -210,6 +242,7 @@ public class NetworkController implements PlanningView {
             decrementOrdered(inTransit.requester(), inTransit.item(), inTransit.amount());
             reservationManager.releaseByOrder(id);
         }
+        deliveredForOrder.remove(id);
     }
 
     /**
@@ -220,6 +253,7 @@ public class NetworkController implements PlanningView {
         orderQueue.entrySet().removeIf(e -> {
             if (e.getValue().requester().equals(requester)) {
                 reservationManager.releaseByOrder(e.getKey());
+                deliveredForOrder.remove(e.getKey());
                 return true;
             }
             return false;
@@ -227,6 +261,7 @@ public class NetworkController implements PlanningView {
         inTransitOrders.entrySet().removeIf(e -> {
             if (e.getValue().requester().equals(requester)) {
                 reservationManager.releaseByOrder(e.getKey());
+                deliveredForOrder.remove(e.getKey());
                 return true;
             }
             return false;
@@ -572,10 +607,16 @@ public class NetworkController implements PlanningView {
         }
 
         Order released = releaseInTransit(orderId, resolved);
+        if (delivered) {
+            deliveredForOrder.merge(orderId, resolved, Long::sum);
+        }
         decrementOrdered(tracked.requester(), tracked.item(), resolved);
         // Released against the order, not the requester: two concurrent orders for the same item to
         // the same requester would otherwise resolve whichever the map iterated over first.
         reservationManager.releaseInFlight(orderId, tracked.item(), resolved);
+        if (!orderQueue.containsKey(orderId) && !inTransitOrders.containsKey(orderId)) {
+            deliveredForOrder.remove(orderId);
+        }
         return released;
     }
 
@@ -598,6 +639,16 @@ public class NetworkController implements PlanningView {
      */
     public List<IItemKey> getMissingIngredients(IItemKey item, long amount) {
         Map<IItemKey, Long> claimed = new HashMap<>();
+        Set<IItemKey> visited = new HashSet<>();
+        return collectMissing(item, amount, claimed, visited);
+    }
+
+    /** Dry-run a new external order after reserving every order still waiting for dispatch. */
+    public List<IItemKey> getMissingIngredientsAfterQueuedOrders(IItemKey item, long amount) {
+        Map<IItemKey, Long> claimed = new HashMap<>();
+        for (Order order : orderQueue.values()) {
+            claimed.merge(order.item(), order.amount(), Long::sum);
+        }
         Set<IItemKey> visited = new HashSet<>();
         return collectMissing(item, amount, claimed, visited);
     }
@@ -657,7 +708,7 @@ public class NetworkController implements PlanningView {
                     }
                     IngredientChecker checker = (ing, amt) ->
                             collectMissing(ItemStorageLookup.of(ing), amt, claimed, visited);
-                    List<IItemKey> missing = check.getMissing(remaining, checker);
+                    List<IItemKey> missing = check.getMissingFor(item, remaining, checker);
                     if (missing.isEmpty()) return List.of();
                     return missing; // return first failure; only one provider is tried
                 }
@@ -680,11 +731,80 @@ public class NetworkController implements PlanningView {
         crafterSnapshots.remove(pos);
     }
 
+
+    /** Amount still in flight for {@code orderId}, or zero when the id is unknown or only queued. */
+    public long getInTransitAmount(UUID orderId) {
+        Order order = inTransitOrders.get(orderId);
+        return order == null ? 0 : order.amount();
+    }
+
+    /**
+     * Restore a delivery whose physical cargo already exists outside the network's control.
+     *
+     * <p>This is deliberately not a queued order: queueing it would dispatch replacement stock and
+     * duplicate the surviving cargo. The requester accounting and in-transit record are restored
+     * under the original id so the existing delivery acknowledgement can complete exactly once.
+     * The provider reservation is restored as in-flight as well, preventing the surviving cargo
+     * from being sold again while it is still owed.
+     */
+    public void restoreInTransitOrder(UUID orderId, IItemKey item, long amount, BlockPos requester,
+            BlockPos provider, FulfillmentMode fulfillmentMode) {
+        if (provider == null || amount <= 0) return;
+        if (orderQueue.containsKey(orderId) || inTransitOrders.containsKey(orderId)) return;
+        restoreOrderState(orderId, item, 0, amount, requester, fulfillmentMode);
+        if (!inTransitOrders.containsKey(orderId)) return;
+        ReservationId reservation = reservationManager.reserve(
+                orderId, provider, requester, item, amount, true);
+        reservationManager.transition(reservation, AllocationState.IN_TRANSIT);
+    }
+
+    /**
+     * Restore one interrupted order that may have both an undispatched and a physically committed
+     * portion. The two portions share the original order id, but requester accounting is increased
+     * only once by their sum. No provider reservation is recreated here: persisted provider dispatch
+     * queues already subtract their unextracted goods from the supply table, and goods in pipes have
+     * already left that table.
+     */
+    public void restoreOrderState(UUID orderId, IItemKey item, long queuedAmount, long inTransitAmount,
+            BlockPos requester, FulfillmentMode fulfillmentMode) {
+        if (orderId == null || item == null || requester == null) return;
+        if (queuedAmount <= 0 && inTransitAmount <= 0) return;
+        if (orderQueue.containsKey(orderId) || inTransitOrders.containsKey(orderId)) return;
+        if (queuedAmount > 0) {
+            orderQueue.put(orderId, new Order(orderId, item, queuedAmount, requester, fulfillmentMode));
+        }
+        if (inTransitAmount > 0) {
+            inTransitOrders.put(orderId, new Order(orderId, item, inTransitAmount, requester, fulfillmentMode));
+        }
+        orderedForRequester
+                .computeIfAbsent(requester, k -> new HashMap<>())
+                .merge(item, queuedAmount + inTransitAmount, Long::sum);
+        NetDbg.out("Restored order state: {} | queued={} inTransit={} {} → {}",
+                orderId.toString().substring(0, 8), queuedAmount, inTransitAmount,
+                item.toStack(1).getItem(), requester);
+    }
+
     // ===== Order Query =====
 
     /** {@code true} if the order is still pending in the queue (not yet fully dispatched). */
     public boolean hasOrder(UUID orderId) {
         return orderQueue.containsKey(orderId);
+    }
+
+    /** {@code true} while the order is either queued or in flight. */
+    public boolean isOrderActive(UUID orderId) {
+        return orderQueue.containsKey(orderId) || inTransitOrders.containsKey(orderId);
+    }
+
+    /** Whether any queued or in-flight order still needs {@code item}. */
+    public boolean hasActiveOrderFor(IItemKey item) {
+        for (Order order : orderQueue.values()) {
+            if (order.item().equals(item)) return true;
+        }
+        for (Order order : inTransitOrders.values()) {
+            if (order.item().equals(item)) return true;
+        }
+        return false;
     }
 
     // ===== PlanningView =====
@@ -735,6 +855,15 @@ public class NetworkController implements PlanningView {
         return map == null ? 0L : map.getOrDefault(item, 0L);
     }
 
+    /** Undispatched queued order amount for {@code item} across all requesters. */
+    public long getUndispatchedOrderAmount(IItemKey item) {
+        long total = 0;
+        for (Order order : orderQueue.values()) {
+            if (order.item().equals(item)) total += order.amount();
+        }
+        return total;
+    }
+
     /**
      * Get total available supply for an item across all providers.
      * Returns Long.MAX_VALUE if any crafter entry (available == 0) can produce it on demand,
@@ -762,6 +891,61 @@ public class NetworkController implements PlanningView {
                 total += e.available; // 0 for crafters; positive for real stock
             }
             result.merge(entry.getKey().toStack(1), total, Long::sum);
+        }
+        return result;
+    }
+
+    /**
+     * Independent supply facts for remote proxies and diagnostics. Unlike the display-oriented
+     * {@link #getAllAvailableItems()}, a positive physical stock total does not erase the separate
+     * fact that a dynamic provider can craft the item.
+     */
+    public Map<IItemKey, SupplyCapability> getSupplyCapabilities() {
+        Map<IItemKey, SupplyCapability> result = new HashMap<>();
+        for (Map.Entry<IItemKey, List<SupplyEntry>> entry : supplyTable.entrySet()) {
+            long stock = 0;
+            boolean craftable = false;
+            for (SupplyEntry supply : entry.getValue()) {
+                if (supply.available == 0) craftable = true;
+                else stock += supply.available;
+            }
+            if (stock > 0 || craftable) {
+                result.put(entry.getKey(), new SupplyCapability(stock, craftable));
+            }
+        }
+        return result;
+    }
+
+    /**
+     * Bounded read-only snapshot of active orders for diagnostic viewers. The list preserves the
+     * standing-order FIFO order where possible and never mutates booking state.
+     */
+    public List<OrderSnapshot> snapshotOrders(int limit) {
+        if (limit <= 0) return List.of();
+        List<OrderSnapshot> result = new ArrayList<>();
+        Set<UUID> ids = new LinkedHashSet<>(orderQueue.keySet());
+        for (UUID id : inTransitOrders.keySet()) ids.add(id);
+        for (UUID id : ids) {
+            if (result.size() >= limit) break;
+            Order queuedOrder = orderQueue.get(id);
+            Order inTransit = inTransitOrders.get(id);
+            Order basis = queuedOrder != null ? queuedOrder : inTransit;
+            if (basis == null) continue;
+            long queued = queuedOrder == null ? 0 : queuedOrder.amount();
+            long transit = inTransit == null ? 0 : inTransit.amount();
+            List<IItemKey> missing = queued > 0
+                    ? getMissingIngredients(basis.item(), queued)
+                    : List.of();
+            result.add(new OrderSnapshot(
+                    id,
+                    basis.item(),
+                    queued,
+                    transit,
+                    deliveredForOrder.getOrDefault(id, 0L),
+                    reservationManager.amountForOrder(id),
+                    reservationManager.providersForOrder(id),
+                    basis.requester(),
+                    missing));
         }
         return result;
     }
@@ -815,6 +999,7 @@ public class NetworkController implements PlanningView {
         orderIt.remove();
         decrementOrdered(order.requester(), order.item(), order.amount());
         reservationManager.releaseByOrder(order.id());
+        deliveredForOrder.remove(order.id());
         NetDbg.out("Order failed (missing ingredients): {} | {}x {} → {} | missing: {}",
                 order.id().toString().substring(0, 8), order.amount(),
                 order.item().toStack(1).getItem(), order.requester(), missing);
