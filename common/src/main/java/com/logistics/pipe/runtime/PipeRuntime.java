@@ -466,16 +466,15 @@ public final class PipeRuntime {
         // This preserves TravelingItem metadata (speed, delivery ID, destination).
         if (world.getBlockEntity(targetPos) instanceof PipeBlockEntity targetPipe) {
             PipeItemStorage pipeStorage = targetPipe.getItemStorage(direction.getOpposite());
-            if (pipeStorage != null) {
-                long inserted = pipeStorage.insertTravelingItem(item);
-                if (unacceptedCount(item, inserted) > 0) {
-                    // Only the accepted portion continues in the target pipe; the source item is
-                    // shrunk to what was left over and that remainder is reported and dropped.
-                    item.getStack().shrink((int) inserted);
+            long inserted = pipeStorage == null ? 0 : pipeStorage.insertTravelingItem(item);
+            if (unacceptedCount(item, inserted) > 0) {
+                // Only the accepted portion continues in the target pipe. The source pipe has just
+                // vacated at least the remainder's capacity, so congestion must push the remainder
+                // back upstream as backpressure rather than turn it into a loose item.
+                item.getStack().shrink((int) inserted);
+                if (!returnRemainderToSourcePipe(ctx, item)) {
                     notifyDropAndDrop(world, pos, item);
                 }
-            } else {
-                notifyDropAndDrop(world, pos, item);
             }
             return;
         }
@@ -618,6 +617,17 @@ public final class PipeRuntime {
         // Enters from the side that refused it, so the pipe routes it back out by another arm.
         ctx.blockEntity().forceAddItem(item, refusedToward);
         return true;
+    }
+
+    /**
+     * Put the unaccepted remainder of a pipe-to-pipe hand-off back into the pipe it just left.
+     * The item had already occupied capacity here, so this is the bounded backpressure path; the
+     * reverse insertion also makes an upstream junction reconsider alternate routes.
+     */
+    private static boolean returnRemainderToSourcePipe(TickContext ctx, TravelingItem item) {
+        if (item.getStack().isEmpty()) return true;
+        Direction refusedToward = item.getDirection();
+        return ctx.blockEntity().forceAddItem(item, refusedToward);
     }
 
     /**
