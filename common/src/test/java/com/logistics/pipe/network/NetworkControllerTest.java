@@ -497,6 +497,39 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
     }
 
     @Test
+    void testPartialDispatchesDoNotLeakReservations() {
+        // Stock trickles in two partial fills while the first shipment is still in flight, so the
+        // order ends up backed by two reservations. Once every item is delivered, no reservation
+        // may survive: anything left behind silently deducts from the provider's effective stock
+        // for the rest of the session and eventually starves every later order.
+        controller.registerSupply(PROVIDER1, Map.of(diamond(), 2L), 1);
+        UUID orderId = controller.placeOrder(diamond(), 4L, REQUESTER);
+
+        NetworkController.DispatchCommand first = controller.nextDispatchable();
+        assertNotNull(first);
+        assertEquals(2L, first.amount());
+        controller.recordDispatched(first.orderId(), 2L);
+
+        // The provider rescans while the first partial shipment is still travelling: the chest
+        // physically holds 4 but 2 are spoken for, so only 2 more can be committed.
+        controller.registerSupply(PROVIDER1, Map.of(diamond(), 4L), 1);
+        NetworkController.DispatchCommand second = controller.nextDispatchable();
+        assertNotNull(second);
+        assertEquals(2L, second.amount());
+        controller.recordDispatched(second.orderId(), 2L);
+
+        controller.notifyDelivery(orderId, REQUESTER, diamond(), 4L);
+
+        controller.registerSupply(PROVIDER1, Map.of(diamond(), 4L), 1);
+        controller.placeOrder(diamond(), 4L, REQUESTER2);
+        NetworkController.DispatchCommand followup = controller.nextDispatchable();
+        assertNotNull(followup,
+                "Reservations backing a fully delivered order must not outlive it");
+        assertEquals(4L, followup.amount(),
+                "Delivering every reserved item must return the provider's full stock");
+    }
+
+    @Test
     void testDispatch_fallsThroughToALowerPriorityProviderWhenTheFirstIsFullyReserved() {
         controller.registerSupply(PROVIDER1, Map.of(diamond(), 32L), 1);
         UUID first = controller.placeOrder(diamond(), 32L, REQUESTER);

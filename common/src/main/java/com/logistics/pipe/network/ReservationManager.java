@@ -66,8 +66,10 @@ public class ReservationManager {
     }
 
     /**
-     * Transition the reservation associated with an order to a new state.
-     * Affects the first active reservation found for the given order.
+     * Transition every active reservation associated with an order to a new state.
+     * An order filled by several partial dispatches is backed by one reservation per dispatch,
+     * so transitioning only the first would strand the rest in {@code RESERVED} — a state
+     * delivery acknowledgements never release — while their stock stays invisible forever.
      */
     public void transitionByOrder(UUID orderId, AllocationState newState) {
         for (var it = byId.values().iterator(); it.hasNext(); ) {
@@ -78,7 +80,6 @@ public class ReservationManager {
             } else {
                 it.remove();
             }
-            return;
         }
     }
 

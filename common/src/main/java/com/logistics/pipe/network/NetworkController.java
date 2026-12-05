@@ -616,6 +616,10 @@ public class NetworkController implements PlanningView {
         reservationManager.releaseInFlight(orderId, tracked.item(), resolved);
         if (!orderQueue.containsKey(orderId) && !inTransitOrders.containsKey(orderId)) {
             deliveredForOrder.remove(orderId);
+            // No part of the order is outstanding anywhere, so no provider stock may stay
+            // committed to it. Anything left here is a partial-dispatch straggler that would
+            // otherwise deduct from the provider's effective supply for the rest of the session.
+            reservationManager.releaseByOrder(orderId);
         }
         return released;
     }
