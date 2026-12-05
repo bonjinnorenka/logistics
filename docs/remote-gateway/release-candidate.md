@@ -9,7 +9,7 @@ Phase 6 の修正（回収数量・ペア解除の安全確認・在庫一覧・
 | --- | --- |
 | ファイル名 | `logistics-0.1.0-rc2.jar` |
 | リポジトリ内のパス | `neoforge/build/libs/logistics-0.1.0-rc2.jar` |
-| SHA-256 | `87c907476d3630f1853115e6eaefd8a18b873cfc1f9b9b30419dc9b3cec634f0` |
+| SHA-256 | `6168faf8cfc6727cae9a6ca75a1933e589a599ebb02b7a0f52e4330f5cedbdd5` |
 | MOD バージョン | `0.1.0-rc2`（`neoforge.mods.toml` の `version`） |
 | Minecraft | 1.21.1（対応範囲 1.21〜1.21.2） |
 | NeoForge | 21.1.228 以上 |
@@ -18,7 +18,7 @@ Phase 6 の修正（回収数量・ペア解除の安全確認・在庫一覧・
 
 
 RC2 は RC1 の配布物に、ゲートウェイ画面が素手右クリックで開かない不具合の修正と、GUI 付き物流パイプの
-素手右クリック操作を加えたものです。レンチ操作も従来どおり使えます。取得しやすい単体コピーは
+素手右クリック操作を加えたものです。さらに NeoForge クライアントへ Hub/Edge Gateway の Screen 登録を追加し、実機で GUI が開かない問題を修正しています。レンチ操作も従来どおり使えます。取得しやすい単体コピーは
 `~/exp/work/rc1-acceptance/distribution/logistics-0.1.0-rc2.jar` と `~/exp/work/logistics-0.1.0-rc2.jar`
 に置いてあります（ディレクトリ名は既存環境との互換のため rc1 のまま）。
 
@@ -63,6 +63,7 @@ RC2 は RC1 の配布物に、ゲートウェイ画面が素手右クリック�
 | 検証 | 結果 |
 | --- | --- |
 | `:neoforge:runGameTestServer` | 429 / 429 成功（素手 GUI、レンチ互換、ブロック設置非競合を含む） |
+| NeoForge クライアント Screen 登録テスト | 成功（vanilla の client screen registry に全パイプ MenuType の factory があることを確認） |
 | `:neoforge:build` | 成功（NeoForge 単体テストを含む） |
 | Fabric / NeoForge のゲームテストソース | コンパイル成功 |
 | `:common:test` | 2660 件中 12 件失敗（すべて既知の `BuiltInRegistries` 初期化順フレーク。対象テストは個別実行で成功）、1 件スキップ |
@@ -107,10 +108,10 @@ RC2 は RC1 の配布物に、ゲートウェイ画面が素手右クリック�
 
 ## ビルド記録
 
-- ソースのコミット: `0d2d9cd62`
-- ファイルサイズ: 4,348,849 バイト
+- ソースのコミット: `61848a516`
+- ファイルサイズ: 4,348,959 バイト
 - ビルドコマンド: `MOD_VERSION=0.1.0-rc2 ./gradlew :neoforge:build -x :common:test`
-- SHA-256: `87c907476d3630f1853115e6eaefd8a18b873cfc1f9b9b30419dc9b3cec634f0`
+- SHA-256: `6168faf8cfc6727cae9a6ca75a1933e589a599ebb02b7a0f52e4330f5cedbdd5`
   （下記コマンドで再計算できる）
 
 ```bash
