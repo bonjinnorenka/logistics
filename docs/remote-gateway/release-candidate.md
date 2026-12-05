@@ -65,7 +65,7 @@ RC2 は RC1 の配布物に、ゲートウェイ画面が素手右クリック�
 
 | 検証 | 結果 |
 | --- | --- |
-| `:neoforge:runGameTestServer` | 429 / 429 成功（素手 GUI、レンチ互換、ブロック設置非競合、原点以外でのクライアント同期〜サーバー適用、座標・距離検証拒否を含む） |
+| `:neoforge:runGameTestServer` | 429 / 429 成功（素手 GUI、レンチ互換、ブロック設置非競合、原点以外でのクライアント同期〜サーバー適用、注文・補充・解決・回収の操作パケット、座標・距離検証拒否を含む） |
 | NeoForge クライアント Screen 登録テスト | 成功（vanilla の client screen registry に全パイプ MenuType の factory があることを確認） |
 | Gateway クライアント同期・操作パケット単体テスト | 5 / 5 成功（初期同期前は操作を送らず、同期後は Hub/Edge の全操作が実座標を指すことを確認） |
 | `:neoforge:build` | 成功（NeoForge 単体テストを含む） |
