@@ -571,6 +571,23 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity implement
         // the replacement order instead of being duplicated by a fresh central order.
         long unassigned = Math.max(0L, forwardStockOf(item) - forwardQueue.arrivedFor(item));
         long reusable = Math.min(amount, unassigned);
+
+        // Cargo whose original delivery was abandoned after it had already crossed the link ends up
+        // in the public received slots. It is still central-supplied stock physically present at this
+        // edge, so a replacement order for the same item must reuse it before asking the centre for
+        // another copy. Move only what the forwarding store can hold; anything that does not fit goes
+        // straight back to the received inventory.
+        if (reusable < amount) {
+            long wanted = amount - reusable;
+            long extracted = receivedStorage().extract(item, wanted, false);
+            if (extracted > 0) {
+                long moved = forwardStorage.insert(item, extracted, false);
+                long putBack = extracted - moved;
+                if (putBack > 0) receivedStorage().insert(item, putBack, false);
+                reusable += moved;
+            }
+        }
+
         long toOrder = amount - reusable;
         if (toOrder > 0) {
             UUID hubRequestId = UUID.randomUUID();
@@ -607,6 +624,28 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity implement
         }
 
         Map<IItemKey, com.logistics.core.lib.network.SupplyCapability> supply = new java.util.HashMap<>();
+
+        // Inbound goods already physically at the edge are real local supply. This includes cargo
+        // whose original targeted delivery was abandoned after crossing the link; advertising it lets
+        // the replacement order reuse the copy that exists instead of ordering a duplicate centre copy.
+        Map<IItemKey, Long> localStock = new java.util.HashMap<>();
+        var received = receivedInventory();
+        for (int slot = 0; slot < received.getContainerSize(); slot++) {
+            ItemStack stack = received.getItem(slot);
+            if (!stack.isEmpty()) localStock.merge(ItemStorageLookup.of(stack), (long) stack.getCount(), Long::sum);
+        }
+        Map<IItemKey, Long> forwardHeld = new java.util.HashMap<>();
+        for (int slot = 0; slot < forwardSlots.getContainerSize(); slot++) {
+            ItemStack stack = forwardSlots.getItem(slot);
+            if (!stack.isEmpty()) forwardHeld.merge(ItemStorageLookup.of(stack), (long) stack.getCount(), Long::sum);
+        }
+        forwardHeld.forEach((key, held) -> {
+            long unassignedHeld = Math.max(0L, held - forwardQueue.arrivedFor(key));
+            if (unassignedHeld > 0) localStock.merge(key, unassignedHeld, Long::sum);
+        });
+        localStock.forEach((key, count) -> supply.put(key,
+                new com.logistics.core.lib.network.SupplyCapability(count, false)));
+
         lookup.capabilitySnapshot().forEach((key, capability) -> {
             // Goods already owed to this hub are not free central stock. Subtracting them is what
             // prevents two branch-side networks from interpreting the same central stack as unreserved.
@@ -616,8 +655,10 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity implement
                     ? 0 : centralNetwork.getUndispatchedOrderAmount(key.toStack(1));
             long free = Math.max(0L, capability.stock() - centralObligation);
             if (free > 0 || capability.craftable()) {
-                supply.put(key, new com.logistics.core.lib.network.SupplyCapability(
-                        free, capability.craftable()));
+                supply.merge(key, new com.logistics.core.lib.network.SupplyCapability(
+                        free, capability.craftable()),
+                        (local, central) -> new com.logistics.core.lib.network.SupplyCapability(
+                                local.stock() + central.stock(), local.craftable() || central.craftable()));
             }
         });
 
@@ -657,6 +698,21 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity implement
         proxySupplyNetwork = null;
     }
 
+    /** Goods from one branch order currently trusted to pipes by this edge, for diagnostics. */
+    public long inflightForwardAmount(UUID orderId) {
+        InflightForward inflight = inflightForwardRequests.get(orderId);
+        return inflight == null ? 0L : inflight.amount();
+    }
+
+    /** Diagnostic view of one forwarding promise, keyed by the branch network's order id. */
+    @Nullable
+    public com.logistics.pipe.remote.RemoteForwardQueue.Entry forwardEntry(UUID orderId) {
+        for (var entry : forwardQueue.entries()) {
+            if (entry.orderId().equals(orderId)) return entry;
+        }
+        return null;
+    }
+
     /** The paired hub, only while the live link is allowed to move goods. */
     @Nullable
     private HubGatewayBlockEntity linkedSafeHub(ServerLevel serverLevel) {
@@ -668,6 +724,11 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity implement
             return null;
         }
         return IItemStorageTarget.hubAt(serverLevel.getServer(), partner.where());
+    }
+
+    /** Physical forwarding-store quantity of one item, exposed read-only for diagnostics. */
+    public long forwardStock(ItemStack stack) {
+        return forwardStockOf(ItemStorageLookup.of(stack));
     }
 
     /** How many of {@code key} are physically waiting at the edge for targeted injection. */

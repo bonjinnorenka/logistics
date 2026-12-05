@@ -112,6 +112,23 @@ public class NetworkRouterModule implements Module, RoutingModule {
         BlockPos unreachable = item.getDestination();
         NetDbg.out("[NetworkRouter @ {}] No valid hop for {} → {} (nextHop={}, options={}), re-homing",
                 ctx.pos(), item.getStack().getItem(), unreachable, nextHop, options);
+
+        // Remote-order cargo is already owed to a player-visible order. A transiently missing route
+        // (for example while a newly placed requester pipe is still being added to the graph) must
+        // not cancel that order and turn the cargo into ordinary stock. Send it back to the gateway
+        // fallback sink with the same delivery id instead; the edge can reinject it when the route
+        // appears. Ordinary cargo keeps the existing abandon-and-rehome behaviour below.
+        if (item.isRemoteOrderDelivery()) {
+            BlockPos fallback = network.findFallbackSinkFor(item.getStack(), ctx.pos());
+            if (fallback != null && !fallback.equals(unreachable)) {
+                item.setDestination(fallback);
+                item.markFallbackSinkDelivery();
+                item.resetTtl();
+                Direction retry = network.getNextHop(ctx.pos(), fallback);
+                if (retry != null && options.contains(retry)) return RoutePlan.reroute(retry);
+            }
+        }
+
         Deliveries.abandon(network, item);
         if (assignDestination(ctx, network, item, unreachable)) {
             Direction retry = network.getNextHop(ctx.pos(), item.getDestination());
