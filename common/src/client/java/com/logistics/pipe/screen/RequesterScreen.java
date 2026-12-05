@@ -148,7 +148,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         presetNameBox = new EditBox(font, x + 4, py, 70, 16,
                 Component.translatable("gui.logistics.requester.save_preset"));
         presetNameBox.setMaxLength(24);
-        presetNameBox.setHint(Component.literal("preset"));
+        presetNameBox.setHint(Component.translatable("gui.logistics.requester.preset_hint"));
         addRenderableWidget(presetNameBox);
         addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.submit_cart"),
                 b -> submitCart()).bounds(x + 78, py, 58, 16).build());
@@ -454,7 +454,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         List<String> lines = new ArrayList<>();
         if (cart.isEmpty()) lines.add(Component.translatable("gui.logistics.requester.cart_empty").getString());
         for (RequesterClientData.CartLine line : cart) {
-            lines.add(line.amount() + " × " + line.item().getHoverName().getString() + "  (click +amount, right-click remove)");
+            lines.add(tr("gui.logistics.requester.cart_line", line.amount(), line.item().getHoverName().getString()));
         }
         return lines;
     }
@@ -467,11 +467,11 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         }
         for (SyncOrderMonitorPacket.Row row : orders.rows()) {
             long remaining = Math.max(0, row.ordered() - row.delivered());
-            String id = row.orderId() == null ? "unknown" : row.orderId().toString().substring(0, 8);
-            String state = row.state() == null || row.state().isEmpty() ? "unknown" : row.state();
+            String id = row.orderId() == null ? tr("gui.logistics.requester.unknown") : row.orderId().toString().substring(0, 8);
+            String state = row.state() == null || row.state().isEmpty() ? tr("gui.logistics.requester.unknown") : row.state();
             String time = row.createdAt() <= 0 ? "" : "  " + ((System.currentTimeMillis() - row.createdAt()) / 1000) + "s";
-            lines.add(id + "  " + row.item().getHoverName().getString() + "  ordered " + row.ordered()
-                    + " delivered " + row.delivered() + " remaining " + remaining + "  " + state + time);
+            lines.add(tr("gui.logistics.requester.order_line", id, row.item().getHoverName().getString(),
+                    row.ordered(), row.delivered(), remaining, state) + time);
         }
         return lines;
     }
@@ -482,16 +482,16 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
             lines.add(Component.translatable("gui.logistics.requester.preview_empty").getString());
             return lines;
         }
-        lines.add(preview.target().getHoverName().getString() + " × " + preview.requested()
-                + (preview.canFulfill() ? " — possible" : " — not currently possible"));
-        lines.add("stock " + preview.targetStock() + ", craft " + preview.craftNeeded()
-                + (preview.capacityLimited() ? ", capacity limited" : "")
-                + (preview.cycleDetected() ? ", recipe cycle" : "")
-                + (preview.truncated() ? ", preview truncated" : ""));
+        lines.add(tr(preview.canFulfill() ? "gui.logistics.requester.preview_possible" : "gui.logistics.requester.preview_impossible",
+                preview.target().getHoverName().getString(), preview.requested()));
+        lines.add(tr("gui.logistics.requester.preview_totals", preview.targetStock(), preview.craftNeeded())
+                + (preview.capacityLimited() ? tr("gui.logistics.requester.preview_capacity") : "")
+                + (preview.cycleDetected() ? tr("gui.logistics.requester.preview_cycle") : "")
+                + (preview.truncated() ? tr("gui.logistics.requester.preview_truncated") : ""));
         for (CraftPreviewResultPacket.Line line : preview.lines()) {
-            lines.add(" ".repeat(Math.min(12, line.depth() * 2)) + line.item().getHoverName().getString()
-                    + " required " + line.required() + ", stock " + line.stockUsed()
-                    + ", craft " + line.craftAmount() + (line.missing() > 0 ? ", missing " + line.missing() : ""));
+            lines.add(" ".repeat(Math.min(12, line.depth() * 2)) + tr("gui.logistics.requester.preview_line",
+                    line.item().getHoverName().getString(), line.required(), line.stockUsed(), line.craftAmount())
+                    + (line.missing() > 0 ? tr("gui.logistics.requester.preview_missing", line.missing()) : ""));
         }
         return lines;
     }
@@ -499,9 +499,9 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
     private List<String> presetLines() {
         List<String> lines = new ArrayList<>();
         List<RequesterClientData.Preset> presets = RequesterClientData.get().presets();
-        if (presets.isEmpty()) lines.add("No presets. Build a cart and save it.");
+        if (presets.isEmpty()) lines.add(tr("gui.logistics.requester.no_presets"));
         for (RequesterClientData.Preset preset : presets) {
-            lines.add(preset.name() + " — " + preset.lines().size() + " lines (click load, right-click delete)");
+            lines.add(tr("gui.logistics.requester.preset_line", preset.name(), preset.lines().size()));
         }
         return lines;
     }
@@ -509,20 +509,21 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
     private List<String> historyLines() {
         List<String> lines = new ArrayList<>();
         List<RequesterClientData.HistoryLine> history = RequesterClientData.get().history();
-        if (history.isEmpty()) lines.add("No local order history.");
+        if (history.isEmpty()) lines.add(tr("gui.logistics.requester.no_history"));
         for (RequesterClientData.HistoryLine line : history) {
-            lines.add(line.amount() + " × " + line.item().getHoverName().getString() + " (click cart, right-click delete)");
+            lines.add(tr("gui.logistics.requester.history_line", line.amount(), line.item().getHoverName().getString()));
         }
         return lines;
     }
 
     private void renderFooter(GuiGraphics graphics) {
         int y = topPos + imageHeight - 96;
-        String selection = selectedStack.isEmpty() ? "No selection" : selectedStack.getHoverName().getString();
+        String selection = selectedStack.isEmpty() ? tr("gui.logistics.requester.no_selection") : selectedStack.getHoverName().getString();
         graphics.drawString(font, selection, leftPos + 6, y, 0xFFFFFF, false);
         RequesterItemEntry entry = selected == null ? null : getMenu().syncState().get(selected);
         if (entry != null) {
-            String stock = "stock " + entry.stock() + (entry.craftable() ? "  craftable" : "");
+            String stock = tr("gui.logistics.requester.selected_stock", entry.stock())
+                    + (entry.craftable() ? "  " + tr("gui.logistics.requester.craftable") : "");
             graphics.drawString(font, stock, leftPos + 150, y, 0xA0A0A0, false);
             String stackText = RequesterAmounts.stackText(amount(), selectedStack.getMaxStackSize());
             graphics.drawString(font, stackText, leftPos + 370, y, 0xA0A0A0, false);
@@ -534,6 +535,10 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         }
     }
 
+    private static String tr(String key, Object... args) {
+        return Component.translatable(key, args).getString();
+    }
+
     private void renderItemTooltip(GuiGraphics graphics, int mouseX, int mouseY) {
         if (mode != Mode.BROWSE || mouseX < listX || mouseX >= listX + cols * CELL || mouseY < listY || mouseY >= listY + rows * CELL) return;
         int col = (int) (mouseX - listX) / CELL, row = (int) (mouseY - listY) / CELL;
@@ -542,8 +547,8 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
             RequesterItemEntry entry = visible.get(index);
             List<Component> tooltip = new ArrayList<>();
             tooltip.add(entry.item().getHoverName());
-            tooltip.add(Component.literal("Stock: " + entry.stock()));
-            if (entry.craftable()) tooltip.add(Component.literal("Craftable"));
+            tooltip.add(Component.translatable("gui.logistics.requester.tooltip_stock", entry.stock()));
+            if (entry.craftable()) tooltip.add(Component.translatable("gui.logistics.requester.craftable"));
             graphics.renderComponentTooltip(font, tooltip, mouseX, mouseY);
         }
     }
