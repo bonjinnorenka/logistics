@@ -40,4 +40,9 @@ public final class RemoteGatewayV2GameTestRegistration {
     public static void testLocalSinkIsPreferredOverCentralExport(GameTestHelper context) {
         RemoteGatewayV2GameTestBody.testLocalSinkIsPreferredOverCentralExport(context);
     }
+    @GameTest(template = "empty", batch = "remotegatewayv2", timeoutTicks = 900)
+    public static void testConcurrentEdgesDoNotDuplicateCentralStock(GameTestHelper context) {
+        RemoteGatewayV2GameTestBody.testConcurrentEdgesDoNotDuplicateCentralStock(context);
+    }
+
 }

@@ -338,4 +338,79 @@ public final class RemoteGatewayV2GameTestBody {
             }, () -> "local sink never received extractor output");
         });
     }
+    /**
+     * A12: two independent branches may order concurrently, but 64 central items must never become
+     * 128 promised items. One branch wins the stock; the other's ordinary requester may keep waiting.
+     */
+    public static void testConcurrentEdgesDoNotDuplicateCentralStock(GameTestHelper context) {
+        placeCorePair(context);
+        placeConsumerChain(context, false);
+
+        BlockPos connector = new BlockPos(2, Y, 1);
+        BlockPos hubB = new BlockPos(2, Y, 2);
+        BlockPos edgeB = new BlockPos(6, Y, 2);
+        BlockPos pipeB = new BlockPos(7, Y, 2);
+        BlockPos requesterB = new BlockPos(8, Y, 2);
+        BlockPos chestB = new BlockPos(9, Y, 2);
+        context.setBlock(connector, LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+        context.setBlock(hubB, LogisticsPipe.BLOCK.HUB_GATEWAY);
+        context.setBlock(edgeB, LogisticsPipe.BLOCK.EDGE_GATEWAY);
+        context.setBlock(pipeB, LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+        context.setBlock(requesterB, LogisticsPipe.BLOCK.REQUESTER_LOGISTICS_PIPE);
+        context.setBlock(chestB, Blocks.CHEST);
+        placePower(context, pipeB.above());
+
+        context.runAfterDelay(3, () -> {
+            module(context, EDGE_CONSUMER_PIPE, RequesterModule.class)
+                    .setRequestConfig(pipeContext(context, EDGE_CONSUMER_PIPE), 0, "minecraft:diamond", 64);
+            module(context, requesterB, RequesterModule.class)
+                    .setRequestConfig(pipeContext(context, requesterB), 0, "minecraft:diamond", 64);
+        });
+
+        context.runAfterDelay(4, () -> {
+            fillChest(context, CENTRAL_CHEST, Items.DIAMOND, 64);
+            HubGatewayBlockEntity hubA = (HubGatewayBlockEntity) context.getBlockEntity(HUB);
+            EdgeGatewayBlockEntity edgeA = (EdgeGatewayBlockEntity) context.getBlockEntity(EDGE);
+            HubGatewayBlockEntity secondHub = (HubGatewayBlockEntity) context.getBlockEntity(hubB);
+            EdgeGatewayBlockEntity secondEdge = (EdgeGatewayBlockEntity) context.getBlockEntity(edgeB);
+            hubA.setPairId(pairId(context) + "-a");
+            edgeA.setPairId(pairId(context) + "-a");
+            secondHub.setPairId(pairId(context) + "-b");
+            secondEdge.setPairId(pairId(context) + "-b");
+
+            poll(context, new int[]{0}, () -> {
+                PipeNetwork branchA = networkAt(context, EDGE_PIPE);
+                PipeNetwork branchB = networkAt(context, pipeB);
+                return branchA != null && branchB != null && branchA != branchB
+                        && branchA.getAvailableAmount(new ItemStack(Items.DIAMOND)) >= 64
+                        && branchB.getAvailableAmount(new ItemStack(Items.DIAMOND)) >= 64;
+            }, () -> {
+                int[] stable = {0};
+                poll(context, new int[]{0}, () -> {
+                    int delivered = count(context, EDGE_CONSUMER_CHEST, Items.DIAMOND)
+                            + count(context, chestB, Items.DIAMOND);
+                    if (delivered > 64) return true; // fail below: duplication is already visible
+                    if (delivered == 64 && count(context, CENTRAL_CHEST, Items.DIAMOND) == 0) stable[0]++;
+                    else stable[0] = 0;
+                    return stable[0] >= 40;
+                }, () -> {
+                    int delivered = count(context, EDGE_CONSUMER_CHEST, Items.DIAMOND)
+                            + count(context, chestB, Items.DIAMOND);
+                    if (delivered != 64) {
+                        context.fail("two concurrent 64-item requests duplicated or lost stock: delivered "
+                                + delivered + " (A=" + count(context, EDGE_CONSUMER_CHEST, Items.DIAMOND)
+                                + ", B=" + count(context, chestB, Items.DIAMOND) + ")");
+                        return;
+                    }
+                    GatewayPairRegistry.get().remove(secondHub.where());
+                    GatewayPairRegistry.get().remove(secondEdge.where());
+                    finish(context);
+                }, () -> "concurrent edge requests never settled; delivered A="
+                        + count(context, EDGE_CONSUMER_CHEST, Items.DIAMOND) + ", B="
+                        + count(context, chestB, Items.DIAMOND) + ", central="
+                        + count(context, CENTRAL_CHEST, Items.DIAMOND));
+            }, () -> "both branch networks never saw the central stock");
+        });
+    }
+
 }

@@ -34,4 +34,9 @@ public class RemoteGatewayV2GameTest {
     public void testLocalSinkIsPreferredOverCentralExport(GameTestHelper context) {
         RemoteGatewayV2GameTestBody.testLocalSinkIsPreferredOverCentralExport(context);
     }
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 900)
+    public void testConcurrentEdgesDoNotDuplicateCentralStock(GameTestHelper context) {
+        RemoteGatewayV2GameTestBody.testConcurrentEdgesDoNotDuplicateCentralStock(context);
+    }
+
 }
