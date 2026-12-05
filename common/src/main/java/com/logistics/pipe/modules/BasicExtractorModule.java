@@ -100,6 +100,7 @@ public class BasicExtractorModule implements Module, TickingModule {
             if (allowed <= 0 || remaining <= 0) break;
             IItemKey key = view.resource();
 
+            if (!ExtractorBackpressure.mayExtract(ctx, key)) continue;
             int toExtract = Math.min(allowed, remaining);
             long extracted = storage.extract(key, toExtract, false);
             if (extracted > 0) {

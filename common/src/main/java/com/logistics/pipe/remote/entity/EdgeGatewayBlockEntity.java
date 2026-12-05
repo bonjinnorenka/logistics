@@ -10,6 +10,7 @@ import com.logistics.pipe.remote.RemoteForwardQueue;
 import com.logistics.core.lib.items.ItemInventoryComponent;
 import com.logistics.core.lib.network.ILogisticsNetwork;
 import com.logistics.core.lib.network.NetworkDispatchHandler;
+import com.logistics.core.lib.network.NetworkSinkHandler;
 import com.logistics.core.lib.network.ProviderCanFulfill;
 import com.logistics.core.lib.network.IngredientChecker;
 import com.logistics.core.lib.storage.ContainerItemStorage;
@@ -44,7 +45,7 @@ import org.jetbrains.annotations.Nullable;
  * the hub unprompted — in particular the hub never pushes unordered items here, and this end never
  * echoes back what it received.
  */
-public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity implements NetworkDispatchHandler {
+public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity implements NetworkDispatchHandler, NetworkSinkHandler {
 
     private static final String TAG_SEND = "send";
 
@@ -66,6 +67,10 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity implement
     private final ContainerItemStorage forwardStorage = new ContainerItemStorage(forwardSlots);
     @Nullable
     private ILogisticsNetwork proxySupplyNetwork;
+    @Nullable
+    private ILogisticsNetwork fallbackSinkNetwork;
+    @Nullable
+    private BlockPos fallbackSinkPipePos;
     private final com.logistics.pipe.remote.RemoteRestockConfig restock =
             new com.logistics.pipe.remote.RemoteRestockConfig();
 
@@ -162,7 +167,9 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity implement
         boolean remainderBelongsToPromise = false;
         if (mayUseForPromise > 0) {
             long wanted = Math.min(stack.getCount(), mayUseForPromise);
-            accepted += forwardStorage.insert(key, wanted, false);
+            long forwarded = forwardStorage.insert(key, wanted, false);
+            if (forwarded > 0) forwardQueue.recordArrived(key, forwarded);
+            accepted += forwarded;
             // If the forwarding store could not take everything currently owed, the remainder is
             // still promised cargo and must stay in the transport buffer. Putting it in the public
             // received slots would strand the network order it belongs to.
@@ -235,7 +242,11 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity implement
         // Restocking runs first so an unusable link cannot also stop the outbound send loop from
         // being reached; both then return early for the same reason.
         tickRestock();
+        tickFallbackSink(serverLevel);
         tickProxySupply(serverLevel);
+        if (serverLevel.getGameTime() % PROXY_PUBLISH_INTERVAL == 0) {
+            pruneInactiveForwardPromises(serverLevel);
+        }
         drainForwardSlots(serverLevel);
 
         GatewayPairRegistry.Endpoint partner = counterpart();
@@ -420,6 +431,61 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity implement
         return head == null ? null : head.stack();
     }
 
+    // ==================== Transparent fallback sink ====================
+
+    /**
+     * Whether locally produced cargo may use this edge as the sink of last resort.
+     *
+     * <p>The edge accepts every item type, but only while the paired hub is reachable and the link
+     * is not a loop. Capacity is checked separately so a full send queue applies backpressure rather
+     * than pretending to be a valid destination.
+     */
+    @Override
+    public boolean acceptsNetworkSink(BlockPos pipePos, ItemStack stack) {
+        if (stack.isEmpty() || !(level instanceof ServerLevel serverLevel)) return false;
+        return linkedSafeHub(serverLevel) != null;
+    }
+
+    @Override
+    public boolean hasRoomForNetworkSink(BlockPos pipePos, ItemStack stack) {
+        if (!acceptsNetworkSink(pipePos, stack)) return false;
+        return externalStorage.insert(ItemStorageLookup.of(stack), stack.getCount(), true) >= stack.getCount();
+    }
+
+    /** Keep the adjacent pipe registered as the network endpoint for this non-pipe fallback sink. */
+    private void tickFallbackSink(ServerLevel serverLevel) {
+        if (serverLevel.getGameTime() % PROXY_PUBLISH_INTERVAL != 0) return;
+        var pipe = NetworkInjection.adjacentPipe(serverLevel, worldPosition);
+        ILogisticsNetwork network = pipe == null ? null : pipe.getNetwork();
+        boolean connected = network != null
+                && com.logistics.pipe.remote.GatewayNetworkResolver.resolve(serverLevel, worldPosition).isConnected();
+        if (!connected) {
+            clearFallbackSink(serverLevel);
+            return;
+        }
+
+        network.registerFallbackSink(pipe.getBlockPos());
+        fallbackSinkNetwork = network;
+        fallbackSinkPipePos = pipe.getBlockPos();
+    }
+
+    private void clearFallbackSink(ServerLevel serverLevel) {
+        if (fallbackSinkNetwork != null && fallbackSinkPipePos != null) {
+            fallbackSinkNetwork.unregisterFallbackSink(fallbackSinkPipePos);
+        }
+        fallbackSinkNetwork = null;
+        fallbackSinkPipePos = null;
+    }
+
+    @Override
+    public void setRemoved() {
+        if (level instanceof ServerLevel serverLevel) {
+            clearFallbackSink(serverLevel);
+            clearProxySupply(serverLevel);
+        }
+        super.setRemoved();
+    }
+
     // ==================== Transparent proxy provider ====================
 
     /**
@@ -436,13 +502,23 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity implement
         HubGatewayBlockEntity hub = linkedSafeHub(serverLevel);
         if (hub == null) return 0;
 
-        UUID hubRequestId = UUID.randomUUID();
-        var order = hub.requestFromEdge(hubRequestId, item.toStack(1), amount);
-        if (order == null || order.state() == com.logistics.pipe.remote.RemoteOrder.State.REJECTED) {
-            return 0;
+        pruneInactiveForwardPromises(serverLevel);
+
+        // Physical goods left from a promise the local network forgot across a restart can satisfy
+        // the replacement order instead of being duplicated by a fresh central order.
+        long unassigned = Math.max(0L, forwardStockOf(item) - forwardQueue.arrivedFor(item));
+        long reusable = Math.min(amount, unassigned);
+        long toOrder = amount - reusable;
+        if (toOrder > 0) {
+            UUID hubRequestId = UUID.randomUUID();
+            var order = hub.requestFromEdge(hubRequestId, item.toStack(1), toOrder);
+            if (order == null || order.state() == com.logistics.pipe.remote.RemoteOrder.State.REJECTED) {
+                return 0;
+            }
         }
 
         forwardQueue.add(deliveryId, item, amount, requester);
+        if (reusable > 0) forwardQueue.recordArrived(item, reusable);
         markDirtyAndSync();
         return amount;
     }
@@ -538,6 +614,19 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity implement
             if (!stack.isEmpty() && ItemStorageLookup.of(stack).equals(key)) total += stack.getCount();
         }
         return total;
+    }
+
+    /** Drop bookkeeping for promises the edge network no longer tracks; their goods become reusable. */
+    private void pruneInactiveForwardPromises(ServerLevel serverLevel) {
+        if (forwardQueue.isEmpty()) return;
+        var pipe = NetworkInjection.adjacentPipe(serverLevel, worldPosition);
+        ILogisticsNetwork network = pipe == null ? null : pipe.getNetwork();
+        if (network == null) return;
+        for (RemoteForwardQueue.Entry entry : forwardQueue.entries()) {
+            if (!network.isOrderActive(entry.orderId())) {
+                forwardQueue.remove(entry.orderId());
+            }
+        }
     }
 
     /** Move goods held for network promises into the edge network as targeted deliveries. */

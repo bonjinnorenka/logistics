@@ -687,6 +687,22 @@ public class NetworkController implements PlanningView {
         return orderQueue.containsKey(orderId);
     }
 
+    /** {@code true} while the order is either queued or in flight. */
+    public boolean isOrderActive(UUID orderId) {
+        return orderQueue.containsKey(orderId) || inTransitOrders.containsKey(orderId);
+    }
+
+    /** Whether any queued or in-flight order still needs {@code item}. */
+    public boolean hasActiveOrderFor(IItemKey item) {
+        for (Order order : orderQueue.values()) {
+            if (order.item().equals(item)) return true;
+        }
+        for (Order order : inTransitOrders.values()) {
+            if (order.item().equals(item)) return true;
+        }
+        return false;
+    }
+
     // ===== PlanningView =====
 
     /**

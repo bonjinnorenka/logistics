@@ -419,6 +419,36 @@ public interface ILogisticsNetwork {
     @Nullable
     BlockPos findFilteredSinkFor(ItemStack stack, BlockPos source);
 
+
+    // ===== Fallback Sink Operations =====
+
+    /**
+     * Register {@code pos} as a fallback sink endpoint. Fallback sinks are considered only when no
+     * ordinary sink accepts an unrouted item; unlike ordinary sink registrations they live in a
+     * separate table, so a moduleless pipe can represent an adjacent non-pipe receiver without
+     * conflicting with sink modules on the same pipe.
+     */
+    default void registerFallbackSink(BlockPos pos) {}
+
+    /** Remove a fallback sink endpoint. */
+    default void unregisterFallbackSink(BlockPos pos) {}
+
+    /** Whether {@code pos} is currently a fallback sink endpoint. */
+    default boolean isFallbackSink(BlockPos pos) { return false; }
+
+    /** Whether this network has any fallback sink endpoint, even one that is temporarily full. */
+    default boolean hasFallbackSinks() { return false; }
+
+    /** Find a fallback sink that accepts {@code stack} and has room for it right now. */
+    @Nullable
+    default BlockPos findFallbackSinkFor(ItemStack stack, BlockPos source) { return null; }
+
+    /** Whether any queued or in-flight order for {@code item} still exists. */
+    default boolean hasActiveOrderFor(IItemKey item) { return false; }
+
+    /** Whether {@code orderId} is still queued or in flight in this network. */
+    default boolean isOrderActive(UUID orderId) { return false; }
+
     // ===== Stray Recovery =====
 
     /**

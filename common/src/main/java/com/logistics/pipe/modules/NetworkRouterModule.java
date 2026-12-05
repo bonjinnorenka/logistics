@@ -8,6 +8,7 @@ import com.logistics.core.lib.pipe.RoutingModule;
 import com.logistics.pipe.network.NetDbg;
 import com.logistics.core.lib.pipe.Module;
 import com.logistics.core.lib.network.ILogisticsNetwork;
+import com.logistics.core.lib.network.NetworkSinkHandler;
 import com.logistics.core.lib.network.StrayClaim;
 import com.logistics.core.lib.pipe.Deliveries;
 import com.logistics.core.lib.pipe.PipeContext;
@@ -89,7 +90,13 @@ public class NetworkRouterModule implements Module, RoutingModule {
             }
         }
 
-        if (item.getDestination().equals(ctx.pos())) return RoutePlan.pass();
+        if (item.getDestination().equals(ctx.pos())) {
+            if (item.isFallbackSinkDelivery() && network.isFallbackSink(ctx.pos())) {
+                Direction sinkFace = fallbackSinkFace(ctx, item, options);
+                if (sinkFace != null) return RoutePlan.reroute(sinkFace);
+            }
+            return RoutePlan.pass();
+        }
 
         Direction nextHop = network.getNextHop(ctx.pos(), item.getDestination());
         if (nextHop != null && options.contains(nextHop)) {
@@ -136,6 +143,20 @@ public class NetworkRouterModule implements Module, RoutingModule {
                         ctx.pos(), sink, item.getStack().getItem());
                 return true;
             }
+
+            // Remote-order cargo must never be attracted back into the gateway that supplied it.
+            // Once it enters the requester inventory the TravelingItem metadata disappears, so the
+            // same physical item can be exported later after genuine local use or processing.
+            if (!item.isRemoteOrderDelivery()) {
+                BlockPos fallback = network.findFallbackSinkFor(item.getStack(), ctx.pos());
+                if (fallback != null) {
+                    item.setDestination(fallback);
+                    item.markFallbackSinkDelivery();
+                    NetDbg.out("[NetworkRouter @ {}] Assigned fallback destination {} for {}",
+                            ctx.pos(), fallback, item.getStack().getItem());
+                    return true;
+                }
+            }
         }
 
         StrayClaim claim = network.claimStrayDelivery(item.getStack(), ctx.pos(), exclude);
@@ -150,4 +171,16 @@ public class NetworkRouterModule implements Module, RoutingModule {
         return true;
     }
 
+
+    /** Direction toward an adjacent non-pipe fallback sink, when this pipe is only its graph endpoint. */
+    @Nullable
+    private static Direction fallbackSinkFace(PipeContext ctx, TravelingItem item, List<Direction> options) {
+        for (Direction direction : options) {
+            if (ctx.world().getBlockEntity(ctx.pos().relative(direction)) instanceof NetworkSinkHandler handler
+                    && handler.acceptsNetworkSink(ctx.pos(), item.getStack())) {
+                return direction;
+            }
+        }
+        return null;
+    }
 }

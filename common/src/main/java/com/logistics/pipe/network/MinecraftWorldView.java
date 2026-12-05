@@ -5,6 +5,7 @@ import com.logistics.core.lib.energy.IEnergyStorage;
 import com.logistics.core.lib.power.NetworkEnergySupplier;
 import com.logistics.core.lib.network.IWorldView;
 import com.logistics.core.lib.network.NetworkDispatchHandler;
+import com.logistics.core.lib.network.NetworkSinkHandler;
 import com.logistics.pipe.ItemPipe;
 import com.logistics.core.lib.pipe.PipeContext;
 import com.logistics.pipe.block.PipeBlock;
@@ -83,7 +84,17 @@ public class MinecraftWorldView implements IWorldView {
         ItemPipe pipe = block.getPipe();
         PipeContext ctx = pipeEntity.createContext();
 
-        return pipe.matchesSinkFilter(ctx, stack);
+        if (pipe.matchesSinkFilter(ctx, stack)) return true;
+
+        // A fallback sink is not a pipe module. The pipe is only the graph endpoint; the accepting
+        // inventory-like block adjacent to it decides whether the cargo may come in.
+        for (Direction direction : Direction.values()) {
+            if (level.getBlockEntity(pos.relative(direction)) instanceof NetworkSinkHandler handler
+                    && handler.acceptsNetworkSink(pos, stack)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override
@@ -97,6 +108,18 @@ public class MinecraftWorldView implements IWorldView {
 
         Direction face = pipe.unloadFaceFor(ctx, stack);
         if (face == null) {
+            // A fallback sink has no sink module whose unload face can be queried. Ask the adjacent
+            // non-pipe receiver directly before falling back to the historical permissive answer.
+            boolean externalSeen = false;
+            boolean externalHasRoom = false;
+            for (Direction direction : Direction.values()) {
+                if (level.getBlockEntity(pos.relative(direction)) instanceof NetworkSinkHandler handler
+                        && handler.acceptsNetworkSink(pos, stack)) {
+                    externalSeen = true;
+                    externalHasRoom |= handler.hasRoomForNetworkSink(pos, stack);
+                }
+            }
+            if (externalSeen) return externalHasRoom;
             // Unloads through a module rather than a capability on one face. Left alone: excluding
             // it would remove a route that works today.
             return true;

@@ -187,6 +187,7 @@ public class AdvancedExtractorModule implements MenuModule, TickingModule {
                 continue;
             }
 
+            if (!ExtractorBackpressure.mayExtract(ctx, key)) continue;
             long extracted = storage.extract(key, allowed, false);
             if (extracted > 0) {
                 NetDbg.out("[AdvancedExtractor @ {}] Extracted {}x{} via {}", ctx.pos(), extracted, key.toStack(1).getItem(), dir);

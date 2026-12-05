@@ -27,6 +27,7 @@ public final class Deliveries {
 
         item.setDestination(null);
         item.setDeliveryId(null);
+        item.clearFallbackSinkDelivery();
 
         if (network == null || deliveryId == null || destination == null) return;
         network.notifyDeliveryFailed(

@@ -41,6 +41,7 @@ public class PipeNetwork implements ILogisticsNetwork {
     private final FluidOrderBook fluidOrderBook;
     private final JobCoordinator jobCoordinator;
     private final SinkResolver sinkResolver;
+    private final Set<BlockPos> fallbackSinks = new LinkedHashSet<>();
 
     // Satellite registry: logical ID → pipe position
     private final Map<String, BlockPos> satellites = new HashMap<>();
@@ -123,6 +124,7 @@ public class PipeNetwork implements ILogisticsNetwork {
         fluidOrderBook.removeSupply(pos);
         fluidOrderBook.cancelOrdersFor(pos);
         sinkResolver.remove(pos);
+        fallbackSinks.remove(pos);
         satellites.entrySet().removeIf(e -> pos.equals(e.getValue()));
     }
 
@@ -456,6 +458,53 @@ public class PipeNetwork implements ILogisticsNetwork {
         }
     }
 
+
+    @Override
+    public void registerFallbackSink(BlockPos pos) {
+        fallbackSinks.add(pos);
+    }
+
+    @Override
+    public void unregisterFallbackSink(BlockPos pos) {
+        fallbackSinks.remove(pos);
+    }
+
+    @Override
+    public boolean isFallbackSink(BlockPos pos) {
+        return fallbackSinks.contains(pos);
+    }
+
+    @Override
+    public boolean hasFallbackSinks() {
+        return !fallbackSinks.isEmpty();
+    }
+
+    @Override
+    @Nullable
+    public BlockPos findFallbackSinkFor(ItemStack stack, @Nullable BlockPos source) {
+        if (worldView == null) return null;
+        BlockPos best = null;
+        for (BlockPos pos : fallbackSinks) {
+            if (!graph.contains(pos)) continue;
+            if (!worldView.matchesSinkFilter(pos, stack)) continue;
+            if (!worldView.sinkHasRoomFor(pos, stack)) continue;
+            if (best == null || RoutingPreference.among(source, graph::hopDistance).compare(pos, best) < 0) {
+                best = pos;
+            }
+        }
+        return best;
+    }
+
+    @Override
+    public boolean hasActiveOrderFor(IItemKey item) {
+        return controller.hasActiveOrderFor(item);
+    }
+
+    @Override
+    public boolean isOrderActive(UUID orderId) {
+        return controller.isOrderActive(orderId);
+    }
+
     @Override
     public void registerSink(BlockPos pos, int priority) {
         sinkResolver.registerSink(pos, priority);
@@ -648,6 +697,7 @@ public class PipeNetwork implements ILogisticsNetwork {
         fluidOrderBook.merge(other.fluidOrderBook);
         jobCoordinator.merge(other.jobCoordinator);
         sinkResolver.merge(other.sinkResolver);
+        fallbackSinks.addAll(other.fallbackSinks);
         energySources.addAll(other.energySources);
         other.satellites.forEach((satId, pos) -> {
             BlockPos existing = satellites.get(satId);

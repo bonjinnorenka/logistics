@@ -141,6 +141,7 @@ public final class NetworkInjection {
                 stack.copy(), pipeFace.getOpposite(),
                 LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_MIN_SPEED), requester);
         item.setDeliveryId(deliveryId);
+        item.markRemoteOrderDelivery();
         if (!pipe.forceAddItem(item, pipeFace)) {
             return Result.refused("adjacent pipe refused the item");
         }
