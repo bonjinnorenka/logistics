@@ -15,7 +15,9 @@ def run(args):
         h.cmd('tick rate 20'); pair=f'rc7-export-{args.label}-{args.base_x}-{int(time.time())}'
         h.build_core_rig(pair=pair); h.build_central_processing(); h.configure_sink_default(True); h.build_branch_modules()
         h.fill('extractor_chest',[('minecraft:cobblestone',64)]*9)
-        time.sleep(.5); initial=h.audit(); initial_drops=drops_present(h)
+        time.sleep(.5)
+        h.kill_drops(); time.sleep(.2); h.kill_drops()
+        initial=h.audit(); initial_drops=drops_present(h)
         h.power_extractor(); h.configure_extractor_direction(3)
         start=gametick(h); wall=time.time(); h.cmd(f'tick rate {args.rate}')
         last=0

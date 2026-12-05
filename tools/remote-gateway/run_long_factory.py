@@ -144,6 +144,10 @@ def run(args):
         # registration before the extractor is powered. This mirrors an established factory;
         # the measurement itself still starts only after the physical initial audit.
         time.sleep(3)
+        # Breaking nether vegetation while clearing the rig can spawn environmental drops a tick
+        # later. No logistics module is active yet, so anything loose now is pre-test debris and
+        # must not be confused with cargo dropped by the factory under measurement.
+        h.kill_drops(); time.sleep(.2); h.kill_drops()
         initial=h.audit(); initial_drop_counts=drop_counts(h); initial_drops=bool(initial_drop_counts)
         observed_drops=Counter(); drop_events=[]
         h.install_module("extractor_pipe", "logistics:pipe/extractor_module_mkiii", "22222222-2222-2222-2222-222222222222")
