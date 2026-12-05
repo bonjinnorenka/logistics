@@ -465,4 +465,164 @@ public final class RemoteGatewayV2GameTestBody {
     }
 
 
+    /**
+     * A11: ordinary extractor overflow is held in gateway buffers while the centre has no room,
+     * remains held when room appears but power is unavailable, and is retried safely afterwards.
+     */
+    public static void testExtractorOverflowWaitsForCentralRoomAndPower(GameTestHelper context) {
+        placeCorePair(context);
+        addCentralSink(context);
+        addEdgeExtractor(context, Items.IRON_INGOT, 8);
+        BlockPos centralSinkChest = new BlockPos(2, Y, 2);
+        BlockPos centralPower = CENTRAL_PROVIDER.above();
+
+        context.runAfterDelay(2, () -> {
+            ChestBlockEntity chest = chest(context, centralSinkChest);
+            for (int slot = 0; slot < chest.getContainerSize(); slot++) {
+                chest.setItem(slot, new ItemStack(Items.STONE, Items.STONE.getDefaultMaxStackSize()));
+            }
+        });
+        context.runAfterDelay(4, () -> {
+            HubGatewayBlockEntity hub = (HubGatewayBlockEntity) context.getBlockEntity(HUB);
+            EdgeGatewayBlockEntity edge = (EdgeGatewayBlockEntity) context.getBlockEntity(EDGE);
+            hub.setPairId(pairId(context));
+            edge.setPairId(pairId(context));
+        });
+
+        // With power available but no room at the only central sink, nothing may enter or drop.
+        context.runAfterDelay(70, () -> {
+            if (count(context, centralSinkChest, Items.IRON_INGOT) != 0) {
+                context.fail("cargo entered the centre although its only sink was full");
+                return;
+            }
+            try {
+                context.assertItemEntityNotPresent(Items.IRON_INGOT);
+            } catch (AssertionError e) {
+                context.fail("backpressured central export was dropped while the sink was full: " + e.getMessage());
+                return;
+            }
+
+            // Make room but remove routing power. The hub must continue to hold rather than inject
+            // cargo that the unpowered router would drop.
+            chest(context, centralSinkChest).clearContent();
+            IEnergyStorage energy = ((PowerJunctionBlockEntity) context.getBlockEntity(centralPower)).networkEnergyStorage();
+            energy.extract(PowerJunctionBlockEntity.CAPACITY, false);
+        });
+        context.runAfterDelay(120, () -> {
+            if (count(context, centralSinkChest, Items.IRON_INGOT) != 0) {
+                context.fail("cargo entered the centre although the network had no routing power");
+                return;
+            }
+            try {
+                context.assertItemEntityNotPresent(Items.IRON_INGOT);
+            } catch (AssertionError e) {
+                context.fail("backpressured central export was dropped while power was unavailable: " + e.getMessage());
+                return;
+            }
+            IEnergyStorage energy = ((PowerJunctionBlockEntity) context.getBlockEntity(centralPower)).networkEnergyStorage();
+            energy.insert(PowerJunctionBlockEntity.CAPACITY, false);
+
+            poll(context, new int[]{0}, () -> count(context, centralSinkChest, Items.IRON_INGOT) >= 8, () -> {
+                if (count(context, centralSinkChest, Items.IRON_INGOT) != 8) {
+                    context.fail("central retry duplicated extractor output: "
+                            + count(context, centralSinkChest, Items.IRON_INGOT));
+                    return;
+                }
+                finish(context);
+            }, () -> "gateway-buffered extractor output never reached the central sink after room and power returned");
+        });
+    }
+
+
+    /** Count an item in a chest that lives outside the GameTest structure dimension. */
+    private static int count(net.minecraft.server.level.ServerLevel level, BlockPos pos, Item item) {
+        if (!(level.getBlockEntity(pos) instanceof ChestBlockEntity chest)) return 0;
+        int total = 0;
+        for (int slot = 0; slot < chest.getContainerSize(); slot++) {
+            ItemStack stack = chest.getItem(slot);
+            if (stack.is(item)) total += stack.getCount();
+        }
+        return total;
+    }
+
+    private static void placePower(net.minecraft.server.level.ServerLevel level, BlockPos pos) {
+        level.setBlockAndUpdate(pos, LogisticsPipe.BLOCK.POWER_JUNCTION.defaultBlockState());
+        PowerJunctionBlockEntity junction = (PowerJunctionBlockEntity) level.getBlockEntity(pos);
+        IEnergyStorage energy = junction.energyStorage(null);
+        long remaining = PowerJunctionBlockEntity.CAPACITY;
+        while (remaining > 0) {
+            long inserted = energy.insert(remaining, false);
+            if (inserted <= 0) break;
+            remaining -= inserted;
+        }
+    }
+
+    /**
+     * A15: an ordinary Requester in another dimension uses the transparent proxy path. The remote
+     * chunk is force-loaded only for the duration of the test so its network can tick; the gateway
+     * itself never force-loads anything.
+     */
+    public static void testCrossDimensionRequesterReceivesCentralStock(GameTestHelper context) {
+        placeCorePair(context);
+        var nether = context.getLevel().getServer().getLevel(net.minecraft.world.level.Level.NETHER);
+        if (nether == null) {
+            context.fail("the test server has no nether level");
+            return;
+        }
+
+        BlockPos edgePos = new BlockPos(0, 70, 0);
+        BlockPos pipePos = new BlockPos(1, 70, 0);
+        BlockPos requesterPos = new BlockPos(2, 70, 0);
+        BlockPos chestPos = new BlockPos(3, 70, 0);
+        nether.setChunkForced(0, 0, true);
+        nether.getChunk(0, 0);
+        nether.setBlockAndUpdate(edgePos, LogisticsPipe.BLOCK.EDGE_GATEWAY.defaultBlockState());
+        nether.setBlockAndUpdate(pipePos, LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE.defaultBlockState());
+        nether.setBlockAndUpdate(requesterPos, LogisticsPipe.BLOCK.REQUESTER_LOGISTICS_PIPE.defaultBlockState());
+        nether.setBlockAndUpdate(chestPos, Blocks.CHEST.defaultBlockState());
+        placePower(nether, pipePos.above());
+
+        context.runAfterDelay(3, () -> {
+            PipeBlockEntity requesterEntity = (PipeBlockEntity) nether.getBlockEntity(requesterPos);
+            PipeBlock block = (PipeBlock) requesterEntity.getBlockState().getBlock();
+            RequesterModule requester = block.getPipe().getModule(RequesterModule.class, requesterEntity);
+            if (requester == null) {
+                context.fail("missing requester module in the nether branch");
+                return;
+            }
+            PipeContext ctx = new PipeContext(nether, requesterPos,
+                    nether.getBlockState(requesterPos), requesterEntity);
+            requester.setRequestConfig(ctx, 0, "minecraft:diamond", 16);
+        });
+
+        context.runAfterDelay(4, () -> {
+            fillChest(context, CENTRAL_CHEST, Items.DIAMOND, 16);
+            HubGatewayBlockEntity hub = (HubGatewayBlockEntity) context.getBlockEntity(HUB);
+            EdgeGatewayBlockEntity edge = (EdgeGatewayBlockEntity) nether.getBlockEntity(edgePos);
+            hub.setPairId(pairId(context) + "-nether");
+            edge.setPairId(pairId(context) + "-nether");
+
+            poll(context, new int[]{0}, () -> {
+                PipeNetwork central = networkAt(context, CENTRAL_PROVIDER);
+                PipeNetwork branch = NetworkRegistry.getNetwork(nether, pipePos);
+                return central != null && branch != null && hub.counterpart() != null && edge.counterpart() != null
+                        && branch.getAvailableAmount(new ItemStack(Items.DIAMOND)) >= 16;
+            }, () -> poll(context, new int[]{0}, () -> count(nether, chestPos, Items.DIAMOND) >= 16, () -> {
+                if (count(nether, chestPos, Items.DIAMOND) != 16) {
+                    context.fail("cross-dimension requester received duplicated/short cargo: "
+                            + count(nether, chestPos, Items.DIAMOND));
+                    return;
+                }
+                for (BlockPos pos : new BlockPos[]{chestPos, requesterPos, pipePos.above(), pipePos, edgePos}) {
+                    nether.setBlockAndUpdate(pos, Blocks.AIR.defaultBlockState());
+                }
+                nether.setChunkForced(0, 0, false);
+                GatewayPairRegistry.get().remove(edge.where());
+                finish(context);
+            }, () -> "central diamonds never reached the ordinary requester chest in the nether"),
+                    () -> "central stock was never proxied into the nether branch network");
+        });
+    }
+
+
 }

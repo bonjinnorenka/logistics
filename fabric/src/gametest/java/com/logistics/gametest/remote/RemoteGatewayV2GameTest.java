@@ -43,5 +43,15 @@ public class RemoteGatewayV2GameTest {
         RemoteGatewayV2GameTestBody.testRemoteCargoRefusedByFullDestinationIsRetriedWithoutLoss(context);
     }
 
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 500)
+    public void testExtractorOverflowWaitsForCentralRoomAndPower(GameTestHelper context) {
+        RemoteGatewayV2GameTestBody.testExtractorOverflowWaitsForCentralRoomAndPower(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 900)
+    public void testCrossDimensionRequesterReceivesCentralStock(GameTestHelper context) {
+        RemoteGatewayV2GameTestBody.testCrossDimensionRequesterReceivesCentralStock(context);
+    }
+
 
 }

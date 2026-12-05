@@ -49,5 +49,15 @@ public final class RemoteGatewayV2GameTestRegistration {
         RemoteGatewayV2GameTestBody.testRemoteCargoRefusedByFullDestinationIsRetriedWithoutLoss(context);
     }
 
+    @GameTest(template = "empty", batch = "remotegatewayv2", timeoutTicks = 500)
+    public static void testExtractorOverflowWaitsForCentralRoomAndPower(GameTestHelper context) {
+        RemoteGatewayV2GameTestBody.testExtractorOverflowWaitsForCentralRoomAndPower(context);
+    }
+
+    @GameTest(template = "empty", batch = "remotegatewayv2", timeoutTicks = 900)
+    public static void testCrossDimensionRequesterReceivesCentralStock(GameTestHelper context) {
+        RemoteGatewayV2GameTestBody.testCrossDimensionRequesterReceivesCentralStock(context);
+    }
+
 
 }
