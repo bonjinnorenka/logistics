@@ -146,19 +146,47 @@ public class NetworkController implements PlanningView {
      * @param priority dispatch priority (lower = preferred; 1 = real stock, 5 = crafter)
      */
     public void registerSupply(BlockPos pos, Map<IItemKey, Long> items, int priority) {
-        // Remove all existing entries for this position
-        for (List<SupplyEntry> entries : supplyTable.values()) {
-            entries.removeIf(e -> e.pos.equals(pos));
-        }
-        supplyTable.entrySet().removeIf(e -> e.getValue().isEmpty());
+        clearSupplyEntries(pos);
 
         // Add fresh entries, keeping the list in the priority-then-position base order
         for (Map.Entry<IItemKey, Long> entry : items.entrySet()) {
             if (entry.getValue() < 0) continue;
-            List<SupplyEntry> list = supplyTable.computeIfAbsent(entry.getKey(), k -> new ArrayList<>());
-            list.add(new SupplyEntry(pos, entry.getValue(), priority));
-            list.sort(BASE_ORDER);
+            addSupplyEntry(entry.getKey(), pos, entry.getValue(), priority);
         }
+    }
+
+    /**
+     * Register physical stock and crafting capability as independent facts for one provider.
+     *
+     * <p>A mixed capability creates at most two entries: the positive stock entry is inserted first
+     * so it is preferred at equal priority, while the zero entry remains the network's established
+     * dynamic-provider marker. Neither fact is collapsed into the other's display semantics.
+     */
+    public void registerSupplyCapabilities(
+            BlockPos pos, Map<IItemKey, SupplyCapability> items, int priority) {
+        clearSupplyEntries(pos);
+        for (Map.Entry<IItemKey, SupplyCapability> entry : items.entrySet()) {
+            SupplyCapability capability = entry.getValue();
+            if (capability.stock() > 0) {
+                addSupplyEntry(entry.getKey(), pos, capability.stock(), priority);
+            }
+            if (capability.craftable()) {
+                addSupplyEntry(entry.getKey(), pos, 0L, priority);
+            }
+        }
+    }
+
+    private void clearSupplyEntries(BlockPos pos) {
+        for (List<SupplyEntry> entries : supplyTable.values()) {
+            entries.removeIf(e -> e.pos.equals(pos));
+        }
+        supplyTable.entrySet().removeIf(e -> e.getValue().isEmpty());
+    }
+
+    private void addSupplyEntry(IItemKey item, BlockPos pos, long amount, int priority) {
+        List<SupplyEntry> list = supplyTable.computeIfAbsent(item, k -> new ArrayList<>());
+        list.add(new SupplyEntry(pos, amount, priority));
+        list.sort(BASE_ORDER);
     }
 
     /**
@@ -850,6 +878,27 @@ public class NetworkController implements PlanningView {
                 total += e.available; // 0 for crafters; positive for real stock
             }
             result.merge(entry.getKey().toStack(1), total, Long::sum);
+        }
+        return result;
+    }
+
+    /**
+     * Independent supply facts for remote proxies and diagnostics. Unlike the display-oriented
+     * {@link #getAllAvailableItems()}, a positive physical stock total does not erase the separate
+     * fact that a dynamic provider can craft the item.
+     */
+    public Map<IItemKey, SupplyCapability> getSupplyCapabilities() {
+        Map<IItemKey, SupplyCapability> result = new HashMap<>();
+        for (Map.Entry<IItemKey, List<SupplyEntry>> entry : supplyTable.entrySet()) {
+            long stock = 0;
+            boolean craftable = false;
+            for (SupplyEntry supply : entry.getValue()) {
+                if (supply.available == 0) craftable = true;
+                else stock += supply.available;
+            }
+            if (stock > 0 || craftable) {
+                result.put(entry.getKey(), new SupplyCapability(stock, craftable));
+            }
         }
         return result;
     }

@@ -26,6 +26,11 @@ public final class RemoteGatewayV2GameTestRegistration {
         RemoteGatewayV2GameTestBody.testRequesterReceivesCentrallyCraftedItem(context);
     }
 
+    @GameTest(template = "empty", batch = "remotegatewayv2", timeoutTicks = 600)
+    public static void testMixedCentralStockAndCraftingCompletesOrderForTwo(GameTestHelper context) {
+        RemoteGatewayV2GameTestBody.testMixedCentralStockAndCraftingCompletesOrderForTwo(context);
+    }
+
     @GameTest(template = "empty", batch = "remotegatewayv2", timeoutTicks = 300)
     public static void testLocalProviderIsPreferredOverCentralStock(GameTestHelper context) {
         RemoteGatewayV2GameTestBody.testLocalProviderIsPreferredOverCentralStock(context);
@@ -63,6 +68,5 @@ public final class RemoteGatewayV2GameTestRegistration {
     public static void testRemoteOrderSurvivesSimulatedServerRestart(GameTestHelper context) {
         RemoteGatewayV2GameTestBody.testRemoteOrderSurvivesSimulatedServerRestart(context);
     }
-
 
 }

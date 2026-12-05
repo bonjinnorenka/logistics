@@ -83,6 +83,16 @@ public final class RemoteStockLookup {
     }
 
     /**
+     * Supply facts with physical stock and crafting capability kept separate. This is the remote
+     * proxy's input; {@link #snapshot()} remains the legacy stock-display aggregate.
+     */
+    public java.util.Map<com.logistics.core.lib.storage.IItemKey,
+            com.logistics.core.lib.network.SupplyCapability> capabilitySnapshot() {
+        if (network == null) return java.util.Map.of();
+        return network.getSupplyCapabilities();
+    }
+
+    /**
      * Whether the network could ever satisfy the request, stock or crafting alike.
      *
      * <p>Uses the same check the placement uses, so a search result that says "yes" and a placement

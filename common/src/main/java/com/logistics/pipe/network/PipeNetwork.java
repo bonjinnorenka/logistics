@@ -165,6 +165,17 @@ public class PipeNetwork implements ILogisticsNetwork {
     }
 
     @Override
+    public void registerSupplyCapabilities(
+            BlockPos pos, Map<IItemKey, SupplyCapability> items, int priority) {
+        controller.registerSupplyCapabilities(pos, items, priority);
+    }
+
+    @Override
+    public Map<IItemKey, SupplyCapability> getSupplyCapabilities() {
+        return controller.getSupplyCapabilities();
+    }
+
+    @Override
     public long getAvailableAmount(ItemStack stack) {
         return controller.getAvailableAmount(ItemStorageLookup.of(stack));
     }

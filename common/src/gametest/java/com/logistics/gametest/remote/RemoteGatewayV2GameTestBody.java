@@ -24,9 +24,12 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.Container;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import org.jetbrains.annotations.Nullable;
+
+import java.util.Map;
 
 /**
  * End-to-end tests for transparent Remote Gateway v2 access.
@@ -82,7 +85,6 @@ public final class RemoteGatewayV2GameTestBody {
         return (ChestBlockEntity) context.getBlockEntity(pos);
     }
 
-
     private static void fillChest(GameTestHelper context, BlockPos pos, Item item, int amount) {
         ChestBlockEntity chest = chest(context, pos);
         int remaining = amount;
@@ -95,10 +97,10 @@ public final class RemoteGatewayV2GameTestBody {
     }
 
     private static int count(GameTestHelper context, BlockPos pos, Item item) {
-        ChestBlockEntity chest = chest(context, pos);
+        Container container = (Container) context.getBlockEntity(pos);
         int total = 0;
-        for (int slot = 0; slot < chest.getContainerSize(); slot++) {
-            ItemStack stack = chest.getItem(slot);
+        for (int slot = 0; slot < container.getContainerSize(); slot++) {
+            ItemStack stack = container.getItem(slot);
             if (stack.is(item)) total += stack.getCount();
         }
         return total;
@@ -154,6 +156,29 @@ public final class RemoteGatewayV2GameTestBody {
                     && central.getAvailableAmount(new ItemStack(item)) >= amount
                     && branch.getAvailableAmount(new ItemStack(item)) >= amount;
         }, then, () -> "central stock was never proxied into the branch network");
+    }
+
+    private static String componentContents(com.logistics.core.lib.items.ItemInventoryComponent component) {
+        StringBuilder out = new StringBuilder("[");
+        for (int slot = 0; slot < component.getContainerSize(); slot++) {
+            ItemStack stack = component.getItem(slot);
+            if (!stack.isEmpty()) {
+                if (out.length() > 1) out.append(',');
+                out.append(stack.getItem()).append('x').append(stack.getCount());
+            }
+        }
+        return out.append(']').toString();
+    }
+
+    private static String remoteOrderSummary(HubGatewayBlockEntity hub) {
+        StringBuilder out = new StringBuilder("[");
+        for (var order : hub.orderBook().all()) {
+            if (out.length() > 1) out.append(',');
+            out.append(order.state()).append(':').append(order.receivedAtHub()).append('/')
+                    .append(order.deliveredToEdge()).append('/').append(order.requested())
+                    .append("c").append(order.committedAtCentral());
+        }
+        return out.append(']').toString();
     }
 
     private static void finish(GameTestHelper context) {
@@ -217,7 +242,6 @@ public final class RemoteGatewayV2GameTestBody {
         fillChest(context, source, item, amount);
     }
 
-
     /** Put a one-ingredient crafting pipe onto the central network branch north of its hub pipe. */
     private static void addCentralCrafter(GameTestHelper context) {
         BlockPos craftingPipe = new BlockPos(2, Y, 1);
@@ -254,6 +278,64 @@ public final class RemoteGatewayV2GameTestBody {
                     () -> finish(context),
                     () -> "centrally crafted planks never reached the ordinary branch requester"),
                     () -> "central crafting capability was never proxied into the branch network");
+        });
+    }
+    /** P1-A reproduction: one real crafting table plus central crafting must satisfy an order for two. */
+    public static void testMixedCentralStockAndCraftingCompletesOrderForTwo(GameTestHelper context) {
+        placeCorePair(context);
+        placeConsumerChain(context, false);
+
+        BlockPos craftingPipe = new BlockPos(2, Y, 1);
+        BlockPos crafter = new BlockPos(2, Y, 2);
+        context.setBlock(crafter, Blocks.CRAFTER);
+        context.setBlock(craftingPipe, LogisticsPipe.BLOCK.CRAFTING_LOGISTICS_PIPE);
+        context.runAfterDelay(2, () -> {
+            CraftingModule crafting = module(context, craftingPipe, CraftingModule.class);
+            PipeContext ctx = pipeContext(context, craftingPipe);
+            for (int slot : new int[]{0, 1, 3, 4}) {
+                crafting.setIngredient(ctx, slot, "minecraft:oak_planks", 1);
+            }
+            crafting.setResult(ctx, "minecraft:crafting_table", 1);
+        });
+        context.runAfterDelay(4, () -> {
+            fillChest(context, CENTRAL_CHEST, Items.CRAFTING_TABLE, 1);
+            chest(context, CENTRAL_CHEST).setItem(1, new ItemStack(Items.OAK_PLANKS, 4));
+            HubGatewayBlockEntity hub = (HubGatewayBlockEntity) context.getBlockEntity(HUB);
+            EdgeGatewayBlockEntity edge = (EdgeGatewayBlockEntity) context.getBlockEntity(EDGE);
+            hub.setPairId(pairId(context));
+            edge.setPairId(pairId(context));
+
+            poll(context, new int[]{0}, () -> {
+                PipeNetwork branch = networkAt(context, EDGE_PIPE);
+                return branch != null && branch.getAvailableAmount(new ItemStack(Items.CRAFTING_TABLE)) == Long.MAX_VALUE;
+            }, () -> {
+                module(context, EDGE_CONSUMER_PIPE, RequesterModule.class)
+                        .requestItem(pipeContext(context, EDGE_CONSUMER_PIPE), new ItemStack(Items.CRAFTING_TABLE), 2);
+                context.runAfterDelay(180, () -> {
+                    if (count(context, EDGE_CONSUMER_CHEST, Items.CRAFTING_TABLE) >= 2) return;
+                    PipeNetwork central = networkAt(context, CENTRAL_PROVIDER);
+                    PipeNetwork branch = networkAt(context, EDGE_PIPE);
+                    String detail = "delivered=" + count(context, EDGE_CONSUMER_CHEST, Items.CRAFTING_TABLE)
+                            + ", centralTables=" + count(context, CENTRAL_CHEST, Items.CRAFTING_TABLE)
+                            + ", centralPlanks=" + count(context, CENTRAL_CHEST, Items.OAK_PLANKS)
+                            + ", crafterPlanks=" + count(context, crafter, Items.OAK_PLANKS)
+                            + ", crafterTables=" + count(context, crafter, Items.CRAFTING_TABLE)
+                            + ", hubOrderSlots=" + componentContents(hub.orderSlots())
+                            + ", hubDepositSlots=" + componentContents(hub.depositSlots())
+                            + ", hubOrders=" + remoteOrderSummary(hub)
+                            + ", centralQueuedTables=" + (central == null ? -1 : central.getUndispatchedOrderAmount(new ItemStack(Items.CRAFTING_TABLE)))
+                            + ", branchQueuedTables=" + (branch == null ? -1 : branch.getUndispatchedOrderAmount(new ItemStack(Items.CRAFTING_TABLE)))
+                            + ", centralAvailTables=" + (central == null ? -1 : central.getAvailableAmount(new ItemStack(Items.CRAFTING_TABLE)))
+                            + ", branchAvailTables=" + (branch == null ? -1 : branch.getAvailableAmount(new ItemStack(Items.CRAFTING_TABLE)))
+                            + ", centralCaps=" + (central == null ? Map.of() : central.getSupplyCapabilities());
+                    context.fail("mixed stock/craft order stalled: " + detail);
+                });
+                poll(context, new int[]{0}, () -> count(context, EDGE_CONSUMER_CHEST, Items.CRAFTING_TABLE) >= 2,
+                    () -> finish(context), () -> "mixed stock/craft order did not complete: delivered="
+                            + count(context, EDGE_CONSUMER_CHEST, Items.CRAFTING_TABLE)
+                            + ", centralTables=" + count(context, CENTRAL_CHEST, Items.CRAFTING_TABLE)
+                            + ", centralPlanks=" + count(context, CENTRAL_CHEST, Items.OAK_PLANKS));
+            }, () -> "central mixed supply was never proxied into the branch network");
         });
     }
 
@@ -465,7 +547,6 @@ public final class RemoteGatewayV2GameTestBody {
                         }), () -> "central provider never dispatched the requested diamonds")));
     }
 
-
     /**
      * A11: ordinary extractor overflow is held in gateway buffers while the centre has no room,
      * remains held when room appears but power is unavailable, and is retried safely afterwards.
@@ -533,7 +614,6 @@ public final class RemoteGatewayV2GameTestBody {
             }, () -> "gateway-buffered extractor output never reached the central sink after room and power returned");
         });
     }
-
 
     /** Count an item in a chest that lives outside the GameTest structure dimension. */
     private static int count(net.minecraft.server.level.ServerLevel level, BlockPos pos, Item item) {
@@ -625,7 +705,6 @@ public final class RemoteGatewayV2GameTestBody {
         });
     }
 
-
     /**
      * A13/A14: simulate a server restart by discarding every in-memory network and letting the same
      * loaded pipes form fresh ones. Persisted cargo, delivery ids, edge forwarding debt and requester
@@ -698,6 +777,5 @@ public final class RemoteGatewayV2GameTestBody {
                                     () -> "the hub never restored the original central order accounting after restart");
                         }), () -> "the first 16 central diamonds were never dispatched before the restart")));
     }
-
 
 }

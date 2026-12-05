@@ -3,6 +3,7 @@ package com.logistics.pipe.network;
 import com.logistics.core.lib.network.FulfillmentMode;
 import com.logistics.core.lib.network.NetworkGraph;
 import com.logistics.core.lib.network.RoutingPreference;
+import com.logistics.core.lib.network.SupplyCapability;
 import com.logistics.core.lib.storage.IItemKey;
 import com.logistics.test.MinecraftTestEnvironment;
 import com.logistics.test.TestItemKey;
@@ -137,6 +138,29 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
         assertNotNull(cmd2);
         assertEquals(PROVIDER2, cmd2.provider(), "Should dispatch remainder from crafter");
         assertEquals(11L, cmd2.amount(), "Should dispatch exactly the remaining amount");
+    }
+
+    @Test
+    void testDispatch_mixedStockAndCraftFromSameProvider() {
+        // A remote proxy republishes both facts from one non-pipe position: one physical item and
+        // the ability to craft more. The physical item must be used first, then the remainder must
+        // still reach the dynamic entry rather than being hidden by the shared provider position.
+        controller.registerSupplyCapabilities(PROVIDER1,
+                Map.of(diamond(), new SupplyCapability(5L, true)), 9);
+        controller.registerProviderCheck(PROVIDER1, (amount, checker) -> List.of());
+
+        UUID orderId = controller.placeOrder(diamond(), 6L, REQUESTER);
+
+        NetworkController.DispatchCommand first = controller.nextDispatchable();
+        assertNotNull(first, "mixed stock/craft supply should dispatch its physical stock first");
+        assertEquals(PROVIDER1, first.provider());
+        assertEquals(5L, first.amount());
+        controller.recordDispatched(orderId, 5L);
+
+        NetworkController.DispatchCommand second = controller.nextDispatchable();
+        assertNotNull(second, "the craftable remainder should dispatch after the physical stock");
+        assertEquals(PROVIDER1, second.provider());
+        assertEquals(1L, second.amount());
     }
 
     // ===== Supply Reservation =====

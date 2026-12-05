@@ -38,6 +38,30 @@ public interface ILogisticsNetwork {
     void registerSupply(BlockPos pos, Map<IItemKey, Long> items, int priority);
 
     /**
+     * Register supply whose physical stock and on-demand crafting capability are independent.
+     * Implementations may represent both facts for the same item at one provider position.
+     * Existing stock-display semantics are unchanged: this is a supply-registration/snapshot API,
+     * not a reinterpretation of {@link #getAllAvailableItems()}.
+     */
+    default void registerSupplyCapabilities(
+            BlockPos pos, Map<IItemKey, SupplyCapability> items, int priority) {
+        Map<IItemKey, Long> flattened = new java.util.HashMap<>();
+        items.forEach((item, capability) -> {
+            if (capability.stock() > 0) flattened.put(item, capability.stock());
+            else if (capability.craftable()) flattened.put(item, 0L);
+        });
+        registerSupply(pos, flattened, priority);
+    }
+
+    /**
+     * Current physical-stock and crafting capabilities keyed by item. Positive stock never implies
+     * crafting capability, and crafting capability never implies infinite physical stock.
+     */
+    default Map<IItemKey, SupplyCapability> getSupplyCapabilities() {
+        return Map.of();
+    }
+
+    /**
      * Get the total available amount of an item across all providers.
      *
      * @param stack Item to query

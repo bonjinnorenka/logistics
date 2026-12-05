@@ -20,6 +20,11 @@ public class RemoteGatewayV2GameTest {
         RemoteGatewayV2GameTestBody.testRequesterReceivesCentrallyCraftedItem(context);
     }
 
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 600)
+    public void testMixedCentralStockAndCraftingCompletesOrderForTwo(GameTestHelper context) {
+        RemoteGatewayV2GameTestBody.testMixedCentralStockAndCraftingCompletesOrderForTwo(context);
+    }
+
     @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 300)
     public void testLocalProviderIsPreferredOverCentralStock(GameTestHelper context) {
         RemoteGatewayV2GameTestBody.testLocalProviderIsPreferredOverCentralStock(context);
@@ -57,6 +62,5 @@ public class RemoteGatewayV2GameTest {
     public void testRemoteOrderSurvivesSimulatedServerRestart(GameTestHelper context) {
         RemoteGatewayV2GameTestBody.testRemoteOrderSurvivesSimulatedServerRestart(context);
     }
-
 
 }

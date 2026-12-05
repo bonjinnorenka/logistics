@@ -606,25 +606,22 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity implement
             return;
         }
 
-        Map<IItemKey, Long> supply = new java.util.HashMap<>();
-        lookup.snapshot().forEach((stack, amount) -> {
-            IItemKey key = ItemStorageLookup.of(stack);
-            if (amount == 0) {
-                // Zero is the network's dynamic-provider marker; here it means the centre can craft it.
-                supply.put(key, 0L);
-                return;
-            }
+        Map<IItemKey, com.logistics.core.lib.network.SupplyCapability> supply = new java.util.HashMap<>();
+        lookup.capabilitySnapshot().forEach((key, capability) -> {
             // Goods already owed to this hub are not free central stock. Subtracting them is what
             // prevents two branch-side networks from interpreting the same central stack as unreserved.
             var centralPipe = NetworkInjection.adjacentPipe(serverLevel, hub.getBlockPos());
             ILogisticsNetwork centralNetwork = centralPipe == null ? null : centralPipe.getNetwork();
             long centralObligation = centralNetwork == null
                     ? 0 : centralNetwork.getUndispatchedOrderAmount(key.toStack(1));
-            long free = Math.max(0L, amount - centralObligation);
-            if (free > 0) supply.put(key, free);
+            long free = Math.max(0L, capability.stock() - centralObligation);
+            if (free > 0 || capability.craftable()) {
+                supply.put(key, new com.logistics.core.lib.network.SupplyCapability(
+                        free, capability.craftable()));
+            }
         });
 
-        network.registerSupply(worldPosition, supply, PROXY_PROVIDER_PRIORITY);
+        network.registerSupplyCapabilities(worldPosition, supply, PROXY_PROVIDER_PRIORITY);
         network.registerProviderCheck(worldPosition, new ProviderCanFulfill() {
             @Override
             public List<IItemKey> getMissing(long amount, IngredientChecker checker) {
