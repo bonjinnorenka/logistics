@@ -33,40 +33,40 @@ class GatewayRecipeContractTest {
     }
 
     @Test
-    @DisplayName("the hub gateway is crafted from the remote-logistics parts")
+    @DisplayName("the hub gateway is crafted from logistics pipes, diamonds and ender pearls")
     void hubRecipeUsesTheRemoteParts() throws IOException {
         JsonObject recipe = loadJson("data/logistics/recipe/pipe/hub_gateway.json");
 
         assertThat(recipe.get("type").getAsString()).isEqualTo("minecraft:crafting_shaped");
         List<String> pattern =
                 recipe.getAsJsonArray("pattern").asList().stream().map(e -> e.getAsString()).toList();
-        assertThat(pattern).containsExactly("IGI", "EPE", "IRI");
+        assertThat(pattern).containsExactly("DED", "VCV", "DED");
 
         JsonObject key = recipe.getAsJsonObject("key");
-        assertThat(RecipeJson.ingredient(key.get("I"))).isEqualTo("#c:gears/iron");
-        assertThat(RecipeJson.ingredient(key.get("G"))).isEqualTo("#c:gears/gold");
+        assertThat(RecipeJson.ingredient(key.get("D"))).isEqualTo("minecraft:diamond");
         assertThat(RecipeJson.ingredient(key.get("E"))).isEqualTo("minecraft:ender_pearl");
-        assertThat(RecipeJson.ingredient(key.get("P"))).isEqualTo("logistics:pipe/basic_logistics_pipe");
-        assertThat(RecipeJson.ingredient(key.get("R"))).isEqualTo("minecraft:redstone_block");
+        assertThat(RecipeJson.ingredient(key.get("V"))).isEqualTo("logistics:pipe/provider_logistics_pipe");
+        assertThat(RecipeJson.ingredient(key.get("C"))).isEqualTo("logistics:pipe/crafting_logistics_pipe");
 
         assertThat(recipe.getAsJsonObject("result").get("id").getAsString())
                 .isEqualTo("logistics:pipe/hub_gateway");
     }
 
     @Test
-    @DisplayName("the edge gateway is cheaper than the hub and needs a pair of pearls")
+    @DisplayName("the edge gateway uses gold gears, diamonds, pearls and a requester pipe")
     void edgeRecipeIsTheCheaperEnd() throws IOException {
         JsonObject recipe = loadJson("data/logistics/recipe/pipe/edge_gateway.json");
 
         assertThat(recipe.get("type").getAsString()).isEqualTo("minecraft:crafting_shaped");
         List<String> pattern =
                 recipe.getAsJsonArray("pattern").asList().stream().map(e -> e.getAsString()).toList();
-        assertThat(pattern).containsExactly(" C ", "EPE", " C ");
+        assertThat(pattern).containsExactly("GEG", "DQD", "GEG");
 
         JsonObject key = recipe.getAsJsonObject("key");
-        assertThat(RecipeJson.ingredient(key.get("C"))).isEqualTo("#c:gears/copper");
+        assertThat(RecipeJson.ingredient(key.get("G"))).isEqualTo("#c:gears/gold");
         assertThat(RecipeJson.ingredient(key.get("E"))).isEqualTo("minecraft:ender_pearl");
-        assertThat(RecipeJson.ingredient(key.get("P"))).isEqualTo("logistics:pipe/basic_logistics_pipe");
+        assertThat(RecipeJson.ingredient(key.get("D"))).isEqualTo("minecraft:diamond");
+        assertThat(RecipeJson.ingredient(key.get("Q"))).isEqualTo("logistics:pipe/requester_logistics_pipe");
 
         assertThat(recipe.getAsJsonObject("result").get("id").getAsString())
                 .isEqualTo("logistics:pipe/edge_gateway");

@@ -1,25 +1,22 @@
 {
   "type": "minecraft:crafting_shaped",
   "pattern": [
-    "IGI",
-    "EPE",
-    "IRI"
+    "DED",
+    "VCV",
+    "DED"
   ],
   "key": {
-    "I": {
-      "tag": "c:gears/iron"
-    },
-    "G": {
-      "tag": "c:gears/gold"
+    "D": {
+      "item": "minecraft:diamond"
     },
     "E": {
       "item": "minecraft:ender_pearl"
     },
-    "P": {
-      "item": "logistics:pipe/basic_logistics_pipe"
+    "V": {
+      "item": "logistics:pipe/provider_logistics_pipe"
     },
-    "R": {
-      "item": "minecraft:redstone_block"
+    "C": {
+      "item": "logistics:pipe/crafting_logistics_pipe"
     }
   },
   "result": {

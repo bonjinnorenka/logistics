@@ -10,6 +10,32 @@ Requester / Supplier / Provider / Extractor / Sink を使います。
 どちらも物流パイプではありません。隣接パイプからは inventory のように見えますが、物流ネットワーク
 同士を1本の仮想リンクへ統合するものではなく、Hub-and-Spoke のまま注文と貨物だけを仲介します。
 
+## 0. クラフトレシピ
+
+Gateway は遠隔物流の終端装置なので、通常パイプより高い技術段階の材料を使います。追加 MOD への依存はありません。
+
+### Hub Gateway
+
+```text
+ダイヤモンド      エンダーパール  ダイヤモンド
+Provider Pipe    Crafting Pipe  Provider Pipe
+ダイヤモンド      エンダーパール  ダイヤモンド
+```
+
+必要材料: ダイヤモンド ×4、エンダーパール ×2、Provider Logistics Pipe ×2、Crafting Logistics Pipe ×1。
+生成数は 1 台です。
+
+### Edge Gateway
+
+```text
+金ギア  エンダーパール  金ギア
+ダイヤモンド  Requester Pipe  ダイヤモンド
+金ギア  エンダーパール  金ギア
+```
+
+必要材料: 金ギア（`c:gears/gold`）×4、エンダーパール ×2、ダイヤモンド ×2、Requester Logistics Pipe ×1。
+生成数は 1 台です。
+
 ## 1. 設置とペアリング
 
 1. Hub を中央ネットワークのパイプに隣接させます。
