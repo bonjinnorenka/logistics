@@ -59,5 +59,10 @@ public final class RemoteGatewayV2GameTestRegistration {
         RemoteGatewayV2GameTestBody.testCrossDimensionRequesterReceivesCentralStock(context);
     }
 
+    @GameTest(template = "empty", batch = "remotegatewayv2restart", timeoutTicks = 1000)
+    public static void testRemoteOrderSurvivesSimulatedServerRestart(GameTestHelper context) {
+        RemoteGatewayV2GameTestBody.testRemoteOrderSurvivesSimulatedServerRestart(context);
+    }
+
 
 }

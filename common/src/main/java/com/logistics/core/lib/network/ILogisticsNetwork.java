@@ -86,6 +86,24 @@ public interface ILogisticsNetwork {
      */
     void cancelOrder(UUID orderId);
 
+    /** Amount still in flight for {@code orderId}, or zero when unknown or merely queued. */
+    long getInTransitAmount(UUID orderId);
+
+    /**
+     * Restore an already-dispatched delivery under its original id after surviving cargo and
+     * delivery metadata are recovered from persistent storage. Implementations must not queue a
+     * replacement dispatch for this amount.
+     */
+    void restoreInTransitOrder(UUID orderId, IItemKey item, long amount, BlockPos requester,
+            BlockPos provider, FulfillmentMode fulfillmentMode);
+
+    /**
+     * Restore the queued and physically committed portions of one interrupted order under its
+     * original id. Used by persisted logistics endpoints after a server restart.
+     */
+    void restoreOrderState(UUID orderId, IItemKey item, long queuedAmount, long inTransitAmount,
+            BlockPos requester, FulfillmentMode fulfillmentMode);
+
     /**
      * Register a fulfillment-check callback for a dynamic provider (crafter, machine, etc.).
      * The network calls this before dispatching to the provider to validate the ingredient chain.

@@ -55,6 +55,7 @@ public final class RemoteOrder {
     private static final String TAG_ITEM = "item";
     private static final String TAG_REQUESTED = "requested";
     private static final String TAG_RECEIVED_AT_HUB = "receivedAtHub";
+    private static final String TAG_COMMITTED_AT_CENTRAL = "committedAtCentral";
     private static final String TAG_DELIVERED = "delivered";
     private static final String TAG_STATE = "state";
 
@@ -64,6 +65,8 @@ public final class RemoteOrder {
     private final State state;
     /** Goods that physically reached the hub — not yet, by itself, delivered to the branch. */
     private final long receivedAtHub;
+    /** Goods committed to provider dispatch queues or pipe cargo by the central network. */
+    private final long committedAtCentral;
     /** Goods the edge actually accepted. The only counter that means "the order is done". */
     private final long deliveredToEdge;
     /** The live network order, or {@code null} before placement / after a cancel. */
@@ -72,6 +75,11 @@ public final class RemoteOrder {
 
     public RemoteOrder(UUID requestId, IItemKey item, long requested, State state, long receivedAtHub,
             long deliveredToEdge, @Nullable UUID networkOrderId) {
+        this(requestId, item, requested, state, receivedAtHub, deliveredToEdge, networkOrderId, receivedAtHub);
+    }
+
+    public RemoteOrder(UUID requestId, IItemKey item, long requested, State state, long receivedAtHub,
+            long deliveredToEdge, @Nullable UUID networkOrderId, long committedAtCentral) {
         this.requestId = Objects.requireNonNull(requestId, "requestId");
         this.item = Objects.requireNonNull(item, "item");
         this.requested = requested;
@@ -79,6 +87,7 @@ public final class RemoteOrder {
         this.receivedAtHub = Math.min(requested, receivedAtHub);
         this.deliveredToEdge = Math.min(this.receivedAtHub, deliveredToEdge);
         this.networkOrderId = networkOrderId;
+        this.committedAtCentral = Math.max(this.receivedAtHub, Math.min(requested, committedAtCentral));
     }
 
     public static RemoteOrder placed(UUID requestId, IItemKey item, long requested, UUID networkOrderId) {
@@ -100,6 +109,21 @@ public final class RemoteOrder {
     /** Goods that reached the hub. */
     public long receivedAtHub() {
         return receivedAtHub;
+    }
+
+    /** Goods the central network has committed to a persisted provider queue or physical cargo. */
+    public long committedAtCentral() {
+        return committedAtCentral;
+    }
+
+    /** Committed goods that have not physically reached the hub yet. */
+    public long outstandingCommittedToHub() {
+        return Math.max(0, committedAtCentral - receivedAtHub);
+    }
+
+    /** Requested goods the central network has not committed to any provider queue or cargo yet. */
+    public long outstandingUncommittedToHub() {
+        return Math.max(0, requested - committedAtCentral);
     }
 
     /** Goods the edge accepted — the only "the order arrived" number. */
@@ -141,7 +165,7 @@ public final class RemoteOrder {
     }
 
     public RemoteOrder withState(State next) {
-        return new RemoteOrder(requestId, item, requested, next, receivedAtHub, deliveredToEdge, networkOrderId);
+        return new RemoteOrder(requestId, item, requested, next, receivedAtHub, deliveredToEdge, networkOrderId, committedAtCentral);
     }
 
     /**
@@ -150,7 +174,7 @@ public final class RemoteOrder {
      * <p>The request identity does not change: the same goods are being pursued by a new attempt.
      */
     public RemoteOrder withNetworkOrder(@Nullable UUID newOrderId) {
-        return new RemoteOrder(requestId, item, requested, state, receivedAtHub, deliveredToEdge, newOrderId);
+        return new RemoteOrder(requestId, item, requested, state, receivedAtHub, deliveredToEdge, newOrderId, committedAtCentral);
     }
 
     /**
@@ -162,7 +186,7 @@ public final class RemoteOrder {
     public RemoteOrder withReceivedAtHub(long more) {
         long total = Math.min(requested, receivedAtHub + Math.max(0, more));
         RemoteOrder next = new RemoteOrder(requestId, item, requested, State.ARRIVED_AT_HUB, total,
-                deliveredToEdge, networkOrderId);
+                deliveredToEdge, networkOrderId, committedAtCentral);
         return next.completesIfDone();
     }
 
@@ -175,7 +199,7 @@ public final class RemoteOrder {
     public RemoteOrder withDeliveredToEdge(long more) {
         long total = Math.min(receivedAtHub, deliveredToEdge + Math.max(0, more));
         RemoteOrder next = new RemoteOrder(requestId, item, requested, state, receivedAtHub, total,
-                networkOrderId);
+                networkOrderId, committedAtCentral);
         return next.completesIfDone();
     }
 
@@ -183,7 +207,18 @@ public final class RemoteOrder {
     private RemoteOrder completesIfDone() {
         if (deliveredToEdge < requested) return this;
         return new RemoteOrder(requestId, item, requested, State.ARRIVED_AT_EDGE, receivedAtHub,
-                deliveredToEdge, networkOrderId);
+                deliveredToEdge, networkOrderId, committedAtCentral);
+    }
+
+    /**
+     * Record central-network dispatch commitment. Provider dispatch queues and travelling cargo are
+     * both persisted, so this amount is the part of an interrupted order that must be restored as
+     * in flight rather than ordered again.
+     */
+    public RemoteOrder withCommittedAtCentral(long total) {
+        long bounded = Math.max(committedAtCentral, Math.min(requested, total));
+        return new RemoteOrder(requestId, item, requested, state, receivedAtHub, deliveredToEdge,
+                networkOrderId, bounded);
     }
 
     // ==================== NBT ====================
@@ -196,6 +231,7 @@ public final class RemoteOrder {
                 .ifPresent(encoded -> tag.put(TAG_ITEM, encoded));
         tag.putLong(TAG_REQUESTED, requested);
         tag.putLong(TAG_RECEIVED_AT_HUB, receivedAtHub);
+        tag.putLong(TAG_COMMITTED_AT_CENTRAL, committedAtCentral);
         tag.putLong(TAG_DELIVERED, deliveredToEdge);
         tag.putString(TAG_STATE, state.name());
         if (networkOrderId != null) tag.putString(TAG_NETWORK_ORDER, networkOrderId.toString());
@@ -235,7 +271,9 @@ public final class RemoteOrder {
         }
 
         return new RemoteOrder(requestId, ItemStorageLookup.of(stack), tag.getLong(TAG_REQUESTED),
-                state, tag.getLong(TAG_RECEIVED_AT_HUB), tag.getLong(TAG_DELIVERED), networkOrderId);
+                state, tag.getLong(TAG_RECEIVED_AT_HUB), tag.getLong(TAG_DELIVERED), networkOrderId,
+                tag.contains(TAG_COMMITTED_AT_CENTRAL)
+                        ? tag.getLong(TAG_COMMITTED_AT_CENTRAL) : tag.getLong(TAG_RECEIVED_AT_HUB));
     }
 
     @Override

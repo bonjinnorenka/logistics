@@ -690,6 +690,59 @@ public class NetworkController implements PlanningView {
         crafterSnapshots.remove(pos);
     }
 
+
+    /** Amount still in flight for {@code orderId}, or zero when the id is unknown or only queued. */
+    public long getInTransitAmount(UUID orderId) {
+        Order order = inTransitOrders.get(orderId);
+        return order == null ? 0 : order.amount();
+    }
+
+    /**
+     * Restore a delivery whose physical cargo already exists outside the network's control.
+     *
+     * <p>This is deliberately not a queued order: queueing it would dispatch replacement stock and
+     * duplicate the surviving cargo. The requester accounting and in-transit record are restored
+     * under the original id so the existing delivery acknowledgement can complete exactly once.
+     * The provider reservation is restored as in-flight as well, preventing the surviving cargo
+     * from being sold again while it is still owed.
+     */
+    public void restoreInTransitOrder(UUID orderId, IItemKey item, long amount, BlockPos requester,
+            BlockPos provider, FulfillmentMode fulfillmentMode) {
+        if (provider == null || amount <= 0) return;
+        if (orderQueue.containsKey(orderId) || inTransitOrders.containsKey(orderId)) return;
+        restoreOrderState(orderId, item, 0, amount, requester, fulfillmentMode);
+        if (!inTransitOrders.containsKey(orderId)) return;
+        ReservationId reservation = reservationManager.reserve(
+                orderId, provider, requester, item, amount, true);
+        reservationManager.transition(reservation, AllocationState.IN_TRANSIT);
+    }
+
+    /**
+     * Restore one interrupted order that may have both an undispatched and a physically committed
+     * portion. The two portions share the original order id, but requester accounting is increased
+     * only once by their sum. No provider reservation is recreated here: persisted provider dispatch
+     * queues already subtract their unextracted goods from the supply table, and goods in pipes have
+     * already left that table.
+     */
+    public void restoreOrderState(UUID orderId, IItemKey item, long queuedAmount, long inTransitAmount,
+            BlockPos requester, FulfillmentMode fulfillmentMode) {
+        if (orderId == null || item == null || requester == null) return;
+        if (queuedAmount <= 0 && inTransitAmount <= 0) return;
+        if (orderQueue.containsKey(orderId) || inTransitOrders.containsKey(orderId)) return;
+        if (queuedAmount > 0) {
+            orderQueue.put(orderId, new Order(orderId, item, queuedAmount, requester, fulfillmentMode));
+        }
+        if (inTransitAmount > 0) {
+            inTransitOrders.put(orderId, new Order(orderId, item, inTransitAmount, requester, fulfillmentMode));
+        }
+        orderedForRequester
+                .computeIfAbsent(requester, k -> new HashMap<>())
+                .merge(item, queuedAmount + inTransitAmount, Long::sum);
+        NetDbg.out("Restored order state: {} | queued={} inTransit={} {} → {}",
+                orderId.toString().substring(0, 8), queuedAmount, inTransitAmount,
+                item.toStack(1).getItem(), requester);
+    }
+
     // ===== Order Query =====
 
     /** {@code true} if the order is still pending in the queue (not yet fully dispatched). */

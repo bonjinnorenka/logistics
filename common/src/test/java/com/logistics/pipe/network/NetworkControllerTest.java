@@ -316,6 +316,41 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
                 "Retry delivery should clear the remaining requester accounting exactly once");
     }
 
+
+    @Test
+    void testRestoreInTransitOrder_restoresAccountingWithoutQueuedReplacement() {
+        UUID restoredId = UUID.randomUUID();
+        controller.restoreInTransitOrder(restoredId, diamond(), 24L, REQUESTER, PROVIDER1,
+                FulfillmentMode.PARTIAL);
+
+        assertTrue(controller.isOrderActive(restoredId));
+        assertEquals(24L, controller.getInTransitAmount(restoredId));
+        assertEquals(24L, controller.getOrderedAmountFor(REQUESTER, diamond()));
+        assertNull(controller.nextDispatchable(),
+                "A restored in-transit delivery must not queue replacement stock");
+
+        controller.notifyDelivery(restoredId, REQUESTER, diamond(), 24L);
+        assertEquals(0L, controller.getOrderedAmountFor(REQUESTER, diamond()));
+        assertFalse(controller.isOrderActive(restoredId));
+    }
+
+
+    @Test
+    void testRestoreOrderState_splitsQueuedAndInTransitWithSingleAccounting() {
+        UUID restoredId = UUID.randomUUID();
+        controller.restoreOrderState(restoredId, diamond(), 7L, 17L, REQUESTER,
+                FulfillmentMode.PARTIAL);
+
+        assertTrue(controller.hasOrder(restoredId));
+        assertEquals(17L, controller.getInTransitAmount(restoredId));
+        assertEquals(24L, controller.getOrderedAmountFor(REQUESTER, diamond()));
+
+        controller.notifyDelivery(restoredId, REQUESTER, diamond(), 17L);
+        assertEquals(7L, controller.getOrderedAmountFor(REQUESTER, diamond()));
+        assertTrue(controller.isOrderActive(restoredId),
+                "the undispatched remainder must survive delivery of the in-flight portion");
+    }
+
     // ===== validated acknowledgement =====
 
     /** Ships {@code amount} of diamonds to {@code REQUESTER} and returns the tracked delivery id. */

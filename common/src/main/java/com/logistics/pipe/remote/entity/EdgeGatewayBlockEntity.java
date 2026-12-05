@@ -65,8 +65,12 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity implement
 
     private final EdgeSendQueue sendQueue = new EdgeSendQueue();
     private final RemoteForwardQueue forwardQueue = new RemoteForwardQueue();
-    /** Original requester for goods currently trusted to the branch network, keyed by delivery id. */
-    private final Map<UUID, BlockPos> inflightForwardRequests = new java.util.LinkedHashMap<>();
+    /** Goods currently trusted to the branch network, keyed by their original delivery id. */
+    private record InflightForward(IItemKey item, long amount, BlockPos requester) {}
+
+    private final Map<UUID, InflightForward> inflightForwardRequests = new java.util.LinkedHashMap<>();
+    /** True after loading persisted forwarding state that the fresh network has not yet reclaimed. */
+    private boolean forwardRestorePending;
     private final ItemInventoryComponent forwardSlots = new ItemInventoryComponent(FORWARD_SLOTS, this::setChanged);
     private final ContainerItemStorage forwardStorage = new ContainerItemStorage(forwardSlots);
     @Nullable
@@ -248,6 +252,12 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity implement
         tickRestock();
         tickFallbackSink(serverLevel);
         tickProxySupply(serverLevel);
+        restoreForwardOrdersIfNeeded(serverLevel);
+        var adjacentPipe = NetworkInjection.adjacentPipe(serverLevel, worldPosition);
+        ILogisticsNetwork edgeNetwork = adjacentPipe == null ? null : adjacentPipe.getNetwork();
+        if (edgeNetwork != null && !forwardRestorePending) {
+            reconcileInflightForward(edgeNetwork);
+        }
         if (serverLevel.getGameTime() % PROXY_PUBLISH_INTERVAL == 0) {
             pruneInactiveForwardPromises(serverLevel);
         }
@@ -412,10 +422,13 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity implement
         tag.put(TAG_FORWARD, forwardTag);
         forwardSlots.writeNbt(tag, TAG_FORWARD_STOCK, registries);
         net.minecraft.nbt.ListTag inflight = new net.minecraft.nbt.ListTag();
-        for (Map.Entry<UUID, BlockPos> entry : inflightForwardRequests.entrySet()) {
+        for (Map.Entry<UUID, InflightForward> entry : inflightForwardRequests.entrySet()) {
             CompoundTag row = new CompoundTag();
             row.putString("order", entry.getKey().toString());
-            row.putLong("requester", entry.getValue().asLong());
+            row.putLong("amount", entry.getValue().amount());
+            row.putLong("requester", entry.getValue().requester().asLong());
+            ItemStack.CODEC.encodeStart(registries.createSerializationContext(net.minecraft.nbt.NbtOps.INSTANCE),
+                    entry.getValue().item().toStack(1)).result().ifPresent(encoded -> row.put("item", encoded));
             inflight.add(row);
         }
         tag.put(TAG_INFLIGHT, inflight);
@@ -430,13 +443,20 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity implement
         for (int i = 0; i < tag.getList(TAG_INFLIGHT, CompoundTag.TAG_COMPOUND).size(); i++) {
             CompoundTag row = tag.getList(TAG_INFLIGHT, CompoundTag.TAG_COMPOUND).getCompound(i);
             try {
-                inflightForwardRequests.put(UUID.fromString(row.getString("order")),
-                        BlockPos.of(row.getLong("requester")));
+                ItemStack item = ItemStack.CODEC.parse(
+                        registries.createSerializationContext(net.minecraft.nbt.NbtOps.INSTANCE), row.get("item"))
+                        .result().orElse(ItemStack.EMPTY);
+                if (!item.isEmpty()) {
+                    inflightForwardRequests.put(UUID.fromString(row.getString("order")),
+                            new InflightForward(ItemStorageLookup.of(item), row.getLong("amount"),
+                                    BlockPos.of(row.getLong("requester"))));
+                }
             } catch (IllegalArgumentException ignored) {
                 // A corrupt row must not discard the rest of the save; it only affects failure recovery.
             }
         }
         int forwardProblems = forwardQueue.load(tag.getCompound(TAG_FORWARD), registries);
+        forwardRestorePending = !forwardQueue.isEmpty() || !inflightForwardRequests.isEmpty();
         int problems = sendQueue.load(tag.getCompound(TAG_SEND), registries) + forwardProblems;
         if (problems > 0) {
             com.logistics.LogisticsMod.LOGGER.warn(
@@ -482,14 +502,15 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity implement
     @Override
     public long insertNetworkSinkTraveling(BlockPos pipePos, TravelingItem item) {
         if (!item.isRemoteOrderDelivery() || item.getDeliveryId() == null) return -1;
-        BlockPos requester = inflightForwardRequests.get(item.getDeliveryId());
-        if (requester == null) return 0;
+        InflightForward inflight = inflightForwardRequests.get(item.getDeliveryId());
+        if (inflight == null) return 0;
 
         IItemKey key = ItemStorageLookup.of(item.getStack());
         long inserted = forwardStorage.insert(key, item.getStack().getCount(), false);
         if (inserted <= 0) return 0;
-        forwardQueue.add(item.getDeliveryId(), key, inserted, requester);
+        forwardQueue.add(item.getDeliveryId(), key, inserted, inflight.requester());
         forwardQueue.recordArrived(key, inserted);
+        decreaseInflightForward(item.getDeliveryId(), inserted);
         markDirtyAndSync();
         return inserted;
     }
@@ -664,7 +685,7 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity implement
 
     /** Drop bookkeeping for promises the edge network no longer tracks; their goods become reusable. */
     private void pruneInactiveForwardPromises(ServerLevel serverLevel) {
-        if (forwardQueue.isEmpty()) return;
+        if (forwardRestorePending) return;
         var pipe = NetworkInjection.adjacentPipe(serverLevel, worldPosition);
         ILogisticsNetwork network = pipe == null ? null : pipe.getNetwork();
         if (network == null) return;
@@ -674,6 +695,81 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity implement
             }
         }
         inflightForwardRequests.keySet().removeIf(id -> !network.isOrderActive(id));
+    }
+
+    private void addInflightForward(UUID orderId, IItemKey item, long amount, BlockPos requester) {
+        if (amount <= 0) return;
+        inflightForwardRequests.merge(orderId, new InflightForward(item, amount, requester),
+                (existing, added) -> {
+                    if (!existing.item().equals(item) || !existing.requester().equals(requester)) {
+                        throw new IllegalStateException("edge delivery id reused for a different in-flight delivery");
+                    }
+                    return new InflightForward(item, existing.amount() + amount, requester);
+                });
+    }
+
+    private void decreaseInflightForward(UUID orderId, long amount) {
+        InflightForward old = inflightForwardRequests.get(orderId);
+        if (old == null || amount <= 0) return;
+        long left = old.amount() - amount;
+        if (left <= 0) inflightForwardRequests.remove(orderId);
+        else inflightForwardRequests.put(orderId, new InflightForward(old.item(), left, old.requester()));
+    }
+
+    /**
+     * Keep the persisted shadow of goods inside the branch network aligned with the network's own
+     * in-transit accounting. In particular a partial final delivery shrinks the network order without
+     * notifying the gateway directly; the remainder is the total network debt minus the part still
+     * held behind forwarding promises.
+     */
+    private void reconcileInflightForward(ILogisticsNetwork network) {
+        for (UUID orderId : new ArrayList<>(inflightForwardRequests.keySet())) {
+            InflightForward inflight = inflightForwardRequests.get(orderId);
+            if (!network.isOrderActive(orderId)) {
+                inflightForwardRequests.remove(orderId);
+                continue;
+            }
+            long expected = Math.max(0L,
+                    network.getInTransitAmount(orderId) - forwardQueue.remainingFor(orderId));
+            if (expected <= 0) {
+                inflightForwardRequests.remove(orderId);
+            } else if (inflight.amount() != expected) {
+                inflightForwardRequests.put(orderId,
+                        new InflightForward(inflight.item(), expected, inflight.requester()));
+            }
+        }
+    }
+
+    /**
+     * Reclaim persisted forwarding debt after a server restart recreated the branch network with an
+     * empty order book. The amount is restored directly as in-flight under its original delivery id:
+     * putting it back into the order queue would source a second copy of cargo that already exists.
+     */
+    private void restoreForwardOrdersIfNeeded(ServerLevel serverLevel) {
+        if (!forwardRestorePending) return;
+        var pipe = NetworkInjection.adjacentPipe(serverLevel, worldPosition);
+        ILogisticsNetwork network = pipe == null ? null : pipe.getNetwork();
+        if (network == null) return;
+
+        Map<UUID, InflightForward> restore = new java.util.LinkedHashMap<>();
+        for (RemoteForwardQueue.Entry entry : forwardQueue.entries()) {
+            restore.put(entry.orderId(), new InflightForward(entry.item(), 0, entry.requester()));
+        }
+        for (Map.Entry<UUID, InflightForward> entry : inflightForwardRequests.entrySet()) {
+            restore.merge(entry.getKey(), entry.getValue(), (fromQueue, inflight) ->
+                    new InflightForward(inflight.item(), inflight.amount(), inflight.requester()));
+        }
+
+        for (Map.Entry<UUID, InflightForward> entry : restore.entrySet()) {
+            UUID orderId = entry.getKey();
+            InflightForward inflight = entry.getValue();
+            long amount = forwardQueue.remainingFor(orderId) + inflight.amount();
+            if (amount <= 0 || network.isOrderActive(orderId)) continue;
+            network.restoreInTransitOrder(orderId, inflight.item(), amount, inflight.requester(),
+                    worldPosition, com.logistics.core.lib.network.FulfillmentMode.PARTIAL);
+        }
+        forwardRestorePending = false;
+        markDirtyAndSync();
     }
 
     /** Move goods held for network promises into the edge network as targeted deliveries. */
@@ -696,7 +792,7 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity implement
             NetworkInjection.Result result = NetworkInjection.injectTargeted(
                     serverLevel, worldPosition, targeted, promise.requester(), promise.orderId());
             if (!result.isSuccess()) continue;
-            inflightForwardRequests.put(promise.orderId(), promise.requester());
+            addInflightForward(promise.orderId(), key, result.injected(), promise.requester());
             forwardQueue.consume(promise.orderId(), result.injected());
             stack.shrink(result.injected());
             markDirtyAndSync();

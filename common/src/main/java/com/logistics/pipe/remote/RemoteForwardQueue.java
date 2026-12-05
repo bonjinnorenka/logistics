@@ -64,6 +64,12 @@ public final class RemoteForwardQueue {
         return null;
     }
 
+    /** Outstanding amount for one order id, or zero when the promise is absent. */
+    public long remainingFor(UUID orderId) {
+        Entry entry = entries.get(orderId);
+        return entry == null ? 0 : entry.remaining();
+    }
+
     public long outstandingFor(IItemKey item) {
         long total = 0;
         for (Entry entry : entries.values()) {

@@ -20,6 +20,7 @@ import com.logistics.pipe.remote.entity.HubGatewayBlockEntity;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -622,6 +623,80 @@ public final class RemoteGatewayV2GameTestBody {
             }, () -> "central diamonds never reached the ordinary requester chest in the nether"),
                     () -> "central stock was never proxied into the nether branch network");
         });
+    }
+
+
+    /**
+     * A13/A14: simulate a server restart by discarding every in-memory network and letting the same
+     * loaded pipes form fresh ones. Persisted cargo, delivery ids, edge forwarding debt and requester
+     * accounting must reconnect without sourcing a second copy from the centre.
+     */
+    public static void testRemoteOrderSurvivesSimulatedServerRestart(GameTestHelper context) {
+        placeCorePair(context);
+        placeConsumerChain(context, true);
+        context.runAfterDelay(3, () -> module(context, EDGE_CONSUMER_PIPE, SupplierModule.class)
+                .setSupplyConfig(pipeContext(context, EDGE_CONSUMER_PIPE), 0, "minecraft:diamond", 16));
+
+        context.runAfterDelay(4, () -> linkAndStock(context, Items.DIAMOND, 32, () ->
+                poll(context, new int[]{0}, () -> count(context, CENTRAL_CHEST, Items.DIAMOND) <= 16, () ->
+                        context.runAfterDelay(1, () -> {
+                            // This is the closest in-process model of a full restart: gateway state
+                            // makes an NBT round trip, then every network order book and reservation
+                            // disappears while pipes and their serialized cargo remain in the world.
+                            EdgeGatewayBlockEntity edge = (EdgeGatewayBlockEntity) context.getBlockEntity(EDGE);
+                            CompoundTag edgeSaved = edge.saveCustomOnly(context.getLevel().registryAccess());
+                            edge.loadCustomOnly(edgeSaved, context.getLevel().registryAccess());
+                            HubGatewayBlockEntity hub = (HubGatewayBlockEntity) context.getBlockEntity(HUB);
+                            boolean committed = hub.orderBook().all().stream()
+                                    .anyMatch(order -> order.committedAtCentral() >= 16);
+                            if (!committed) {
+                                context.fail("central dispatch was never recorded in the hub's persisted order book");
+                                return;
+                            }
+                            long centralOutstanding = hub.orderBook().all().stream()
+                                    .mapToLong(order -> Math.max(0, order.requested() - order.receivedAtHub()))
+                                    .sum();
+                            if (centralOutstanding < 16) {
+                                context.fail("restart did not happen while central cargo was still outstanding; outstanding="
+                                        + centralOutstanding);
+                                return;
+                            }
+                            CompoundTag hubSaved = hub.saveCustomOnly(context.getLevel().registryAccess());
+                            hub.loadCustomOnly(hubSaved, context.getLevel().registryAccess());
+                            NetworkRegistry.clear();
+                            poll(context, new int[]{0}, () -> {
+                                PipeNetwork central = networkAt(context, CENTRAL_REQUESTER);
+                                return central != null && central.getOrderedAmountFor(
+                                        context.absolutePos(CENTRAL_REQUESTER), new ItemStack(Items.DIAMOND)) >= 16;
+                            }, () -> poll(context, new int[]{0}, () -> {
+                                PipeNetwork branch = networkAt(context, EDGE_PIPE);
+                                return branch != null && branch.getOrderedAmountFor(
+                                        context.absolutePos(EDGE_CONSUMER_PIPE), new ItemStack(Items.DIAMOND)) >= 16;
+                            }, () -> poll(context, new int[]{0}, () -> count(context, EDGE_CONSUMER_CHEST, Items.DIAMOND) >= 16, () -> {
+                                int[] stable = {0};
+                                poll(context, new int[]{0}, () -> {
+                                    int delivered = count(context, EDGE_CONSUMER_CHEST, Items.DIAMOND);
+                                    int central = count(context, CENTRAL_CHEST, Items.DIAMOND);
+                                    if (delivered == 16 && central == 16) stable[0]++;
+                                    else stable[0] = 0;
+                                    return stable[0] >= 40;
+                                }, () -> {
+                                    int delivered = count(context, EDGE_CONSUMER_CHEST, Items.DIAMOND);
+                                    int central = count(context, CENTRAL_CHEST, Items.DIAMOND);
+                                    if (delivered != 16 || central != 16) {
+                                        context.fail("restart recovery duplicated or lost cargo: delivered="
+                                                + delivered + ", central=" + central
+                                                + " (expected exactly 16 in each place)");
+                                        return;
+                                    }
+                                    finish(context);
+                                }, () -> "post-restart state did not remain conserved; delivered="
+                                        + count(context, EDGE_CONSUMER_CHEST, Items.DIAMOND)
+                                        + ", central=" + count(context, CENTRAL_CHEST, Items.DIAMOND));
+                            }, () -> "the original remote delivery never completed after the simulated restart"),
+                                    () -> "the edge never restored the original in-flight requester accounting after restart"),
+                                    () -> "the hub never restored the original central order accounting after restart");
+                        }), () -> "the first 16 central diamonds were never dispatched before the restart")));
     }
 
 

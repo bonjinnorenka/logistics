@@ -407,6 +407,9 @@ public class PipeNetwork implements ILogisticsNetwork {
                             getNetworkIdShort(id), cmd.orderId().toString().substring(0, 8),
                             result.itemsHandled());
                     controller.recordDispatched(cmd.orderId(), result.itemsHandled());
+                    if (worldView != null) {
+                        worldView.orderDispatched(cmd.requester(), cmd.item(), result.itemsHandled(), cmd.orderId());
+                    }
                 } else if (result.isDeferred()) {
                     // Provider temporarily unavailable (e.g. crafter buffer full): skip this
                     // provider for the rest of this tick but leave supply in the table so the
@@ -513,6 +516,23 @@ public class PipeNetwork implements ILogisticsNetwork {
     @Override
     public boolean isOrderActive(UUID orderId) {
         return controller.isOrderActive(orderId);
+    }
+
+    @Override
+    public long getInTransitAmount(UUID orderId) {
+        return controller.getInTransitAmount(orderId);
+    }
+
+    @Override
+    public void restoreInTransitOrder(UUID orderId, IItemKey item, long amount, BlockPos requester,
+            BlockPos provider, com.logistics.core.lib.network.FulfillmentMode fulfillmentMode) {
+        controller.restoreInTransitOrder(orderId, item, amount, requester, provider, fulfillmentMode);
+    }
+
+    @Override
+    public void restoreOrderState(UUID orderId, IItemKey item, long queuedAmount, long inTransitAmount,
+            BlockPos requester, com.logistics.core.lib.network.FulfillmentMode fulfillmentMode) {
+        controller.restoreOrderState(orderId, item, queuedAmount, inTransitAmount, requester, fulfillmentMode);
     }
 
     @Override

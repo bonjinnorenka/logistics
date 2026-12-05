@@ -30,7 +30,8 @@ import net.minecraft.world.level.block.state.BlockState;
  * still owed goods, and never in any other case. Leftover stock is deposited centrally, so an
  * over-delivery cannot make the hub push unordered items at a branch.
  */
-public class HubGatewayBlockEntity extends AbstractGatewayBlockEntity {
+public class HubGatewayBlockEntity extends AbstractGatewayBlockEntity
+        implements com.logistics.core.lib.network.NetworkOrderDispatchObserver {
 
     /** How many received slots to try to drain per tick, so one busy slot cannot starve the rest. */
     private static final int DRAIN_PER_TICK = 9;
@@ -38,9 +39,6 @@ public class HubGatewayBlockEntity extends AbstractGatewayBlockEntity {
     private static final String TAG_ORDERS = "orders";
     private static final String TAG_DEPOSIT = "deposit";
     private static final String TAG_ORDER_STOCK = "orderStock";
-
-    /** Set after the first tick, which is when restored orders are reconciled once. */
-    private boolean ordersReconciled;
 
     /** Slots for goods the edge sent to the central network. */
     public static final int DEPOSIT_SLOTS = 9;
@@ -192,10 +190,10 @@ public class HubGatewayBlockEntity extends AbstractGatewayBlockEntity {
     protected void serverTickExtra() {
         if (!(level instanceof ServerLevel serverLevel)) return;
 
-        if (!ordersReconciled) {
-            ordersReconciled = true;
-            rehydrateOrders(serverLevel);
-        }
+        // Open-order restoration is deliberately retried rather than latched: after a restart the
+        // adjacent pipe network may need a few ticks to reform, and a live object used in a chunk
+        // reload test is not a fresh block entity.
+        rehydrateOrders(serverLevel);
 
         // Housekeeping once a second: reclaim goods nobody is owed any more, and keep the finished
         // order history bounded so a long-lived hub does not grow a save forever.
@@ -288,42 +286,67 @@ public class HubGatewayBlockEntity extends AbstractGatewayBlockEntity {
     /**
      * Reconcile restored orders with the network after a restart.
      *
-     * <p>{@code NetworkController}'s order table is memory-only, so a restored {@code networkOrderId}
-     * refers to nothing: skipping those orders would strand them forever, which is the bug this
-     * replaces. Re-issuing blindly is wrong too — a delivery may already be in a pipe or in a
-     * provider's persisted queue, and ordering again would duplicate it.
+     * <p>The hub persists exactly how much of each central order had been committed to provider
+     * dispatch queues or travelling cargo. That committed remainder is restored as in flight under
+     * its original delivery id; the never-committed remainder is restored as the queued portion of
+     * the same order. This distinction is what lets a restart continue an order without either
+     * duplicating cargo that already exists or forgetting stock that was never dispatched.
      *
-     * <p>So an interrupted order is cancelled, not resumed: whatever physically exists stays where it
-     * is (order slots keep their items, the buffer keeps its cargo, and the edge keeps what arrived),
-     * and the player can ask again. Anything already delivered is still counted.
+     * @return {@code true} when no order is still waiting for its adjacent network to reform
      */
-    private void rehydrateOrders(ServerLevel serverLevel) {
+    private boolean rehydrateOrders(ServerLevel serverLevel) {
+        boolean complete = true;
         for (var order : new java.util.ArrayList<>(orders.open())) {
             if (order.deliveredToEdge() >= order.requested()) continue;
+            java.util.UUID networkOrderId = order.networkOrderId();
+            if (networkOrderId == null) continue;
 
-            // Same server: the network is still working on this order, so the reload says nothing
-            // about its fate. Keep it exactly as it was and let the normal delivery path finish it.
-            if (com.logistics.pipe.remote.RemoteOrderSessions.isFromThisSession(
-                    serverLevel.getServer(), order.networkOrderId())) {
+            var pipe = NetworkInjection.adjacentPipe(serverLevel, worldPosition);
+            var network = pipe == null ? null : pipe.getNetwork();
+            if (network == null) {
+                complete = false;
                 continue;
             }
 
-            // A restart: the network's order table is gone. Some of the goods may already be on
-            // their way and some may never come, and nothing here can tell which. Cancelling is the
-            // safe answer — the edge stops instead of ordering a second lot — and it is left for a
-            // player to clear once they have looked at the branch.
-            com.logistics.LogisticsMod.LOGGER.warn(
-                    "[Hub gateway @ {}] Order {} ({}/{} delivered) outlived the server that placed it; "
-                            + "stopping it until a player resolves it",
-                    worldPosition, order.requestId(), order.deliveredToEdge(), order.requested());
-            orders.put(order.withNetworkOrder(null)
-                    .withState(com.logistics.pipe.remote.RemoteOrder.State.CANCELLED));
+            if (network.isOrderActive(networkOrderId)) {
+                com.logistics.pipe.remote.RemoteOrderSessions.remember(
+                        serverLevel.getServer(), networkOrderId);
+                continue;
+            }
+
+            long inTransit = order.outstandingCommittedToHub();
+            long queued = order.outstandingUncommittedToHub();
+            if (inTransit + queued <= 0) continue;
+
+            network.restoreOrderState(networkOrderId, order.item(), queued, inTransit,
+                    pipe.getBlockPos(), com.logistics.core.lib.network.FulfillmentMode.PARTIAL);
+            com.logistics.pipe.remote.RemoteOrderSessions.remember(serverLevel.getServer(), networkOrderId);
+            com.logistics.LogisticsMod.LOGGER.info(
+                    "[Hub gateway @ {}] Restored interrupted order {} (queued={}, in transit={})",
+                    worldPosition, order.requestId(), queued, inTransit);
         }
 
-        // Anything left in the order slots now belongs to no order, so move it to the deposit side
-        // where it is ordinary stock again — and therefore extractable. Leaving it there would
-        // strand those items inside the hub forever.
+        // Goods already in the order slots still belong to their open orders. Only genuinely
+        // unclaimed excess is returned to the deposit side.
         releaseOrphanedOrderGoods();
+        return complete;
+    }
+
+    /**
+     * Record that the central network committed part of one of this hub's orders to a persisted
+     * provider queue or physical pipe cargo. The requester pipe is adjacent to the hub, so the
+     * network's dispatch notification reaches here without making the pipe itself gateway-aware.
+     */
+    @Override
+    public void onNetworkOrderDispatched(java.util.UUID orderId,
+            com.logistics.core.lib.storage.IItemKey item, long amount) {
+        if (orderId == null || amount <= 0) return;
+        for (var order : orders.open()) {
+            if (!orderId.equals(order.networkOrderId()) || !order.item().equals(item)) continue;
+            orders.put(order.withCommittedAtCentral(order.committedAtCentral() + amount));
+            markDirtyAndSync();
+            return;
+        }
     }
 
     /**

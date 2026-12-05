@@ -53,5 +53,10 @@ public class RemoteGatewayV2GameTest {
         RemoteGatewayV2GameTestBody.testCrossDimensionRequesterReceivesCentralStock(context);
     }
 
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 1000)
+    public void testRemoteOrderSurvivesSimulatedServerRestart(GameTestHelper context) {
+        RemoteGatewayV2GameTestBody.testRemoteOrderSurvivesSimulatedServerRestart(context);
+    }
+
 
 }

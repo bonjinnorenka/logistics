@@ -6,6 +6,7 @@ import com.logistics.core.lib.power.NetworkEnergySupplier;
 import com.logistics.core.lib.network.IWorldView;
 import com.logistics.core.lib.network.NetworkDispatchHandler;
 import com.logistics.core.lib.network.NetworkSinkHandler;
+import com.logistics.core.lib.network.NetworkOrderDispatchObserver;
 import com.logistics.pipe.ItemPipe;
 import com.logistics.core.lib.pipe.PipeContext;
 import com.logistics.pipe.block.PipeBlock;
@@ -156,6 +157,17 @@ public class MinecraftWorldView implements IWorldView {
         ItemPipe pipe = pipeBlock.getPipe();
         PipeContext ctx = pipeEntity.createContext();
         return pipe.dispatchFluid(ctx, requester, fluid, amountMb, deliveryId);
+    }
+
+    @Override
+    public void orderDispatched(BlockPos requester, IItemKey item, long amount, UUID orderId) {
+        if (amount <= 0) return;
+        for (Direction direction : Direction.values()) {
+            if (level.getBlockEntity(requester.relative(direction))
+                    instanceof NetworkOrderDispatchObserver observer) {
+                observer.onNetworkOrderDispatched(orderId, item, amount);
+            }
+        }
     }
 
     @Override
