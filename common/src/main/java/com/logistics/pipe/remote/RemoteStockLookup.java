@@ -92,4 +92,10 @@ public final class RemoteStockLookup {
         if (network == null || item.isEmpty()) return false;
         return network.getMissingIngredients(ItemStorageLookup.of(item), amount).isEmpty();
     }
+
+    /** The central network's own missing-ingredient verdict, for proxy crafting checks. */
+    public java.util.List<com.logistics.core.lib.storage.IItemKey> missingIngredients(ItemStack item, long amount) {
+        if (network == null || item.isEmpty()) return java.util.List.of(ItemStorageLookup.of(item));
+        return network.getMissingIngredients(ItemStorageLookup.of(item), amount);
+    }
 }

@@ -22,4 +22,12 @@ public interface ProviderCanFulfill {
      * @return empty list if the provider can fulfill; otherwise the missing ingredients
      */
     List<IItemKey> getMissing(long amount, IngredientChecker checker);
+
+    /**
+     * Item-aware form of {@link #getMissing}. Single-output dynamic providers can keep the old
+     * closure behaviour; multi-output proxy providers override this to decide for {@code item}.
+     */
+    default List<IItemKey> getMissingFor(IItemKey item, long amount, IngredientChecker checker) {
+        return getMissing(amount, checker);
+    }
 }

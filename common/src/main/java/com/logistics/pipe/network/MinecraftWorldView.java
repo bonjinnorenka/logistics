@@ -4,6 +4,7 @@ import com.logistics.core.lib.block.capability.PipeConnection;
 import com.logistics.core.lib.energy.IEnergyStorage;
 import com.logistics.core.lib.power.NetworkEnergySupplier;
 import com.logistics.core.lib.network.IWorldView;
+import com.logistics.core.lib.network.NetworkDispatchHandler;
 import com.logistics.pipe.ItemPipe;
 import com.logistics.core.lib.pipe.PipeContext;
 import com.logistics.pipe.block.PipeBlock;
@@ -109,6 +110,11 @@ public class MinecraftWorldView implements IWorldView {
 
     @Override
     public long dispatch(BlockPos provider, BlockPos requester, IItemKey item, long amount, UUID deliveryId) {
+        // A remote access point registers supply at its own block position even though it is not a
+        // pipe. Give such a provider first refusal before falling back to the normal pipe modules.
+        if (level.getBlockEntity(provider) instanceof NetworkDispatchHandler external) {
+            return external.onNetworkDispatch(requester, item, amount, deliveryId);
+        }
         if (!(level.getBlockEntity(provider) instanceof PipeBlockEntity pipeEntity)) return 0;
         BlockState state = level.getBlockState(provider);
         if (!(state.getBlock() instanceof PipeBlock pipeBlock)) return 0;

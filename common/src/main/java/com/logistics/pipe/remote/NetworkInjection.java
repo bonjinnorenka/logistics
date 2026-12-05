@@ -106,6 +106,47 @@ public final class NetworkInjection {
         return Result.accepted(stack.getCount());
     }
 
+
+    /**
+     * Inject cargo that already belongs to a specific network delivery.
+     *
+     * <p>Unlike {@link #inject}, this does not ask the router to choose a sink. The item enters the
+     * adjacent pipe with the original requester as its destination and the original delivery id
+     * attached, so the edge-side network's normal delivery accounting remains authoritative until
+     * the stack physically reaches that requester.
+     */
+    public static Result injectTargeted(@Nullable ServerLevel level, BlockPos gatewayPos, ItemStack stack,
+            BlockPos requester, java.util.UUID deliveryId) {
+        if (level == null || stack.isEmpty()) return Result.refused("no world");
+
+        GatewayNetworkResolver.Resolution network = GatewayNetworkResolver.resolve(level, gatewayPos);
+        if (!network.isConnected()) {
+            return Result.refused(network.status() == GatewayNetworkResolver.Status.AMBIGUOUS
+                    ? "gateway is adjacent to more than one logistics network"
+                    : "gateway is not attached to a logistics network");
+        }
+
+        PipeBlockEntity pipe = adjacentPipe(level, gatewayPos);
+        if (pipe == null) return Result.refused("no adjacent pipe to accept the item");
+        Direction pipeFace = faceToward(pipe.getBlockPos(), gatewayPos);
+        if (!pipe.canAcceptEntireStack(stack, pipeFace, true)) {
+            return Result.refused("adjacent pipe cannot accept the whole stack right now");
+        }
+
+        ILogisticsNetwork pipeNetwork = pipe.getNetwork();
+        if (pipeNetwork == null) return Result.refused("adjacent pipe has no network yet");
+        if (!pipeNetwork.isPowered()) return Result.refused("network has no stored power for routing");
+
+        TravelingItem item = new TravelingItem(
+                stack.copy(), pipeFace.getOpposite(),
+                LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_MIN_SPEED), requester);
+        item.setDeliveryId(deliveryId);
+        if (!pipe.forceAddItem(item, pipeFace)) {
+            return Result.refused("adjacent pipe refused the item");
+        }
+        return Result.accepted(stack.getCount());
+    }
+
     /** Whether the gateway currently has somewhere to inject into. */
     public static boolean canInject(@Nullable ServerLevel level, BlockPos gatewayPos) {
         return level != null

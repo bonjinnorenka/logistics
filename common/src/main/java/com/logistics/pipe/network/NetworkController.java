@@ -657,7 +657,7 @@ public class NetworkController implements PlanningView {
                     }
                     IngredientChecker checker = (ing, amt) ->
                             collectMissing(ItemStorageLookup.of(ing), amt, claimed, visited);
-                    List<IItemKey> missing = check.getMissing(remaining, checker);
+                    List<IItemKey> missing = check.getMissingFor(item, remaining, checker);
                     if (missing.isEmpty()) return List.of();
                     return missing; // return first failure; only one provider is tried
                 }

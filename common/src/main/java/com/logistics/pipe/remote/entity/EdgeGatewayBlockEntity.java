@@ -5,6 +5,14 @@ import com.logistics.pipe.remote.GatewayPairRegistry;
 import com.logistics.pipe.remote.GatewayRole;
 import com.logistics.pipe.remote.IItemStorageTarget;
 import com.logistics.pipe.remote.RemoteLinkSafety;
+import com.logistics.pipe.remote.NetworkInjection;
+import com.logistics.pipe.remote.RemoteForwardQueue;
+import com.logistics.core.lib.items.ItemInventoryComponent;
+import com.logistics.core.lib.network.ILogisticsNetwork;
+import com.logistics.core.lib.network.NetworkDispatchHandler;
+import com.logistics.core.lib.network.ProviderCanFulfill;
+import com.logistics.core.lib.network.IngredientChecker;
+import com.logistics.core.lib.storage.ContainerItemStorage;
 import com.logistics.core.lib.storage.IItemKey;
 import com.logistics.core.lib.storage.IItemStorage;
 import com.logistics.core.lib.storage.IItemView;
@@ -18,6 +26,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.state.BlockState;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.jetbrains.annotations.Nullable;
 
@@ -35,7 +44,7 @@ import org.jetbrains.annotations.Nullable;
  * the hub unprompted — in particular the hub never pushes unordered items here, and this end never
  * echoes back what it received.
  */
-public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity {
+public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity implements NetworkDispatchHandler {
 
     private static final String TAG_SEND = "send";
 
@@ -43,8 +52,20 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity {
     private static final int SEND_PER_TICK = 4;
 
     private static final String TAG_RESTOCK = "restock";
+    private static final String TAG_FORWARD = "forward";
+    private static final String TAG_FORWARD_STOCK = "forwardStock";
+
+    /** Remote supply sorts after local real stock (1) and local crafters (5). */
+    private static final int PROXY_PROVIDER_PRIORITY = 9;
+    private static final int PROXY_PUBLISH_INTERVAL = 10;
+    private static final int FORWARD_SLOTS = 9;
 
     private final EdgeSendQueue sendQueue = new EdgeSendQueue();
+    private final RemoteForwardQueue forwardQueue = new RemoteForwardQueue();
+    private final ItemInventoryComponent forwardSlots = new ItemInventoryComponent(FORWARD_SLOTS, this::setChanged);
+    private final ContainerItemStorage forwardStorage = new ContainerItemStorage(forwardSlots);
+    @Nullable
+    private ILogisticsNetwork proxySupplyNetwork;
     private final com.logistics.pipe.remote.RemoteRestockConfig restock =
             new com.logistics.pipe.remote.RemoteRestockConfig();
 
@@ -55,6 +76,7 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity {
         super(pos, state);
         sendQueue.onChange(this::setChanged);
         restock.onChange(this::setChanged);
+        forwardQueue.onChange(this::setChanged);
     }
 
     @Override
@@ -128,10 +150,31 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity {
      */
     @Override
     protected long acceptInbound(ItemStack stack) {
-        long accepted = super.acceptInbound(stack);
+        if (stack.isEmpty()) return 0;
+        IItemKey key = ItemStorageLookup.of(stack);
+
+        // Goods promised to the edge network bypass the public received inventory. They are held in
+        // a non-extractable forwarding store until they can be injected with their original target.
+        long owed = forwardQueue.outstandingFor(key);
+        long alreadyHeld = forwardStockOf(key);
+        long mayUseForPromise = Math.max(0L, owed - alreadyHeld);
+        long accepted = 0;
+        boolean remainderBelongsToPromise = false;
+        if (mayUseForPromise > 0) {
+            long wanted = Math.min(stack.getCount(), mayUseForPromise);
+            accepted += forwardStorage.insert(key, wanted, false);
+            // If the forwarding store could not take everything currently owed, the remainder is
+            // still promised cargo and must stay in the transport buffer. Putting it in the public
+            // received slots would strand the network order it belongs to.
+            remainderBelongsToPromise = accepted < wanted;
+        }
+        if (!remainderBelongsToPromise && accepted < stack.getCount()) {
+            ItemStack remainder = stack.copyWithCount(stack.getCount() - (int) accepted);
+            accepted += super.acceptInbound(remainder);
+        }
         if (accepted > 0) {
-            // The hub attributes the delivery to whichever of its orders is owed the item, so the
-            // edge does not keep a parallel pending figure that a manual order could confuse.
+            // The hub's cross-link order is complete when the edge physically accepts the goods.
+            // The edge network's own order remains open until final delivery to its requester.
             reportDeliveryToHub(stack, accepted);
         }
         return accepted;
@@ -192,6 +235,8 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity {
         // Restocking runs first so an unusable link cannot also stop the outbound send loop from
         // being reached; both then return early for the same reason.
         tickRestock();
+        tickProxySupply(serverLevel);
+        drainForwardSlots(serverLevel);
 
         GatewayPairRegistry.Endpoint partner = counterpart();
         if (partner == null) return;
@@ -347,13 +392,19 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity {
         CompoundTag restockTag = new CompoundTag();
         restock.save(restockTag, registries);
         tag.put(TAG_RESTOCK, restockTag);
+        CompoundTag forwardTag = new CompoundTag();
+        forwardQueue.save(forwardTag, registries);
+        tag.put(TAG_FORWARD, forwardTag);
+        forwardSlots.writeNbt(tag, TAG_FORWARD_STOCK, registries);
     }
 
     @Override
     protected void loadLogisticsData(CompoundTag tag, HolderLookup.Provider registries) {
         super.loadLogisticsData(tag, registries);
         restock.load(tag.getCompound(TAG_RESTOCK), registries);
-        int problems = sendQueue.load(tag.getCompound(TAG_SEND), registries);
+        forwardSlots.readNbt(tag, TAG_FORWARD_STOCK, registries);
+        int forwardProblems = forwardQueue.load(tag.getCompound(TAG_FORWARD), registries);
+        int problems = sendQueue.load(tag.getCompound(TAG_SEND), registries) + forwardProblems;
         if (problems > 0) {
             com.logistics.LogisticsMod.LOGGER.warn(
                     "[Edge gateway @ {}] {} outgoing stack(s) could not be restored; kept in the save",
@@ -367,6 +418,155 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity {
     public ItemStack peekOutgoing() {
         EdgeSendQueue.Entry head = sendQueue.peek();
         return head == null ? null : head.stack();
+    }
+
+    // ==================== Transparent proxy provider ====================
+
+    /**
+     * Accept a dispatch that the edge network directed at this gateway's advertised remote supply.
+     *
+     * <p>The edge network treats the returned amount as an asynchronous provider promise. The goods
+     * are therefore not complete when they reach this block: they are complete only when a targeted
+     * {@code TravelingItem} carrying {@code deliveryId} physically reaches {@code requester}.
+     */
+    @Override
+    public long onNetworkDispatch(BlockPos requester, IItemKey item, long amount, UUID deliveryId) {
+        if (amount <= 0 || item == null || deliveryId == null) return 0;
+        if (!(level instanceof ServerLevel serverLevel)) return 0;
+        HubGatewayBlockEntity hub = linkedSafeHub(serverLevel);
+        if (hub == null) return 0;
+
+        UUID hubRequestId = UUID.randomUUID();
+        var order = hub.requestFromEdge(hubRequestId, item.toStack(1), amount);
+        if (order == null || order.state() == com.logistics.pipe.remote.RemoteOrder.State.REJECTED) {
+            return 0;
+        }
+
+        forwardQueue.add(deliveryId, item, amount, requester);
+        markDirtyAndSync();
+        return amount;
+    }
+
+    /** Publish the paired hub's live supply into the edge-side network, if exactly one is attached. */
+    private void tickProxySupply(ServerLevel serverLevel) {
+        if (serverLevel.getGameTime() % PROXY_PUBLISH_INTERVAL != 0) return;
+
+        var pipe = NetworkInjection.adjacentPipe(serverLevel, worldPosition);
+        ILogisticsNetwork network = pipe == null ? null : pipe.getNetwork();
+        HubGatewayBlockEntity hub = linkedSafeHub(serverLevel);
+        if (network == null || hub == null
+                || com.logistics.pipe.remote.GatewayNetworkResolver.resolve(serverLevel, worldPosition).status()
+                        != com.logistics.pipe.remote.GatewayNetworkResolver.Status.CONNECTED) {
+            clearProxySupply(serverLevel);
+            return;
+        }
+
+        var lookup = hub.stockLookup();
+        if (!lookup.isAvailable()) {
+            clearProxySupply(serverLevel);
+            return;
+        }
+
+        Map<IItemKey, Long> supply = new java.util.HashMap<>();
+        lookup.snapshot().forEach((stack, amount) -> {
+            IItemKey key = ItemStorageLookup.of(stack);
+            if (amount == 0) {
+                // Zero is the network's dynamic-provider marker; here it means the centre can craft it.
+                supply.put(key, 0L);
+                return;
+            }
+            // Goods already owed to this hub are not free central stock. Subtracting them is what
+            // prevents two branch-side networks from interpreting the same central stack as unreserved.
+            long free = Math.max(0L, amount - hub.orderBook().outstandingAtHubFor(key));
+            if (free > 0) supply.put(key, free);
+        });
+
+        network.registerSupply(worldPosition, supply, PROXY_PROVIDER_PRIORITY);
+        network.registerProviderCheck(worldPosition, new ProviderCanFulfill() {
+            @Override
+            public List<IItemKey> getMissing(long amount, IngredientChecker checker) {
+                // Multi-item providers need the item-aware overload below. This legacy overload has
+                // no way to name the output, and the network always uses the item-aware path.
+                return List.of();
+            }
+
+            @Override
+            public List<IItemKey> getMissingFor(IItemKey item, long amount, IngredientChecker checker) {
+                HubGatewayBlockEntity liveHub = linkedSafeHub(serverLevel);
+                if (liveHub == null) return List.of(item);
+                var stock = liveHub.stockLookup();
+                return stock.isAvailable()
+                        ? stock.missingIngredients(item.toStack(1), amount)
+                        : List.of(item);
+            }
+        });
+        proxySupplyNetwork = network;
+    }
+
+    private void clearProxySupply(ServerLevel serverLevel) {
+        var pipe = NetworkInjection.adjacentPipe(serverLevel, worldPosition);
+        ILogisticsNetwork current = pipe == null ? null : pipe.getNetwork();
+        if (current != null) {
+            current.registerSupply(worldPosition, Map.of(), PROXY_PROVIDER_PRIORITY);
+            current.unregisterProviderCheck(worldPosition);
+        }
+        if (proxySupplyNetwork != null && proxySupplyNetwork != current) {
+            proxySupplyNetwork.registerSupply(worldPosition, Map.of(), PROXY_PROVIDER_PRIORITY);
+            proxySupplyNetwork.unregisterProviderCheck(worldPosition);
+        }
+        proxySupplyNetwork = null;
+    }
+
+    /** The paired hub, only while the live link is allowed to move goods. */
+    @Nullable
+    private HubGatewayBlockEntity linkedSafeHub(ServerLevel serverLevel) {
+        var partner = counterpart();
+        if (partner == null || partner.role() != GatewayRole.HUB) return null;
+        ServerLevel hubLevel = IItemStorageTarget.levelOn(serverLevel.getServer(), partner.where());
+        if (hubLevel == null || !RemoteLinkSafety.isSafeToTransfer(
+                serverLevel, worldPosition, hubLevel, partner.where().pos())) {
+            return null;
+        }
+        return IItemStorageTarget.hubAt(serverLevel.getServer(), partner.where());
+    }
+
+    /** How many of {@code key} are physically waiting at the edge for targeted injection. */
+    private long forwardStockOf(IItemKey key) {
+        long total = 0;
+        for (int slot = 0; slot < forwardSlots.getContainerSize(); slot++) {
+            ItemStack stack = forwardSlots.getItem(slot);
+            if (!stack.isEmpty() && ItemStorageLookup.of(stack).equals(key)) total += stack.getCount();
+        }
+        return total;
+    }
+
+    /** Move goods held for network promises into the edge network as targeted deliveries. */
+    private void drainForwardSlots(ServerLevel serverLevel) {
+        for (int slot = 0; slot < forwardSlots.getContainerSize(); slot++) {
+            ItemStack stack = forwardSlots.getItem(slot);
+            if (stack.isEmpty()) continue;
+            IItemKey key = ItemStorageLookup.of(stack);
+            RemoteForwardQueue.Entry promise = forwardQueue.firstFor(key);
+            if (promise == null) {
+                // The edge order vanished while the goods were crossing. Keep them recoverable in the
+                // ordinary received slots rather than exporting them back to the centre.
+                long moved = receivedStorageForForward().insert(key, stack.getCount(), false);
+                if (moved > 0) stack.shrink((int) moved);
+                continue;
+            }
+
+            int amount = (int) Math.min(stack.getCount(), promise.remaining());
+            ItemStack targeted = stack.copyWithCount(amount);
+            NetworkInjection.Result result = NetworkInjection.injectTargeted(
+                    serverLevel, worldPosition, targeted, promise.requester(), promise.orderId());
+            if (!result.isSuccess()) continue;
+            forwardQueue.consume(promise.orderId(), result.injected());
+            stack.shrink(result.injected());
+        }
+    }
+
+    private IItemStorage receivedStorageForForward() {
+        return super.itemStorage(null);
     }
 
     // ==================== Phase 4: ordering from the centre ====================
@@ -563,12 +763,22 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity {
         for (EdgeSendQueue.Entry entry : sendQueue.drainAll()) {
             out.add(entry.stack().copy());
         }
+        for (int slot = 0; slot < forwardSlots.getContainerSize(); slot++) {
+            ItemStack stack = forwardSlots.getItem(slot);
+            if (stack.isEmpty()) continue;
+            out.add(stack.copy());
+            forwardSlots.setItem(slot, ItemStack.EMPTY);
+        }
         return out;
     }
 
     @Override
     protected long roleHeldTotal() {
-        return sendQueue.totalItems();
+        long total = sendQueue.totalItems();
+        for (int slot = 0; slot < forwardSlots.getContainerSize(); slot++) {
+            total += forwardSlots.getItem(slot).getCount();
+        }
+        return total;
     }
 
     /**
