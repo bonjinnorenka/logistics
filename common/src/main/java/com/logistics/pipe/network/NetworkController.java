@@ -89,6 +89,10 @@ public class NetworkController implements PlanningView {
     // How many items each requester has outstanding (ordered but not yet delivered)
     private final Map<BlockPos, Map<IItemKey, Long>> orderedForRequester = new HashMap<>();
 
+    // Delivered portions of still-active orders, used only for diagnostics. Completed orders are
+    // dropped with their live records; the monitor is a view of work in progress, not a history DB.
+    private final Map<UUID, Long> deliveredForOrder = new HashMap<>();
+
     // Fulfillment-check callbacks for dynamic providers (crafters, machines, etc.)
     private final Map<BlockPos, ProviderCanFulfill> providerChecks = new HashMap<>();
 
@@ -238,6 +242,7 @@ public class NetworkController implements PlanningView {
             decrementOrdered(inTransit.requester(), inTransit.item(), inTransit.amount());
             reservationManager.releaseByOrder(id);
         }
+        deliveredForOrder.remove(id);
     }
 
     /**
@@ -248,6 +253,7 @@ public class NetworkController implements PlanningView {
         orderQueue.entrySet().removeIf(e -> {
             if (e.getValue().requester().equals(requester)) {
                 reservationManager.releaseByOrder(e.getKey());
+                deliveredForOrder.remove(e.getKey());
                 return true;
             }
             return false;
@@ -255,6 +261,7 @@ public class NetworkController implements PlanningView {
         inTransitOrders.entrySet().removeIf(e -> {
             if (e.getValue().requester().equals(requester)) {
                 reservationManager.releaseByOrder(e.getKey());
+                deliveredForOrder.remove(e.getKey());
                 return true;
             }
             return false;
@@ -600,10 +607,16 @@ public class NetworkController implements PlanningView {
         }
 
         Order released = releaseInTransit(orderId, resolved);
+        if (delivered) {
+            deliveredForOrder.merge(orderId, resolved, Long::sum);
+        }
         decrementOrdered(tracked.requester(), tracked.item(), resolved);
         // Released against the order, not the requester: two concurrent orders for the same item to
         // the same requester would otherwise resolve whichever the map iterated over first.
         reservationManager.releaseInFlight(orderId, tracked.item(), resolved);
+        if (!orderQueue.containsKey(orderId) && !inTransitOrders.containsKey(orderId)) {
+            deliveredForOrder.remove(orderId);
+        }
         return released;
     }
 
@@ -903,6 +916,40 @@ public class NetworkController implements PlanningView {
         return result;
     }
 
+    /**
+     * Bounded read-only snapshot of active orders for diagnostic viewers. The list preserves the
+     * standing-order FIFO order where possible and never mutates booking state.
+     */
+    public List<OrderSnapshot> snapshotOrders(int limit) {
+        if (limit <= 0) return List.of();
+        List<OrderSnapshot> result = new ArrayList<>();
+        Set<UUID> ids = new LinkedHashSet<>(orderQueue.keySet());
+        for (UUID id : inTransitOrders.keySet()) ids.add(id);
+        for (UUID id : ids) {
+            if (result.size() >= limit) break;
+            Order queuedOrder = orderQueue.get(id);
+            Order inTransit = inTransitOrders.get(id);
+            Order basis = queuedOrder != null ? queuedOrder : inTransit;
+            if (basis == null) continue;
+            long queued = queuedOrder == null ? 0 : queuedOrder.amount();
+            long transit = inTransit == null ? 0 : inTransit.amount();
+            List<IItemKey> missing = queued > 0
+                    ? getMissingIngredients(basis.item(), queued)
+                    : List.of();
+            result.add(new OrderSnapshot(
+                    id,
+                    basis.item(),
+                    queued,
+                    transit,
+                    deliveredForOrder.getOrDefault(id, 0L),
+                    reservationManager.amountForOrder(id),
+                    reservationManager.providersForOrder(id),
+                    basis.requester(),
+                    missing));
+        }
+        return result;
+    }
+
     // ===== Merge =====
 
     /**
@@ -952,6 +999,7 @@ public class NetworkController implements PlanningView {
         orderIt.remove();
         decrementOrdered(order.requester(), order.item(), order.amount());
         reservationManager.releaseByOrder(order.id());
+        deliveredForOrder.remove(order.id());
         NetDbg.out("Order failed (missing ingredients): {} | {}x {} → {} | missing: {}",
                 order.id().toString().substring(0, 8), order.amount(),
                 order.item().toStack(1).getItem(), order.requester(), missing);

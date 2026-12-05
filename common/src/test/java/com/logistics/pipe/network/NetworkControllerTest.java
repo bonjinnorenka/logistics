@@ -678,6 +678,36 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
         assertEquals(2, items.size());
     }
 
+    @Test
+    void testSnapshotOrdersReportsQueuedTransitDeliveredAndReservedAmounts() {
+        controller.registerSupply(PROVIDER1, Map.of(diamond(), 10L), 1);
+        UUID orderId = controller.placeOrder(diamond(), 10L, REQUESTER);
+
+        NetworkController.DispatchCommand command = controller.nextDispatchable();
+        assertNotNull(command);
+        assertEquals(10L, command.amount());
+        controller.recordDispatched(orderId, 4L);
+
+        var inProgress = controller.snapshotOrders(10);
+        assertEquals(1, inProgress.size());
+        var snapshot = inProgress.get(0);
+        assertEquals(orderId, snapshot.orderId());
+        assertEquals(6L, snapshot.queued());
+        assertEquals(4L, snapshot.inTransit());
+        assertEquals(0L, snapshot.delivered());
+        assertEquals(10L, snapshot.ordered());
+        assertEquals(10L, snapshot.reserved());
+        assertEquals(List.of(PROVIDER1), snapshot.providers());
+
+        controller.notifyDelivery(orderId, REQUESTER, diamond(), 2L);
+        var afterDelivery = controller.snapshotOrders(10).get(0);
+        assertEquals(6L, afterDelivery.queued());
+        assertEquals(2L, afterDelivery.inTransit());
+        assertEquals(2L, afterDelivery.delivered());
+        assertEquals(10L, afterDelivery.ordered());
+        assertEquals("processing", afterDelivery.stateKey());
+    }
+
     // ===== Ingredient chain validation =====
 
     @Test

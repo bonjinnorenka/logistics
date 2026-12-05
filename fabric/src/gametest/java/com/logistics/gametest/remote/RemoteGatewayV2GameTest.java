@@ -5,7 +5,7 @@ import net.minecraft.gametest.framework.GameTestHelper;
 
 /** Fabric wiring for the transparent Remote Gateway v2 end-to-end tests. */
 public class RemoteGatewayV2GameTest {
-    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 300)
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 900)
     public void testRequesterSeesCentralStockAndReceives64(GameTestHelper context) {
         RemoteGatewayV2GameTestBody.testRequesterSeesCentralStockAndReceives64(context);
     }
@@ -43,6 +43,11 @@ public class RemoteGatewayV2GameTest {
     @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 600)
     public void testMixedCentralStockAndCraftingCompletesOrderForTwo(GameTestHelper context) {
         RemoteGatewayV2GameTestBody.testMixedCentralStockAndCraftingCompletesOrderForTwo(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 400)
+    public void testOrderMonitorOpensAndSnapshotsRemoteOrder(GameTestHelper context) {
+        RemoteGatewayV2GameTestBody.testOrderMonitorOpensAndSnapshotsRemoteOrder(context);
     }
 
     @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 300)

@@ -34,6 +34,7 @@ import com.logistics.pipe.item.FluidPacketItem;
 import com.logistics.pipe.item.MarkingFluidItem;
 import com.logistics.pipe.item.ModularPipeBlockItem;
 import com.logistics.pipe.item.ModuleItem;
+import com.logistics.pipe.item.OrderMonitorItem;
 import com.logistics.pipe.ui.ItemFilterScreenHandler;
 import net.minecraft.core.component.DataComponentType;
 import net.minecraft.core.Registry;
@@ -423,6 +424,7 @@ public final class LogisticsPipe extends LogisticsMod implements DomainBootstrap
         public static Item CRAFTER_MODULE_MKIII;
         public static Item QUICKSORT_MODULE;
         public static Item TERMINUS_MODULE;
+        public static Item ORDER_MONITOR;
 
         // Hidden internal item — moves a fluid through the item network; never in a creative tab.
         public static Item FLUID_PACKET;
@@ -485,6 +487,7 @@ public final class LogisticsPipe extends LogisticsMod implements DomainBootstrap
                     props -> new ModuleItem(props, QuickSortModule::new));
             TERMINUS_MODULE = INSTANCE.registerItem("terminus_module",
                     props -> new ModuleItem(props, () -> new TerminusModule(SinkPriority.TERMINUS)));
+            ORDER_MONITOR = INSTANCE.registerItem("order_monitor", OrderMonitorItem::new);
 
             FLUID_PACKET = INSTANCE.registerItem("fluid_packet", props -> new FluidPacketItem(props.stacksTo(1)));
 
@@ -609,6 +612,7 @@ public final class LogisticsPipe extends LogisticsMod implements DomainBootstrap
         public static MenuType<com.logistics.pipe.ui.ModSinkScreenHandler> MOD_SINK;
         public static MenuType<com.logistics.pipe.ui.HubGatewayScreenHandler> HUB_GATEWAY;
         public static MenuType<com.logistics.pipe.ui.EdgeGatewayScreenHandler> EDGE_GATEWAY;
+        public static MenuType<com.logistics.pipe.ui.OrderMonitorScreenHandler> ORDER_MONITOR;
 
         private SCREEN() {}
 
@@ -651,6 +655,8 @@ public final class LogisticsPipe extends LogisticsMod implements DomainBootstrap
                 INSTANCE.registerMenuType("hub_gateway", com.logistics.pipe.ui.HubGatewayScreenHandler::new);
             EDGE_GATEWAY =
                 INSTANCE.registerMenuType("edge_gateway", com.logistics.pipe.ui.EdgeGatewayScreenHandler::new);
+            ORDER_MONITOR =
+                INSTANCE.registerMenuType("order_monitor", com.logistics.pipe.ui.OrderMonitorScreenHandler::new);
         }
     }
 
@@ -728,6 +734,7 @@ public final class LogisticsPipe extends LogisticsMod implements DomainBootstrap
             TAB.add(ITEM.CRAFTER_MODULE_MKIII);
             TAB.add(ITEM.QUICKSORT_MODULE);
             TAB.add(ITEM.TERMINUS_MODULE);
+            TAB.add(ITEM.ORDER_MONITOR);
 
             CreativeTabRegistrar.INSTANCE.registerTab(TAB);
         }

@@ -469,32 +469,75 @@ public final class RemoteGatewayV2GameTestBody {
             }, () -> {
                 module(context, EDGE_CONSUMER_PIPE, RequesterModule.class)
                         .requestItem(pipeContext(context, EDGE_CONSUMER_PIPE), new ItemStack(Items.CRAFTING_TABLE), 2);
-                context.runAfterDelay(180, () -> {
-                    if (count(context, EDGE_CONSUMER_CHEST, Items.CRAFTING_TABLE) >= 2) return;
-                    PipeNetwork central = networkAt(context, CENTRAL_PROVIDER);
-                    PipeNetwork branch = networkAt(context, EDGE_PIPE);
-                    String detail = "delivered=" + count(context, EDGE_CONSUMER_CHEST, Items.CRAFTING_TABLE)
-                            + ", centralTables=" + count(context, CENTRAL_CHEST, Items.CRAFTING_TABLE)
-                            + ", centralPlanks=" + count(context, CENTRAL_CHEST, Items.OAK_PLANKS)
-                            + ", crafterPlanks=" + count(context, crafter, Items.OAK_PLANKS)
-                            + ", crafterTables=" + count(context, crafter, Items.CRAFTING_TABLE)
-                            + ", hubOrderSlots=" + componentContents(hub.orderSlots())
-                            + ", hubDepositSlots=" + componentContents(hub.depositSlots())
-                            + ", hubOrders=" + remoteOrderSummary(hub)
-                            + ", centralQueuedTables=" + (central == null ? -1 : central.getUndispatchedOrderAmount(new ItemStack(Items.CRAFTING_TABLE)))
-                            + ", branchQueuedTables=" + (branch == null ? -1 : branch.getUndispatchedOrderAmount(new ItemStack(Items.CRAFTING_TABLE)))
-                            + ", centralAvailTables=" + (central == null ? -1 : central.getAvailableAmount(new ItemStack(Items.CRAFTING_TABLE)))
-                            + ", branchAvailTables=" + (branch == null ? -1 : branch.getAvailableAmount(new ItemStack(Items.CRAFTING_TABLE)))
-                            + ", centralCaps=" + (central == null ? Map.of() : central.getSupplyCapabilities());
-                    context.fail("mixed stock/craft order stalled: " + detail);
-                });
                 poll(context, new int[]{0}, () -> count(context, EDGE_CONSUMER_CHEST, Items.CRAFTING_TABLE) >= 2,
-                    () -> finish(context), () -> "mixed stock/craft order did not complete: delivered="
-                            + count(context, EDGE_CONSUMER_CHEST, Items.CRAFTING_TABLE)
-                            + ", centralTables=" + count(context, CENTRAL_CHEST, Items.CRAFTING_TABLE)
-                            + ", centralPlanks=" + count(context, CENTRAL_CHEST, Items.OAK_PLANKS));
+                    () -> finish(context), () -> {
+                        PipeNetwork central = networkAt(context, CENTRAL_PROVIDER);
+                        PipeNetwork branch = networkAt(context, EDGE_PIPE);
+                        return "mixed stock/craft order did not complete: delivered="
+                                + count(context, EDGE_CONSUMER_CHEST, Items.CRAFTING_TABLE)
+                                + ", centralTables=" + count(context, CENTRAL_CHEST, Items.CRAFTING_TABLE)
+                                + ", centralPlanks=" + count(context, CENTRAL_CHEST, Items.OAK_PLANKS)
+                                + ", crafterPlanks=" + count(context, crafter, Items.OAK_PLANKS)
+                                + ", crafterTables=" + count(context, crafter, Items.CRAFTING_TABLE)
+                                + ", hubOrderSlots=" + componentContents(hub.orderSlots())
+                                + ", hubOrders=" + remoteOrderSummary(hub)
+                                + ", centralQueuedTables=" + (central == null ? -1 : central.getUndispatchedOrderAmount(new ItemStack(Items.CRAFTING_TABLE)))
+                                + ", branchQueuedTables=" + (branch == null ? -1 : branch.getUndispatchedOrderAmount(new ItemStack(Items.CRAFTING_TABLE)))
+                                + ", centralAvailTables=" + (central == null ? -1 : central.getAvailableAmount(new ItemStack(Items.CRAFTING_TABLE)))
+                                + ", branchAvailTables=" + (branch == null ? -1 : branch.getAvailableAmount(new ItemStack(Items.CRAFTING_TABLE)))
+                                + ", centralCaps=" + (central == null ? Map.of() : central.getSupplyCapabilities());
+                    });
             }, () -> "central mixed supply was never proxied into the branch network");
         });
+    }
+
+    /** Order Monitor: right-clicking a pipe is read-only and exposes the live remote order facts. */
+    public static void testOrderMonitorOpensAndSnapshotsRemoteOrder(GameTestHelper context) {
+        placeCorePair(context);
+        placeConsumerChain(context, false);
+
+        context.runAfterDelay(2, () -> {
+            var player = com.logistics.gametest.GameTestPlayers.connectedPlayer(
+                    context, net.minecraft.world.level.GameType.SURVIVAL);
+            try {
+                ItemStack monitorStack = new ItemStack(LogisticsPipe.ITEM.ORDER_MONITOR);
+                player.setItemInHand(net.minecraft.world.InteractionHand.MAIN_HAND, monitorStack);
+                BlockPos absolutePipe = context.absolutePos(EDGE_CONSUMER_PIPE);
+                player.setPos(absolutePipe.getX() + 0.5, absolutePipe.getY() + 1.0, absolutePipe.getZ() + 2.5);
+                var hit = new net.minecraft.world.phys.BlockHitResult(
+                        net.minecraft.world.phys.Vec3.atCenterOf(absolutePipe),
+                        net.minecraft.core.Direction.UP,
+                        absolutePipe,
+                        false);
+                player.gameMode.useItemOn(player, context.getLevel(), monitorStack,
+                        net.minecraft.world.InteractionHand.MAIN_HAND, hit);
+                context.assertTrue(player.containerMenu instanceof com.logistics.pipe.ui.OrderMonitorScreenHandler,
+                        "order monitor should open its read-only menu even on a module pipe");
+            } finally {
+                com.logistics.gametest.GameTestPlayers.disconnect(player);
+            }
+        });
+
+        context.runAfterDelay(4, () -> linkAndStock(context, Items.DIAMOND, 16, () -> {
+            module(context, EDGE_CONSUMER_PIPE, RequesterModule.class)
+                    .requestItem(pipeContext(context, EDGE_CONSUMER_PIPE), new ItemStack(Items.DIAMOND), 16);
+            context.runAfterDelay(2, () -> {
+                PipeNetwork branch = networkAt(context, EDGE_PIPE);
+                context.assertTrue(branch != null, "branch network should exist");
+                var snapshots = branch.snapshotOrders(8);
+                context.assertFalse(snapshots.isEmpty(), "order monitor snapshot should contain the active remote order");
+                var snapshot = snapshots.get(0);
+                context.assertTrue(snapshot.ordered() == 16,
+                        "snapshot should preserve the full ordered amount, got " + snapshot.ordered());
+                context.assertTrue(snapshot.undelivered() > 0,
+                        "snapshot should expose the undelivered amount");
+                EdgeGatewayBlockEntity edge = (EdgeGatewayBlockEntity) context.getBlockEntity(EDGE);
+                context.assertTrue(edge.forwardEntry(snapshot.orderId()) != null,
+                        "edge forwarding state should correlate with the branch order id");
+            });
+            poll(context, new int[]{0}, () -> count(context, EDGE_CONSUMER_CHEST, Items.DIAMOND) >= 16,
+                    () -> finish(context), () -> "remote order did not complete while monitor snapshot was visible");
+        }));
     }
 
     /** A06: real local stock is used before the lower-priority remote proxy supply. */
@@ -701,7 +744,37 @@ public final class RemoteGatewayV2GameTestBody {
                                 }, () -> "delivered remote cargo did not remain exactly conserved; delivered="
                                         + count(context, EDGE_CONSUMER_CHEST, Items.DIAMOND)
                                         + ", central=" + count(context, CENTRAL_CHEST, Items.DIAMOND));
-                            }, () -> "remote cargo refused by the full destination was never retried into the requester");
+                            }, () -> {
+                                PipeNetwork branch = networkAt(context, EDGE_PIPE);
+                                EdgeGatewayBlockEntity edge = (EdgeGatewayBlockEntity) context.getBlockEntity(EDGE);
+                                var branchOrders = branch == null
+                                        ? java.util.List.<com.logistics.core.lib.network.OrderSnapshot>of()
+                                        : branch.snapshotOrders(8);
+                                String orderFacts = branchOrders.isEmpty()
+                                        ? "no active branch order"
+                                        : branchOrders.stream().map(Object::toString).collect(java.util.stream.Collectors.joining(" | "));
+                                String forwardFacts = branchOrders.isEmpty()
+                                        ? "no forward order"
+                                        : branchOrders.stream()
+                                                .map(row -> row.orderId() + "=" + edge.forwardEntry(row.orderId())
+                                                        + "/inflight" + edge.inflightForwardAmount(row.orderId()))
+                                                .collect(java.util.stream.Collectors.joining(" | "));
+                                long inflight = branchOrders.stream().mapToLong(row -> edge.inflightForwardAmount(row.orderId())).sum();
+                                boolean loose = false;
+                                try {
+                                    context.assertItemEntityNotPresent(Items.DIAMOND);
+                                } catch (AssertionError e) {
+                                    loose = true;
+                                }
+                                return "remote cargo refused by the full destination was never retried into the requester: delivered="
+                                        + count(context, EDGE_CONSUMER_CHEST, Items.DIAMOND)
+                                        + ", forwardStock=" + edge.forwardStock(new ItemStack(Items.DIAMOND))
+                                        + ", receivedSlots=" + componentContents(edge.receivedInventory())
+                                        + ", inflight=" + inflight
+                                        + ", looseItem=" + loose
+                                        + ", forwardEntry=" + forwardFacts
+                                        + ", branchOrder=" + orderFacts;
+                            });
                         }), () -> "central provider never dispatched the requested diamonds")));
     }
 

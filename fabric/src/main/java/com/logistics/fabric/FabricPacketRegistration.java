@@ -13,6 +13,7 @@ import com.logistics.pipe.network.packet.RequestItemPacket;
 import com.logistics.pipe.network.packet.SetFluidSupplierPacket;
 import com.logistics.pipe.network.packet.SetSatelliteIdPacket;
 import com.logistics.pipe.network.packet.SyncGatewayScreenPacket;
+import com.logistics.pipe.network.packet.SyncOrderMonitorPacket;
 import com.logistics.pipe.network.packet.SyncRequesterInventoryPacket;
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
@@ -58,6 +59,7 @@ public final class FabricPacketRegistration {
         // Clientbound packets (type registration only; receiver registered in LogisticsPipeClient)
         PayloadTypeRegistry.playS2C().register(SyncRequesterInventoryPacket.TYPE, SyncRequesterInventoryPacket.CODEC);
         PayloadTypeRegistry.playS2C().register(SyncGatewayScreenPacket.TYPE, SyncGatewayScreenPacket.CODEC);
+        PayloadTypeRegistry.playS2C().register(SyncOrderMonitorPacket.TYPE, SyncOrderMonitorPacket.CODEC);
         PayloadTypeRegistry.playS2C().register(
                 SyncFabricatorOutputsPacket.TYPE, SyncFabricatorOutputsPacket.CODEC);
         PayloadTypeRegistry.playS2C().register(

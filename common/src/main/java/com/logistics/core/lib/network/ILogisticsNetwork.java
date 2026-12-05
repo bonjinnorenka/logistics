@@ -61,6 +61,11 @@ public interface ILogisticsNetwork {
         return Map.of();
     }
 
+    /** Bounded read-only diagnostic snapshot of active item orders. */
+    default java.util.List<OrderSnapshot> snapshotOrders(int limit) {
+        return java.util.List.of();
+    }
+
     /**
      * Get the total available amount of an item across all providers.
      *

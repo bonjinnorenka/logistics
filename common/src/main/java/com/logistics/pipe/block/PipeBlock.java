@@ -175,6 +175,13 @@ public class PipeBlock extends BaseEntityBlock
             return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
         }
 
+        // Diagnostic items must reach their own useOn handler even on pipes whose modules normally
+        // open a configuration screen. The monitor is the item the player explicitly used, not a
+        // pipe-configuration click.
+        if (stack.getItem() instanceof com.logistics.pipe.item.OrderMonitorItem) {
+            return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
+        }
+
         BlockEntity blockEntity = world.getBlockEntity(pos);
         if (!(blockEntity instanceof PipeBlockEntity pipeEntity)) {
             return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;

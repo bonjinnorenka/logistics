@@ -14,6 +14,7 @@ import com.logistics.pipe.network.packet.RequestItemPacket;
 import com.logistics.pipe.network.packet.SetFluidSupplierPacket;
 import com.logistics.pipe.network.packet.SetSatelliteIdPacket;
 import com.logistics.pipe.network.packet.SyncGatewayScreenPacket;
+import com.logistics.pipe.network.packet.SyncOrderMonitorPacket;
 import com.logistics.pipe.network.packet.SyncRequesterInventoryPacket;
 import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.bus.api.IEventBus;
@@ -26,6 +27,7 @@ import java.util.function.Consumer;
 public final class NeoForgePacketRegistration {
     private static volatile Consumer<SyncRequesterInventoryPacket> syncRequesterInventoryHandler = packet -> {};
     private static volatile Consumer<SyncGatewayScreenPacket> syncGatewayScreenHandler = packet -> {};
+    private static volatile Consumer<SyncOrderMonitorPacket> syncOrderMonitorHandler = packet -> {};
     private static volatile Consumer<SyncFabricatorOutputsPacket> syncFabricatorOutputsHandler = packet -> {};
     private static volatile Consumer<SyncMachineRecipesPacket> syncMachineRecipesHandler = packet -> {};
     private static volatile Consumer<ConfigSyncPacket> configSyncHandler = packet -> {};
@@ -45,6 +47,10 @@ public final class NeoForgePacketRegistration {
 
     public static void registerSyncGatewayScreenHandler(Consumer<SyncGatewayScreenPacket> handler) {
         syncGatewayScreenHandler = handler;
+    }
+
+    public static void registerSyncOrderMonitorHandler(Consumer<SyncOrderMonitorPacket> handler) {
+        syncOrderMonitorHandler = handler;
     }
 
     public static void registerSyncFabricatorOutputsHandler(Consumer<SyncFabricatorOutputsPacket> handler) {
@@ -81,6 +87,8 @@ public final class NeoForgePacketRegistration {
                 (packet, context) -> context.enqueueWork(() -> syncRequesterInventoryHandler.accept(packet)));
         registrar.playToClient(SyncGatewayScreenPacket.TYPE, SyncGatewayScreenPacket.CODEC,
                 (packet, context) -> context.enqueueWork(() -> syncGatewayScreenHandler.accept(packet)));
+        registrar.playToClient(SyncOrderMonitorPacket.TYPE, SyncOrderMonitorPacket.CODEC,
+                (packet, context) -> context.enqueueWork(() -> syncOrderMonitorHandler.accept(packet)));
         registrar.playToClient(SyncFabricatorOutputsPacket.TYPE, SyncFabricatorOutputsPacket.CODEC,
                 (packet, context) -> context.enqueueWork(() -> syncFabricatorOutputsHandler.accept(packet)));
         registrar.playToClient(SyncMachineRecipesPacket.TYPE, SyncMachineRecipesPacket.CODEC,

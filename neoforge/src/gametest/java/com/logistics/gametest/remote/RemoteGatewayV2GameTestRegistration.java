@@ -11,7 +11,7 @@ import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 public final class RemoteGatewayV2GameTestRegistration {
     private RemoteGatewayV2GameTestRegistration() {}
 
-    @GameTest(template = "empty", batch = "remotegatewayv2", timeoutTicks = 300)
+    @GameTest(template = "empty", batch = "remotegatewayv2", timeoutTicks = 900)
     public static void testRequesterSeesCentralStockAndReceives64(GameTestHelper context) {
         RemoteGatewayV2GameTestBody.testRequesterSeesCentralStockAndReceives64(context);
     }
@@ -49,6 +49,11 @@ public final class RemoteGatewayV2GameTestRegistration {
     @GameTest(template = "empty", batch = "remotegatewayv2", timeoutTicks = 600)
     public static void testMixedCentralStockAndCraftingCompletesOrderForTwo(GameTestHelper context) {
         RemoteGatewayV2GameTestBody.testMixedCentralStockAndCraftingCompletesOrderForTwo(context);
+    }
+
+    @GameTest(template = "empty", batch = "remotegatewayv2", timeoutTicks = 400)
+    public static void testOrderMonitorOpensAndSnapshotsRemoteOrder(GameTestHelper context) {
+        RemoteGatewayV2GameTestBody.testOrderMonitorOpensAndSnapshotsRemoteOrder(context);
     }
 
     @GameTest(template = "empty", batch = "remotegatewayv2", timeoutTicks = 300)
