@@ -32,6 +32,8 @@ import com.logistics.pipe.screen.AdvancedExtractorScreen;
 import com.logistics.pipe.screen.ChassisScreen;
 import com.logistics.pipe.screen.CraftingScreen;
 import com.logistics.pipe.screen.FluidSupplierScreen;
+import com.logistics.pipe.screen.HubGatewayScreen;
+import com.logistics.pipe.screen.EdgeGatewayScreen;
 import com.logistics.pipe.screen.ItemFilterScreen;
 import com.logistics.pipe.screen.ModSinkScreen;
 import com.logistics.pipe.screen.ProcessScreen;
@@ -212,6 +214,8 @@ public final class NeoForgeClientSetup {
 
         event.register(LogisticsPipe.SCREEN.ITEM_FILTER, ItemFilterScreen::new);
         event.register(LogisticsPipe.SCREEN.REQUESTER, RequesterScreen::new);
+        event.register(LogisticsPipe.SCREEN.HUB_GATEWAY, HubGatewayScreen::new);
+        event.register(LogisticsPipe.SCREEN.EDGE_GATEWAY, EdgeGatewayScreen::new);
         event.register(LogisticsPipe.SCREEN.SUPPLIER, SupplierScreen::new);
         event.register(LogisticsPipe.SCREEN.FLUID_SUPPLIER, FluidSupplierScreen::new);
         event.register(LogisticsPipe.SCREEN.PROVIDER, ProviderScreen::new);
