@@ -29,8 +29,13 @@ def hub_orders(h):
     return (((h.data(C['hub']).get('LogisticsData') or {}).get('orders') or {}).get('orders')) or []
 
 def gametick(h):
-    try: return int((h.cmd('time query gametime').split()[-1]).strip())
-    except Exception: return -1
+    for _ in range(5):
+        try:
+            reply=h.cmd('time query gametime')
+            return int(reply.split()[-1].strip())
+        except Exception:
+            time.sleep(.2)
+    return -1
 
 def prep_basic(h,item=ITEM,amount=AMOUNT):
     h.cmd('tick rate 20'); h.build_core_rig(); h.fill('central_chest',stacks(item,amount)); h.configure_requester(item,amount)

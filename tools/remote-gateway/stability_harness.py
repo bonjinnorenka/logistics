@@ -32,8 +32,10 @@ C = {
     "central_power": (OVERWORLD, 2001, -59, 0),
     "crafting_pipe": (OVERWORLD, 2002, -60, 1),
     "crafter": (OVERWORLD, 2002, -60, 2),
-    "central_sink_pipe": (OVERWORLD, 2003, -60, 1),
-    "central_sink_chest": (OVERWORLD, 2004, -60, 1),
+    "crafting_pipe2": (OVERWORLD, 2001, -60, 1),
+    "crafter2": (OVERWORLD, 2001, -60, 2),
+    "central_sink_pipe": (OVERWORLD, 2002, -60, -1),
+    "central_sink_chest": (OVERWORLD, 2002, -60, -2),
     "edge": (NETHER, 2003, 64, 0),
     "edge_pipe": (NETHER, 2002, 64, 0),
     "edge_power": (NETHER, 2002, 65, 0),
@@ -46,7 +48,7 @@ C = {
 }
 AUDIT_BLOCKS = [
     "central_chest", "central_provider", "central_pipe", "hub", "crafting_pipe", "crafter",
-    "central_sink_pipe", "central_sink_chest", "edge", "edge_pipe", "requester",
+    "central_sink_pipe", "central_sink_chest", "crafting_pipe2", "crafter2", "edge", "edge_pipe", "requester",
     "requester_chest", "supplier_pipe", "supplier_chest", "extractor_pipe", "extractor_chest",
 ]
 TRACKED_ITEMS = [
@@ -107,8 +109,15 @@ class Rcon:
             try:
                 if self.sock is None: self.connect()
                 self._send(2, command)
-                return self._recv()[1]
+                expected=self.req
+                # RCON responses can arrive after a subsequent command when the server is busy.
+                # Match the request id instead of treating the next unrelated packet as ours.
+                while True:
+                    req, body = self._recv()
+                    if req == expected:
+                        return body
             except (OSError, RuntimeError):
+                self.close()
                 if attempt == 2: raise
                 time.sleep(0.2)
 
@@ -196,8 +205,9 @@ class SnbtParser:
 
 
 def parse_data_get(reply):
-    start = reply.find("{")
-    if start < 0: raise ValueError("no SNBT object in reply: " + reply[:120])
+    starts=[i for i in (reply.find("{"),reply.find("[")) if i>=0]
+    if not starts: raise ValueError("no SNBT value in reply: " + reply[:120])
+    start=min(starts)
     return SnbtParser(reply[start:]).parse()
 
 
@@ -255,7 +265,39 @@ class Harness:
         reply = self.dim_cmd(dim, f"data get block {x} {y} {z}")
         if "has the following block data" not in reply:
             raise RuntimeError(f"cannot read block {pos}: {reply}")
+        try:
+            return parse_data_get(reply)
+        except (IndexError, ValueError):
+            # Large gateway order books can exceed the 4096-byte RCON response cap. Physical
+            # audits do not need that metadata, so re-read only the physical storage paths.
+            return self.data_physical(pos)
+
+
+    def _data_path(self, dim, x, y, z, path):
+        reply=self.dim_cmd(dim, f"data get block {x} {y} {z} {path}")
+        if "has the following block data" not in reply:
+            return None
         return parse_data_get(reply)
+
+    def data_physical(self, pos):
+        """Read only physical-storage paths, avoiding huge order-book NBT that RCON truncates."""
+        dim,x,y,z=pos
+        out={"LogisticsData":{}}
+        items=self._data_path(dim,x,y,z,"Items")
+        if isinstance(items,list): out["Items"]=items
+        paths={
+            "LogisticsData.ItemsInTransit":("ItemsInTransit",),
+            "LogisticsData.received":("received",),
+            "LogisticsData.forwardStock":("forwardStock",),
+            "LogisticsData.buffer":("buffer",),
+            "LogisticsData.send":("send",),
+            "LogisticsData.orderStock":("orderStock",),
+            "LogisticsData.deposit":("deposit",),
+        }
+        for path,(key,) in paths.items():
+            value=self._data_path(dim,x,y,z,path)
+            if value is not None: out["LogisticsData"][key]=value
+        return out
 
     def audit(self, names=None):
         totals = Counter()
@@ -291,17 +333,26 @@ class Harness:
             return counts.get(item, 0) >= amount
         return self.wait_true(ready, timeout=timeout, label=f"{amount}x {item} in {block}")
 
+    def _bounds(self, dim):
+        pts=[p for p in C.values() if p[0]==dim]
+        return min(p[1] for p in pts),max(p[1] for p in pts),min(p[3] for p in pts),max(p[3] for p in pts)
+
     def forceload(self, on=True):
         verb = "add" if on else "remove"
-        self.dim_cmd(OVERWORLD, f"forceload {verb} 2000 0 2004 2")
-        self.dim_cmd(NETHER, f"forceload {verb} 2000 0 2004 2")
+        for dim in (OVERWORLD, NETHER):
+            x1,x2,z1,z2=self._bounds(dim)
+            self.dim_cmd(dim, f"forceload {verb} {x1} {z1} {x2} {z2}")
 
     def clear_rig(self):
         self.forceload(True)
-        self.dim_cmd(OVERWORLD, "fill 1996 -61 -4 2008 -56 6 minecraft:air")
-        self.dim_cmd(NETHER, "fill 1996 62 -4 2008 68 6 minecraft:air")
-        self.dim_cmd(OVERWORLD, "fill 1996 -61 -4 2008 -61 6 minecraft:stone")
-        self.dim_cmd(NETHER, "fill 1996 63 -4 2008 63 6 minecraft:stone")
+        for dim,yfloor,y1,y2 in ((OVERWORLD,-61,-61,-56),(NETHER,63,62,68)):
+            x1,x2,z1,z2=self._bounds(dim)
+            x1,x2,z1,z2=x1-4,x2+4,z1-4,z2+4
+            self.dim_cmd(dim, f"fill {x1} {y1} {z1} {x2} {y2} {z2} minecraft:air")
+            # Remove drops produced when the previous rig's inventories were replaced. These are
+            # pre-test cleanup, not part of the measured ledger.
+            self.dim_cmd(dim, f"kill @e[type=minecraft:item,x={x1},y={y1},z={z1},dx={x2-x1},dy={y2-y1},dz={z2-z1}]")
+            self.dim_cmd(dim, f"fill {x1} {yfloor} {z1} {x2} {yfloor} {z2} minecraft:stone")
 
     def build_core_rig(self, pair="rc7-main"):
         self.clear_rig()
@@ -317,10 +368,17 @@ class Harness:
         setb("edge_power", "logistics:pipe/power_junction")
         setb("requester", "logistics:pipe/requester_logistics_pipe")
         setb("requester_chest", "minecraft:chest")
+        self.kill_drops()
         self.energy("central_power")
         self.energy("edge_power")
-        self.cmd(f'logistics gateway pair "{OVERWORLD}" 2003 -60 0 {pair}')
-        self.dim_cmd(NETHER, f'logistics gateway pair "{NETHER}" 2003 64 0 {pair}')
+        self.cmd(f'logistics gateway pair "{OVERWORLD}" {C["hub"][1]} {C["hub"][2]} {C["hub"][3]} {pair}')
+        self.dim_cmd(NETHER, f'logistics gateway pair "{NETHER}" {C["edge"][1]} {C["edge"][2]} {C["edge"][3]} {pair}')
+
+    def kill_drops(self):
+        for dim,y1,y2 in ((OVERWORLD,-61,-50),(NETHER,62,70)):
+            x1,x2,z1,z2=self._bounds(dim)
+            x1,x2,z1,z2=x1-4,x2+4,z1-4,z2+4
+            self.dim_cmd(dim, f"kill @e[type=minecraft:item,x={x1},y={y1},z={z1},dx={x2-x1},dy={y2-y1},dz={z2-z1}]")
 
     def energy(self, name, amount=1000000):
         dim,x,y,z=C[name]
@@ -349,10 +407,10 @@ class Harness:
     def configure_supplier(self, item, amount, slot=0, module_uuid="11111111-1111-1111-1111-111111111111"):
         dim,x,y,z=C["supplier_pipe"]
         key=f"module.{module_uuid}.suppliermodule"
-        nbt = f'{{LogisticsData:{{ModuleState:{{"{key}":{{supplies:{{"{slot}":{{item:"{item}",amount:{amount}}}}}}}}}}}}}'
+        nbt = f'{{LogisticsData:{{ModuleState:{{"{key}":{{supplier_direction:"3",supplies:{{"{slot}":{{item:"{item}",amount:{amount}}}}}}}}}}}}}'
         self.dim_cmd(dim, f"data merge block {x} {y} {z} {nbt}")
 
-    def build_branch_modules(self):
+    def build_branch_modules(self, install_extractor=True):
         def setb(name, block):
             dim,x,y,z=C[name]; self.dim_cmd(dim, f"setblock {x} {y} {z} {block}")
         setb("supplier_pipe", "logistics:pipe/chassis_logistics_pipe_mk1")
@@ -360,22 +418,56 @@ class Harness:
         setb("extractor_pipe", "logistics:pipe/chassis_logistics_pipe_mk1")
         setb("extractor_chest", "minecraft:chest")
         self.install_module("supplier_pipe", "logistics:pipe/active_supplier_module", "11111111-1111-1111-1111-111111111111")
-        self.install_module("extractor_pipe", "logistics:pipe/extractor_module_mkiii", "22222222-2222-2222-2222-222222222222")
+        if install_extractor:
+            self.install_module("extractor_pipe", "logistics:pipe/extractor_module_mkiii", "22222222-2222-2222-2222-222222222222")
 
     def build_central_processing(self):
         def setb(name, block):
             dim,x,y,z=C[name]; self.dim_cmd(dim, f"setblock {x} {y} {z} {block}")
         setb("crafting_pipe", "logistics:pipe/crafting_logistics_pipe")
         setb("crafter", "minecraft:crafter")
+        setb("crafting_pipe2", "logistics:pipe/crafting_logistics_pipe")
+        setb("crafter2", "minecraft:crafter")
         setb("central_sink_pipe", "logistics:pipe/chassis_logistics_pipe_mk1")
         setb("central_sink_chest", "minecraft:chest")
         self.install_module("central_sink_pipe", "logistics:pipe/item_sink_module", "33333333-3333-3333-3333-333333333333")
 
-    def configure_crafter(self, ingredient, result, result_count=4):
-        dim,x,y,z=C["crafting_pipe"]
+    def configure_crafter(self, ingredient, result, result_count=4, block="crafting_pipe"):
+        dim,x,y,z=C[block]
         nbt = ('{LogisticsData:{ModuleState:{craftingmodule:{'
-               f'recipe_items:{{"0":"{ingredient}"}},recipe_counts:{{"0":1}},'
-               f'result_item:"{result}",result_count:{result_count}}}}}}}')
+               'recipe_items:{"0":"%s"},recipe_counts:{"0":1},'
+               'result_item:"%s",result_count:%d}'
+               '}}}') % (ingredient, result, result_count)
+        self.dim_cmd(dim, f"data merge block {x} {y} {z} {nbt}")
+
+    def configure_extractor_direction(self, direction_index=3, module_uuid="22222222-2222-2222-2222-222222222222"):
+        dim,x,y,z=C["extractor_pipe"]
+        key=f"module.{module_uuid}.advancedextractormodule"
+        nbt=f'{{LogisticsData:{{ModuleState:{{"{key}":{{extract_direction:"{direction_index}"}}}}}}}}'
+        self.dim_cmd(dim, f"data merge block {x} {y} {z} {nbt}")
+
+    def power_extractor(self):
+        dim,x,y,z=C["extractor_pipe"]
+        # A real creative engine beside the standalone extractor pipe. The engine faces east into
+        # the pipe and is driven by a redstone block, so extraction uses the normal power path.
+        self.dim_cmd(dim, f"setblock {x-1} {y} {z} logistics:power/creative_engine[facing=east]")
+        self.dim_cmd(dim, f"setblock {x-2} {y} {z} minecraft:redstone_block")
+
+    def configure_sink_default(self, enabled=True, module_uuid="33333333-3333-3333-3333-333333333333"):
+        dim,x,y,z=C["central_sink_pipe"]
+        key=f"module.{module_uuid}.sinkmodule"
+        nbt=f'{{LogisticsData:{{ModuleState:{{"{key}":{{default_route:{1 if enabled else 0}}}}}}}}}'
+        self.dim_cmd(dim, f"data merge block {x} {y} {z} {nbt}")
+
+    def configure_crafter_grid(self, ingredients, result, result_count=1, block="crafting_pipe"):
+        dim,x,y,z=C[block]
+        items=[]; counts=[]
+        for slot,(item,count) in ingredients.items():
+            items.append(f'"{slot}":"{item}"')
+            counts.append(f'"{slot}":{count}')
+        nbt=('{LogisticsData:{ModuleState:{craftingmodule:{'
+             'recipe_items:{%s},recipe_counts:{%s},result_item:"%s",result_count:%d}'
+             '}}}') % (','.join(items),','.join(counts),result,result_count)
         self.dim_cmd(dim, f"data merge block {x} {y} {z} {nbt}")
 
     def stop(self):

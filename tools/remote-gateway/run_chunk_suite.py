@@ -8,8 +8,10 @@ from run_restart_suite import prep_basic,final_wait,snap,count,ITEM
 SERVER='/home/ryokuryu/exp/work/rc1-acceptance/server'; OUT=Path('/tmp/rc7-chunk-suite.json')
 
 def loaded(h,name):
- try: h.data(C[name]); return True
- except Exception as e: return 'not loaded' not in str(e)
+ # `execute if loaded` does not load the chunk as a side effect; `time query` is used
+ # only because it produces observable command feedback when the condition passes.
+ dim,x,y,z=C[name]
+ return bool(h.dim_cmd(dim,f'execute if loaded {x} {y} {z} run time query gametime').strip())
 
 def unload_wait(h,name):
  end=time.time()+8
