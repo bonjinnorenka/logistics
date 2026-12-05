@@ -481,6 +481,19 @@ class Harness:
         self.dim_cmd(dim, f"data merge block {x} {y} {z} {nbt}")
 
     def stop(self):
+        # A persistent RCON client can keep the vanilla shutdown path alive: the server joins
+        # each client thread while that client may still be waiting for the server thread to
+        # finish a command. Close our control channel before requesting the actual process stop.
+        self.rcon.close()
+        port_pids=set()
+        try:
+            import re
+            out=subprocess.run(["ss","-ltnp"],capture_output=True,text=True,timeout=2).stdout
+            for line in out.splitlines():
+                if f":{self.rcon.port}" in line or ":25565" in line:
+                    port_pids.update(int(m) for m in re.findall(r"pid=(\d+)", line))
+        except Exception:
+            port_pids=set()
         subprocess.run(["bash", "stop.sh"], cwd=self.server_dir, check=False,
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=20)
         end=time.time()+30
@@ -489,8 +502,20 @@ class Harness:
                 socket.create_connection(("127.0.0.1", self.rcon.port), timeout=0.3).close()
                 time.sleep(0.5)
             except OSError:
-                return
-        raise TimeoutError("server did not stop")
+                break
+        else:
+            raise TimeoutError("server RCON port did not close")
+        # The port closing is necessary but not sufficient. Ensure the original JVM really
+        # exited before starting another one against the same world.
+        end=time.time()+20
+        while time.time()<end:
+            alive=[]
+            for pid in port_pids:
+                try: os.kill(pid,0); alive.append(pid)
+                except OSError: pass
+            if not alive: return
+            time.sleep(.5)
+        raise TimeoutError("server process did not exit: "+repr(sorted(alive)))
 
     def start(self):
         out = open(self.server_dir / "logs" / "harness-stdout.log", "ab", buffering=0)
