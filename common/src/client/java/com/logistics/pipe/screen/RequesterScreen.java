@@ -105,49 +105,64 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         listX = x + 8;
         listY = y + 64;
         cols = Math.max(2, (imageWidth - 24) / CELL);
-        rows = Math.max(1, (imageHeight - 126) / CELL);
+        rows = Math.max(1, (imageHeight - 152) / CELL);
 
-        amountBox = new EditBox(font, x + 105, y + imageHeight - 42, 40, 16,
+        // Bottom controls are laid out in three compact rows. Coordinates are relative and use
+        // small labels on purpose: at GUI scale 3 / narrow windows every control must remain inside
+        // the panel rather than overlapping the request action.
+        int qy = y + imageHeight - 76;
+        amountBox = new EditBox(font, x + 76, qy, 38, 16,
                 Component.translatable("gui.logistics.requester.amount"));
         amountBox.setMaxLength(3);
         amountBox.setValue("1");
         addRenderableWidget(amountBox);
-        int by = y + imageHeight - 42;
-        addStepButton(x + 6, by, "-64", -64);
-        addStepButton(x + 34, by, "-10", -10);
-        addStepButton(x + 62, by, "-1", -1);
-        addStepButton(x + 149, by, "+1", 1);
-        addStepButton(x + 174, by, "+10", 10);
-        addStepButton(x + 204, by, "+64", 64);
-        addRenderableWidget(Button.builder(Component.literal("1st"), b -> quick(1)).bounds(x + 236, by, 28, 16).build());
-        addRenderableWidget(Button.builder(Component.literal("64"), b -> quick(64)).bounds(x + 266, by, 28, 16).build());
-        addRenderableWidget(Button.builder(Component.literal("256"), b -> quick(256)).bounds(x + 296, by, 32, 16).build());
-        addRenderableWidget(Button.builder(Component.literal(stackMode ? "st" : "it"), b -> { stackMode = !stackMode; init(minecraft, width, height); })
-                .bounds(x + 330, by, 24, 16).build());
-        addRenderableWidget(Button.builder(Component.literal("max"), b -> quick(576)).bounds(x + 356, by, 30, 16).build());
+        addStepButton(x + 4, qy, "-64", -64);
+        addStepButton(x + 28, qy, "-10", -10);
+        addStepButton(x + 52, qy, "-1", -1);
+        addStepButton(x + 118, qy, "+1", 1);
+        addStepButton(x + 142, qy, "+10", 10);
+        addStepButton(x + 166, qy, "+64", 64);
+        addRenderableWidget(Button.builder(Component.literal(stackMode ? "st" : "it"),
+                b -> { stackMode = !stackMode; init(minecraft, width, height); })
+                .bounds(x + 194, qy, 22, 16).build());
+
+        int ay = y + imageHeight - 56;
+        addRenderableWidget(Button.builder(Component.literal("1st"), b -> quick(1)).bounds(x + 4, ay, 24, 16).build());
+        addRenderableWidget(Button.builder(Component.literal("64"), b -> quick(64)).bounds(x + 30, ay, 24, 16).build());
+        addRenderableWidget(Button.builder(Component.literal("256"), b -> quick(256)).bounds(x + 56, ay, 28, 16).build());
+        addRenderableWidget(Button.builder(Component.literal("max"), b -> quick(576)).bounds(x + 86, ay, 28, 16).build());
         requestButton = addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.request"),
-                b -> requestSelected()).bounds(x + imageWidth - 66, by, 60, 16).build());
-        int ay = y + imageHeight - 22;
+                b -> requestSelected()).bounds(x + 118, ay, 54, 16).build());
         addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.refresh"),
-                b -> refresh()).bounds(x + 6, ay, 50, 16).build());
+                b -> refresh()).bounds(x + 176, ay, 48, 16).build());
         addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.preview"),
-                b -> previewSelected()).bounds(x + 60, ay, 55, 16).build());
-        addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.cart"),
-                b -> addCart()).bounds(x + 119, ay, 42, 16).build());
-        addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.favorite"),
-                b -> favorite()).bounds(x + 165, ay, 58, 16).build());
-        presetNameBox = new EditBox(font, x + imageWidth - 214, ay, 72, 16,
+                b -> previewSelected()).bounds(x + 228, ay, 54, 16).build());
+        if (imageWidth >= 300) {
+            addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.cart"),
+                    b -> addCart()).bounds(x + imageWidth - 70, ay, 30, 16).build());
+            addRenderableWidget(Button.builder(Component.literal("★"),
+                    b -> favorite()).bounds(x + imageWidth - 36, ay, 30, 16).build());
+        }
+
+        int py = y + imageHeight - 36;
+        presetNameBox = new EditBox(font, x + 4, py, 70, 16,
                 Component.translatable("gui.logistics.requester.save_preset"));
         presetNameBox.setMaxLength(24);
         presetNameBox.setHint(Component.literal("preset"));
         addRenderableWidget(presetNameBox);
         addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.submit_cart"),
-                b -> submitCart()).bounds(x + imageWidth - 138, ay, 62, 16).build());
+                b -> submitCart()).bounds(x + 78, py, 58, 16).build());
         addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.save_preset"),
-                b -> savePreset()).bounds(x + imageWidth - 72, ay, 48, 16).build());
+                b -> savePreset()).bounds(x + 140, py, 48, 16).build());
+        if (imageWidth < 300) {
+            addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.cart"),
+                    b -> addCart()).bounds(x + 192, py, 30, 16).build());
+            addRenderableWidget(Button.builder(Component.literal("★"),
+                    b -> favorite()).bounds(x + 226, py, 30, 16).build());
+        }
         addRenderableWidget(Button.builder(Component.literal(RequesterClientData.get().searchPersistenceEnabled() ? "P" : "p"),
                 b -> { RequesterClientData.get().setSearchPersistenceEnabled(!RequesterClientData.get().searchPersistenceEnabled()); init(minecraft,width,height); })
-                .bounds(x + imageWidth - 22, ay, 16, 16).build());
+                .bounds(x + imageWidth - 22, py, 16, 16).build());
         refreshVisible(false);
     }
 
@@ -341,7 +356,9 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         if (keyCode == 261) { // delete clears focused search
             if (searchBox != null && searchBox.isFocused()) searchBox.setValue("");
         }
-        if (!selectedStack.isEmpty() && (keyCode == 82 || keyCode == 85)) { // R recipes / U uses when JEI exists
+        boolean editing = (searchBox != null && searchBox.isFocused()) || (amountBox != null && amountBox.isFocused())
+                || (presetNameBox != null && presetNameBox.isFocused());
+        if (!editing && !selectedStack.isEmpty() && (keyCode == 82 || keyCode == 85)) { // R recipes / U uses when JEI exists
             try {
                 boolean shown = keyCode == 82
                         ? RequesterJeiPlugin.showRecipes(selectedStack)
@@ -370,7 +387,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         int x = leftPos, y = topPos;
         graphics.fill(x - 2, y - 2, x + imageWidth + 2, y + imageHeight + 2, 0xFF151515);
         graphics.fill(x, y, x + imageWidth, y + imageHeight, 0xFF303030);
-        graphics.fill(x + 4, y + 60, x + imageWidth - 4, y + imageHeight - 48, 0xFF202020);
+        graphics.fill(x + 4, y + 60, x + imageWidth - 4, y + imageHeight - 86, 0xFF202020);
     }
 
     @Override
@@ -500,7 +517,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
     }
 
     private void renderFooter(GuiGraphics graphics) {
-        int y = topPos + imageHeight - 58;
+        int y = topPos + imageHeight - 96;
         String selection = selectedStack.isEmpty() ? "No selection" : selectedStack.getHoverName().getString();
         graphics.drawString(font, selection, leftPos + 6, y, 0xFFFFFF, false);
         RequesterItemEntry entry = selected == null ? null : getMenu().syncState().get(selected);

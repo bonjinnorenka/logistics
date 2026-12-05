@@ -22,6 +22,19 @@ public record RefreshRequesterInventoryPacket(int containerId, BlockPos pipePos)
 
     public void handle(ServerPlayer player) {
         var menu = RequesterPacketSecurity.validateMenu(player, containerId, pipePos);
-        if (menu != null && menu.allowRefreshRequest()) menu.forceFullSync();
+        if (menu == null || !menu.allowRefreshRequest()) return;
+        // Manual Refresh is a user-visible guarantee, not merely a network packet re-send. Force
+        // providers in the connected graph to rescan their inventories once before the full sync,
+        // while keeping the scan rate-limited and outside the normal per-tick cost when no GUI is open.
+        if (com.logistics.pipe.network.NetworkRegistry.getOrCreateNetwork(player.level(), pipePos)
+                instanceof com.logistics.pipe.network.PipeNetwork network) {
+            for (net.minecraft.core.BlockPos pos : network.getMembers()) {
+                if (player.level().getBlockEntity(pos) instanceof com.logistics.pipe.block.entity.PipeBlockEntity pipe) {
+                    com.logistics.pipe.ui.PipeModuleHelper.withModule(pipe, com.logistics.pipe.modules.ProviderModule.class,
+                            (ctx, module) -> module.refreshSupply(ctx));
+                }
+            }
+        }
+        menu.forceFullSync();
     }
 }

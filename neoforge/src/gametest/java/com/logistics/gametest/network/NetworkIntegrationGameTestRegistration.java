@@ -128,4 +128,10 @@ public final class NetworkIntegrationGameTestRegistration {
     public static void testMidLineRequesterKeepsItsDeliveries(GameTestHelper context) {
         NetworkIntegrationGameTestBody.testMidLineRequesterKeepsItsDeliveries(context);
     }
+    /** External additions to a Provider inventory become visible after the scan cycle. */
+    @GameTest(template = "empty", batch = "networkintegration", timeoutTicks = 140)
+    public static void testProviderExternalInventoryIncreaseRefreshesSupply(GameTestHelper context) {
+        NetworkIntegrationGameTestBody.testProviderExternalInventoryIncreaseRefreshesSupply(context);
+    }
+
 }

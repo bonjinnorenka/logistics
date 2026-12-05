@@ -477,6 +477,56 @@ public class NetworkIntegrationGameTestBody {
         });
     }
 
+
+    /** External additions to a Provider inventory must become visible to the network after the
+     * normal scan cycle; this protects the Requester Refresh path from stale supply snapshots. */
+    public static void testProviderExternalInventoryIncreaseRefreshesSupply(GameTestHelper context) {
+        BlockPos sourceChestPos = new BlockPos(0, 1, 0);
+        BlockPos providerPos = new BlockPos(1, 1, 0);
+        BlockPos transportPos = new BlockPos(2, 1, 0);
+        BlockPos requesterPos = new BlockPos(3, 1, 0);
+        BlockPos destChestPos = new BlockPos(4, 1, 0);
+
+        context.setBlock(destChestPos, Blocks.CHEST);
+        context.setBlock(requesterPos, LogisticsPipe.BLOCK.REQUESTER_LOGISTICS_PIPE);
+        context.setBlock(transportPos, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        context.setBlock(providerPos, LogisticsPipe.BLOCK.PROVIDER_LOGISTICS_PIPE);
+        context.setBlock(sourceChestPos, Blocks.CHEST);
+        placeChargedPowerJunction(context, transportPos.above());
+        ((ChestBlockEntity) context.getBlockEntity(sourceChestPos)).setItem(0, new ItemStack(Items.DIAMOND, 64));
+
+        context.runAfterDelay(20, () -> {
+            PipeNetwork network = NetworkRegistry.getNetwork(context.getLevel(), context.absolutePos(providerPos));
+            if (network == null || network.getAvailableAmount(new ItemStack(Items.DIAMOND)) < 64) {
+                context.fail("Provider should advertise the initial 64 diamonds");
+                return;
+            }
+            PipeBlockEntity requesterEntity = (PipeBlockEntity) context.getBlockEntity(requesterPos);
+            PipeBlock requesterBlock = (PipeBlock) requesterEntity.getBlockState().getBlock();
+            RequesterModule requester = requesterBlock.getPipe().getModule(RequesterModule.class, requesterEntity);
+            var result = requester.requestItem(requesterEntity.createContext(), new ItemStack(Items.DIAMOND), 4);
+            if (result.status() != com.logistics.pipe.requester.OrderRequestResult.Status.ACCEPTED) {
+                context.fail("control order should be accepted, got " + result.status());
+                return;
+            }
+
+            context.runAfterDelay(80, () -> {
+                ChestBlockEntity source = (ChestBlockEntity) context.getBlockEntity(sourceChestPos);
+                source.setItem(1, new ItemStack(Items.DIAMOND, 20));
+                source.setChanged();
+                context.runAfterDelay(20, () -> {
+                    PipeNetwork updated = NetworkRegistry.getNetwork(context.getLevel(), context.absolutePos(providerPos));
+                    long available = updated == null ? -1 : updated.getAvailableAmount(new ItemStack(Items.DIAMOND));
+                    if (available != 80) {
+                        context.fail("external addition should advertise 80 diamonds (60 remaining + 20 new), got " + available);
+                        return;
+                    }
+                    context.succeed();
+                });
+            });
+        });
+    }
+
     private static int countItems(GameTestHelper context, BlockPos chestPos, Item item) {
         ChestBlockEntity chest = (ChestBlockEntity) context.getBlockEntity(chestPos);
         int total = 0;

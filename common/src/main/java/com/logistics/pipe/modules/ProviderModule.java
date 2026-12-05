@@ -535,6 +535,11 @@ public class ProviderModule implements MenuModule, TickingModule, DispatchableMo
 
     // ==================== Inventory Scanning ====================
 
+    /** Force one supply rescan. Used by the periodic ticker and by manual Requester refresh. */
+    public void refreshSupply(PipeContext ctx) {
+        scanAndUpdateSupply(ctx);
+    }
+
     /**
      * Scan all adjacent inventories and register available supply with the network.
      */
