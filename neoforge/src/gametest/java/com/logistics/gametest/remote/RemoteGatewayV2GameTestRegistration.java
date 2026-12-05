@@ -1,0 +1,38 @@
+package com.logistics.gametest.remote;
+
+import net.minecraft.gametest.framework.GameTest;
+import net.minecraft.gametest.framework.GameTestHelper;
+import net.neoforged.neoforge.gametest.GameTestHolder;
+import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
+
+/** NeoForge wiring for the transparent Remote Gateway v2 end-to-end tests. */
+@GameTestHolder("logistics_gametest")
+@PrefixGameTestTemplate(false)
+public final class RemoteGatewayV2GameTestRegistration {
+    private RemoteGatewayV2GameTestRegistration() {}
+
+    @GameTest(template = "empty", batch = "remotegatewayv2", timeoutTicks = 300)
+    public static void testRequesterSeesCentralStockAndReceives64(GameTestHelper context) {
+        RemoteGatewayV2GameTestBody.testRequesterSeesCentralStockAndReceives64(context);
+    }
+
+    @GameTest(template = "empty", batch = "remotegatewayv2", timeoutTicks = 700)
+    public static void testSupplierMaintains64AndTopsUpConsumption(GameTestHelper context) {
+        RemoteGatewayV2GameTestBody.testSupplierMaintains64AndTopsUpConsumption(context);
+    }
+
+    @GameTest(template = "empty", batch = "remotegatewayv2", timeoutTicks = 300)
+    public static void testLocalProviderIsPreferredOverCentralStock(GameTestHelper context) {
+        RemoteGatewayV2GameTestBody.testLocalProviderIsPreferredOverCentralStock(context);
+    }
+
+    @GameTest(template = "empty", batch = "remotegatewayv2", timeoutTicks = 300)
+    public static void testExtractorOverflowReachesCentralSink(GameTestHelper context) {
+        RemoteGatewayV2GameTestBody.testExtractorOverflowReachesCentralSink(context);
+    }
+
+    @GameTest(template = "empty", batch = "remotegatewayv2", timeoutTicks = 300)
+    public static void testLocalSinkIsPreferredOverCentralExport(GameTestHelper context) {
+        RemoteGatewayV2GameTestBody.testLocalSinkIsPreferredOverCentralExport(context);
+    }
+}

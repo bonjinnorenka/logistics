@@ -1,0 +1,32 @@
+package com.logistics.gametest.remote;
+
+import net.minecraft.gametest.framework.GameTest;
+import net.minecraft.gametest.framework.GameTestHelper;
+
+/** Fabric wiring for the transparent Remote Gateway v2 end-to-end tests. */
+public class RemoteGatewayV2GameTest {
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 300)
+    public void testRequesterSeesCentralStockAndReceives64(GameTestHelper context) {
+        RemoteGatewayV2GameTestBody.testRequesterSeesCentralStockAndReceives64(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 700)
+    public void testSupplierMaintains64AndTopsUpConsumption(GameTestHelper context) {
+        RemoteGatewayV2GameTestBody.testSupplierMaintains64AndTopsUpConsumption(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 300)
+    public void testLocalProviderIsPreferredOverCentralStock(GameTestHelper context) {
+        RemoteGatewayV2GameTestBody.testLocalProviderIsPreferredOverCentralStock(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 300)
+    public void testExtractorOverflowReachesCentralSink(GameTestHelper context) {
+        RemoteGatewayV2GameTestBody.testExtractorOverflowReachesCentralSink(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 300)
+    public void testLocalSinkIsPreferredOverCentralExport(GameTestHelper context) {
+        RemoteGatewayV2GameTestBody.testLocalSinkIsPreferredOverCentralExport(context);
+    }
+}

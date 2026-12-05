@@ -1,0 +1,299 @@
+package com.logistics.gametest.remote;
+
+import com.logistics.LogisticsPipe;
+import com.logistics.core.lib.energy.IEnergyStorage;
+import com.logistics.core.lib.pipe.PipeContext;
+import com.logistics.core.lib.pipe.Module;
+import com.logistics.pipe.block.PipeBlock;
+import com.logistics.pipe.block.entity.PipeBlockEntity;
+import com.logistics.pipe.block.entity.PowerJunctionBlockEntity;
+import com.logistics.pipe.modules.RequesterModule;
+import com.logistics.pipe.modules.SinkModule;
+import com.logistics.pipe.modules.SupplierModule;
+import com.logistics.pipe.network.NetworkRegistry;
+import com.logistics.pipe.network.PipeNetwork;
+import com.logistics.pipe.remote.GatewayPairRegistry;
+import com.logistics.pipe.remote.entity.AbstractGatewayBlockEntity;
+import com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity;
+import com.logistics.pipe.remote.entity.HubGatewayBlockEntity;
+import net.minecraft.core.BlockPos;
+import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.entity.ChestBlockEntity;
+import org.jetbrains.annotations.Nullable;
+
+/**
+ * End-to-end tests for transparent Remote Gateway v2 access.
+ *
+ * <p>These tests deliberately start at ordinary Requester, Supplier and Extractor pipes. They do
+ * not complete by calling the gateway's legacy order methods: the gateway is only the remote access
+ * point whose behaviour the ordinary network must discover through supply and sink registration.
+ */
+public final class RemoteGatewayV2GameTestBody {
+    private static final int Y = 1;
+    private static final BlockPos CENTRAL_CHEST = new BlockPos(0, Y, 0);
+    private static final BlockPos CENTRAL_PROVIDER = new BlockPos(1, Y, 0);
+    private static final BlockPos CENTRAL_REQUESTER = new BlockPos(2, Y, 0);
+    private static final BlockPos HUB = new BlockPos(3, Y, 0);
+    private static final BlockPos EDGE = new BlockPos(6, Y, 0);
+    private static final BlockPos EDGE_PIPE = new BlockPos(7, Y, 0);
+    private static final BlockPos EDGE_CONSUMER_PIPE = new BlockPos(8, Y, 0);
+    private static final BlockPos EDGE_CONSUMER_CHEST = new BlockPos(9, Y, 0);
+
+    private RemoteGatewayV2GameTestBody() {}
+
+    private static String pairId(GameTestHelper context) {
+        BlockPos origin = context.absolutePos(BlockPos.ZERO);
+        return "v2-" + origin.getX() + "_" + origin.getZ();
+    }
+
+    private static void poll(GameTestHelper context, int[] attempts, java.util.function.BooleanSupplier ready,
+            Runnable then, java.util.function.Supplier<String> failure) {
+        if (ready.getAsBoolean()) {
+            then.run();
+            return;
+        }
+        if (++attempts[0] > 600) {
+            context.fail(failure.get());
+            return;
+        }
+        context.runAfterDelay(1, () -> poll(context, attempts, ready, then, failure));
+    }
+
+    private static void placePower(GameTestHelper context, BlockPos pos) {
+        context.setBlock(pos, LogisticsPipe.BLOCK.POWER_JUNCTION);
+        PowerJunctionBlockEntity junction = (PowerJunctionBlockEntity) context.getBlockEntity(pos);
+        IEnergyStorage energy = junction.energyStorage(null);
+        long remaining = PowerJunctionBlockEntity.CAPACITY;
+        while (remaining > 0) {
+            long inserted = energy.insert(remaining, false);
+            if (inserted <= 0) break;
+            remaining -= inserted;
+        }
+    }
+
+    private static ChestBlockEntity chest(GameTestHelper context, BlockPos pos) {
+        return (ChestBlockEntity) context.getBlockEntity(pos);
+    }
+
+
+    private static void fillChest(GameTestHelper context, BlockPos pos, Item item, int amount) {
+        ChestBlockEntity chest = chest(context, pos);
+        int remaining = amount;
+        for (int slot = 0; slot < chest.getContainerSize() && remaining > 0; slot++) {
+            int count = Math.min(remaining, item.getDefaultMaxStackSize());
+            chest.setItem(slot, new ItemStack(item, count));
+            remaining -= count;
+        }
+        if (remaining > 0) throw new IllegalStateException("chest too small for test stock");
+    }
+
+    private static int count(GameTestHelper context, BlockPos pos, Item item) {
+        ChestBlockEntity chest = chest(context, pos);
+        int total = 0;
+        for (int slot = 0; slot < chest.getContainerSize(); slot++) {
+            ItemStack stack = chest.getItem(slot);
+            if (stack.is(item)) total += stack.getCount();
+        }
+        return total;
+    }
+
+    private static <T extends Module> T module(GameTestHelper context, BlockPos pos, Class<T> type) {
+        PipeBlockEntity entity = (PipeBlockEntity) context.getBlockEntity(pos);
+        PipeBlock block = (PipeBlock) entity.getBlockState().getBlock();
+        T module = block.getPipe().getModule(type, entity);
+        if (module == null) throw new IllegalStateException("missing module at " + pos);
+        return module;
+    }
+
+    private static PipeContext pipeContext(GameTestHelper context, BlockPos pos) {
+        return ((PipeBlockEntity) context.getBlockEntity(pos)).createContext();
+    }
+
+    @Nullable
+    private static PipeNetwork networkAt(GameTestHelper context, BlockPos pos) {
+        return NetworkRegistry.getNetwork(context.getLevel(), context.absolutePos(pos));
+    }
+
+    private static void placeCorePair(GameTestHelper context) {
+        context.setBlock(CENTRAL_CHEST, Blocks.CHEST);
+        context.setBlock(CENTRAL_PROVIDER, LogisticsPipe.BLOCK.PROVIDER_LOGISTICS_PIPE);
+        context.setBlock(CENTRAL_REQUESTER, LogisticsPipe.BLOCK.REQUESTER_LOGISTICS_PIPE);
+        context.setBlock(HUB, LogisticsPipe.BLOCK.HUB_GATEWAY);
+        context.setBlock(EDGE, LogisticsPipe.BLOCK.EDGE_GATEWAY);
+        context.setBlock(EDGE_PIPE, LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+        placePower(context, CENTRAL_PROVIDER.above());
+        placePower(context, EDGE_PIPE.above());
+    }
+
+    private static void placeConsumerChain(GameTestHelper context, boolean supplier) {
+        context.setBlock(EDGE_CONSUMER_CHEST, Blocks.CHEST);
+        context.setBlock(EDGE_CONSUMER_PIPE, supplier
+                ? LogisticsPipe.BLOCK.SUPPLIER_LOGISTICS_PIPE
+                : LogisticsPipe.BLOCK.REQUESTER_LOGISTICS_PIPE);
+    }
+
+    private static void linkAndStock(GameTestHelper context, Item item, int amount, Runnable then) {
+        fillChest(context, CENTRAL_CHEST, item, amount);
+        HubGatewayBlockEntity hub = (HubGatewayBlockEntity) context.getBlockEntity(HUB);
+        EdgeGatewayBlockEntity edge = (EdgeGatewayBlockEntity) context.getBlockEntity(EDGE);
+        hub.setPairId(pairId(context));
+        edge.setPairId(pairId(context));
+
+        poll(context, new int[]{0}, () -> {
+            PipeNetwork central = networkAt(context, CENTRAL_PROVIDER);
+            PipeNetwork branch = networkAt(context, EDGE_PIPE);
+            return central != null && branch != null && central != branch
+                    && hub.counterpart() != null && edge.counterpart() != null
+                    && central.getAvailableAmount(new ItemStack(item)) >= amount
+                    && branch.getAvailableAmount(new ItemStack(item)) >= amount;
+        }, then, () -> "central stock was never proxied into the branch network");
+    }
+
+    private static void finish(GameTestHelper context) {
+        for (BlockPos pos : new BlockPos[]{HUB, EDGE}) {
+            if (context.getBlockEntity(pos) instanceof AbstractGatewayBlockEntity gateway) {
+                GatewayPairRegistry.get().remove(gateway.where());
+            }
+        }
+        context.succeed();
+    }
+
+    /** A01/A02: the branch sees central stock and a normal Requester receives exactly 64. */
+    public static void testRequesterSeesCentralStockAndReceives64(GameTestHelper context) {
+        placeCorePair(context);
+        placeConsumerChain(context, false);
+        context.runAfterDelay(3, () -> module(context, EDGE_CONSUMER_PIPE, RequesterModule.class)
+                .setRequestConfig(pipeContext(context, EDGE_CONSUMER_PIPE), 0, "minecraft:diamond", 64));
+
+        context.runAfterDelay(4, () -> linkAndStock(context, Items.DIAMOND, 64, () ->
+                poll(context, new int[]{0}, () -> count(context, EDGE_CONSUMER_CHEST, Items.DIAMOND) >= 64, () -> {
+                    if (count(context, EDGE_CONSUMER_CHEST, Items.DIAMOND) != 64) {
+                        context.fail("requester received a duplicate/short delivery: "
+                                + count(context, EDGE_CONSUMER_CHEST, Items.DIAMOND));
+                        return;
+                    }
+                    finish(context);
+                }, () -> "64 centrally stored diamonds never reached the ordinary requester chest")));
+    }
+
+    /** A03/A04: a normal Supplier keeps 64, and consumption is topped up without over-ordering. */
+    public static void testSupplierMaintains64AndTopsUpConsumption(GameTestHelper context) {
+        placeCorePair(context);
+        placeConsumerChain(context, true);
+        context.runAfterDelay(3, () -> module(context, EDGE_CONSUMER_PIPE, SupplierModule.class)
+                .setSupplyConfig(pipeContext(context, EDGE_CONSUMER_PIPE), 0, "minecraft:diamond", 64));
+
+        context.runAfterDelay(4, () -> linkAndStock(context, Items.DIAMOND, 128, () ->
+                poll(context, new int[]{0}, () -> count(context, EDGE_CONSUMER_CHEST, Items.DIAMOND) >= 64, () -> {
+                    chest(context, EDGE_CONSUMER_CHEST).removeItem(0, 16);
+                    poll(context, new int[]{0}, () -> count(context, EDGE_CONSUMER_CHEST, Items.DIAMOND) >= 64, () -> {
+                        int centralLeft = count(context, CENTRAL_CHEST, Items.DIAMOND);
+                        if (centralLeft != 48) {
+                            context.fail("supplier over/under-ordered: 128 central - 80 delivered should leave 48, found "
+                                    + centralLeft);
+                            return;
+                        }
+                        finish(context);
+                    }, () -> "supplier never topped the inventory back to 64; branch has "
+                            + count(context, EDGE_CONSUMER_CHEST, Items.DIAMOND) + ", central has "
+                            + count(context, CENTRAL_CHEST, Items.DIAMOND));
+                }, () -> "supplier never received its initial 64 diamonds; branch has "
+                        + count(context, EDGE_CONSUMER_CHEST, Items.DIAMOND) + ", central has "
+                        + count(context, CENTRAL_CHEST, Items.DIAMOND))));
+    }
+
+    private static void addLocalProvider(GameTestHelper context, Item item, int amount) {
+        BlockPos provider = new BlockPos(7, Y, 1);
+        BlockPos source = new BlockPos(7, Y, 2);
+        context.setBlock(provider, LogisticsPipe.BLOCK.PROVIDER_LOGISTICS_PIPE);
+        context.setBlock(source, Blocks.CHEST);
+        fillChest(context, source, item, amount);
+    }
+
+    /** A06: real local stock is used before the lower-priority remote proxy supply. */
+    public static void testLocalProviderIsPreferredOverCentralStock(GameTestHelper context) {
+        placeCorePair(context);
+        placeConsumerChain(context, false);
+        addLocalProvider(context, Items.DIAMOND, 4);
+        context.runAfterDelay(3, () -> module(context, EDGE_CONSUMER_PIPE, RequesterModule.class)
+                .setRequestConfig(pipeContext(context, EDGE_CONSUMER_PIPE), 0, "minecraft:diamond", 4));
+
+        context.runAfterDelay(4, () -> linkAndStock(context, Items.DIAMOND, 64, () ->
+                poll(context, new int[]{0}, () -> count(context, EDGE_CONSUMER_CHEST, Items.DIAMOND) >= 4, () -> {
+                    if (count(context, CENTRAL_CHEST, Items.DIAMOND) != 64) {
+                        context.fail("remote stock was used although the local provider had enough");
+                        return;
+                    }
+                    if (count(context, new BlockPos(7, Y, 2), Items.DIAMOND) != 0) {
+                        context.fail("local provider stock was not consumed first");
+                        return;
+                    }
+                    finish(context);
+                }, () -> "the requester never received the four locally provided diamonds")));
+    }
+
+    private static void addCentralSink(GameTestHelper context) {
+        BlockPos sink = new BlockPos(2, Y, 1);
+        BlockPos chest = new BlockPos(2, Y, 2);
+        context.setBlock(chest, Blocks.CHEST);
+        context.setBlock(sink, LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+        context.runAfterDelay(3, () -> module(context, sink, SinkModule.class)
+                .setDefaultRoute(pipeContext(context, sink), true));
+    }
+
+    private static void addEdgeExtractor(GameTestHelper context, Item item, int amount) {
+        BlockPos extractor = new BlockPos(8, Y, 0);
+        BlockPos source = new BlockPos(9, Y, 0);
+        context.setBlock(extractor, LogisticsPipe.BLOCK.ITEM_EXTRACTOR_PIPE);
+        context.setBlock(source, Blocks.CHEST);
+        fillChest(context, source, item, amount);
+        // The standalone extractor pipe has its own small input buffer. Charging it is test setup,
+        // equivalent to the power connection a player would provide; the routing path under test is unchanged.
+        ((PipeBlockEntity) context.getBlockEntity(extractor)).getEnergy().setAmount(2560L);
+    }
+
+    /** A07: ordinary extractor output with no local sink is exported into central storage. */
+    public static void testExtractorOverflowReachesCentralSink(GameTestHelper context) {
+        placeCorePair(context);
+        addCentralSink(context);
+        addEdgeExtractor(context, Items.IRON_INGOT, 8);
+        context.runAfterDelay(4, () -> {
+            HubGatewayBlockEntity hub = (HubGatewayBlockEntity) context.getBlockEntity(HUB);
+            EdgeGatewayBlockEntity edge = (EdgeGatewayBlockEntity) context.getBlockEntity(EDGE);
+            hub.setPairId(pairId(context));
+            edge.setPairId(pairId(context));
+            poll(context, new int[]{0}, () -> count(context, new BlockPos(2, Y, 2), Items.IRON_INGOT) >= 8,
+                    () -> finish(context), () -> "extractor output never reached the central sink chest");
+        });
+    }
+
+    /** A08: even a catch-all local sink wins over the remote fallback sink. */
+    public static void testLocalSinkIsPreferredOverCentralExport(GameTestHelper context) {
+        placeCorePair(context);
+        addCentralSink(context);
+        addEdgeExtractor(context, Items.IRON_INGOT, 8);
+        BlockPos localSink = new BlockPos(7, Y, 1);
+        BlockPos localChest = new BlockPos(7, Y, 2);
+        context.setBlock(localChest, Blocks.CHEST);
+        context.setBlock(localSink, LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+        context.runAfterDelay(3, () -> module(context, localSink, SinkModule.class)
+                .setDefaultRoute(pipeContext(context, localSink), true));
+        context.runAfterDelay(4, () -> {
+            HubGatewayBlockEntity hub = (HubGatewayBlockEntity) context.getBlockEntity(HUB);
+            EdgeGatewayBlockEntity edge = (EdgeGatewayBlockEntity) context.getBlockEntity(EDGE);
+            hub.setPairId(pairId(context));
+            edge.setPairId(pairId(context));
+            poll(context, new int[]{0}, () -> count(context, localChest, Items.IRON_INGOT) >= 8, () -> {
+                if (count(context, new BlockPos(2, Y, 2), Items.IRON_INGOT) != 0) {
+                    context.fail("cargo was exported to the centre although a local sink accepted it");
+                    return;
+                }
+                finish(context);
+            }, () -> "local sink never received extractor output");
+        });
+    }
+}
