@@ -31,10 +31,22 @@ Edge は倉庫ではなく中央物流網のアクセスポイントです。ペ
 
 透過経路の GameTest は、通常 Requester からの 64 個注文、Supplier 維持・継続消費、中央 Crafter、ローカル Provider 優先、Extractor からの中央出荷、ローカル Sink 優先、配送先満杯時の安全な再試行、中央受入満杯・電力不足時の backpressure、複数 Edge 同時注文、別ディメンション Requester への配送、サーバー再起動相当後の注文・貨物保存を含みます。
 
+## Mekanism 実サーバー確認（A17）
+
+RC5 サーバーに Mekanism 10.7.19.85 / Mekanism Generators 10.7.19.85 を併用し、通常の Supplier Pipe と Item Extractor Pipe で Crusher を運用しました。
+
+- Supplier が供給チェストの丸石を Crusher の入力スロットへ 16 個維持
+- Crusher が通電・稼働し、丸石を砂利へ加工
+- Item Extractor が Crusher の出力スロットから砂利を排出し、出力チェストへ配送
+- 継続運転後の内訳は供給チェスト 33、Crusher 入力 16、出力チェスト 15 で、初期投入 64 個と一致
+- 丸石・砂利のワールドドロップはなく、サーバーログに関連エラーなし
+
+Mekanism 側では機械の side configuration が必要です。試験では北向き Crusher の西面を入力、東面を出力に設定しました。これは Gateway 固有の制限ではなく、Mekanism 機械通常の設定です。
+
 ## 既知の制限・手動確認
 
 - サーバー再起動については、Gateway 経由注文の dispatched/queued 残量を元の注文 ID で復元し、GameTest で貨物の二重発注・消失がないことを確認しました。なお物流ネットワーク全体の任意注文を永続化する上流コア全体の一般機構ではなく、Remote Gateway の注文経路を対象にした復元です。
-- 実クライアントでの GUI 描画・操作、実チャンクアンロード長時間運用、Mekanism 併用は手動受入が必要です。
+- 素手で既存パイプ GUI を開ける仕様は GameTest で確認済みですが、v2 最終画面の実クライアント描画・操作と、実チャンクアンロード長時間運用は手動受入が必要です。
 - 上流物流コア既存の多段クラフト制約は Gateway 固有回帰ではありません。
 
 ## ビルド記録
