@@ -211,20 +211,29 @@ def run(args):
         # Measurement is over; settle remaining committed work at high speed so a finite
         # backlog does not dominate wall time, then restore normal tick rate.
         h.cmd('tick rate 1000')
-        # Keep the requester/supplier configurations intact while draining. Removing them
-        # would strand already dispatched remote cargo without its intended terminal sink;
-        # with consumption stopped, both controllers naturally stop ordering at their targets.
-        # Settle is finite only if committed work and target-stock replenishment can obtain
-        # their inputs. Keep feeding raw materials during the settle phase (recorded as
-        # external input); consumption has stopped, so both controllers reach their targets.
+        # Close the continuous inputs for the settle phase. Requester routing does not depend
+        # on its configured request slots, so removing that configuration stops new demand
+        # without changing the terminal route of cargo already dispatched to this pipe. The
+        # extractor is likewise direction-disabled so no new cobblestone enters the network.
+        # Supplier routing also remains independent of its target configuration; leaving that
+        # configuration in place lets a finite target-stock refill complete.
+        h.clear_requester()
+        dim,x,y,z=C['extractor_pipe']
+        h.dim_cmd(dim,'data remove block %d %d %d LogisticsData.ModuleState."module.22222222-2222-2222-2222-222222222222.advancedextractormodule".extract_direction'%(x,y,z))
+        # Drain only work that was already committed. Crafted-table consumption continues here
+        # solely to make room in the finite requester chest for that existing backlog; every
+        # removed item is still ledgered as external output. Raw materials are fed so committed
+        # crafts and supplier target refill cannot starve during the drain.
         settle_end=time.time()+args.settle_seconds; settled=False
         while time.time()<settle_end:
             try:
-                now=gametick(h)
-                if count(snap(h),'central_chest','minecraft:oak_log')<64:
+                now=gametick(h); s=snap(h)
+                if count(s,'requester_chest','minecraft:crafting_table')>=16:
+                    clear_inventory(h,'requester_chest',ledger,now,'settle_consume_committed_crafting_tables')
+                if count(s,'central_chest','minecraft:oak_log')<64:
                     n=fill_empty(h,'central_chest','minecraft:oak_log',9,ledger)
                     if n: ledger['events'].append({'tick':now,'event':'settle_insert_oak_logs','amount':n})
-                if count(snap(h),'central_chest','minecraft:diamond')==0:
+                if count(s,'central_chest','minecraft:diamond')==0:
                     n=fill_empty(h,'central_chest','minecraft:diamond',9,ledger,slot_start=9)
                     if n: ledger['events'].append({'tick':now,'event':'settle_insert_diamonds','amount':n})
             except Exception: pass
