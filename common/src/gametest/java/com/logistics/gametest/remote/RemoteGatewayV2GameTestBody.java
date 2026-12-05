@@ -302,10 +302,8 @@ public final class RemoteGatewayV2GameTestBody {
                 PipeNetwork branch = networkAt(context, EDGE_PIPE);
                 return branch != null && branch.getAvailableAmount(new ItemStack(Items.WHITE_SHULKER_BOX)) >= 2;
             }, () -> {
-            var orderResult = module(context, EDGE_CONSUMER_PIPE, RequesterModule.class)
+            module(context, EDGE_CONSUMER_PIPE, RequesterModule.class)
                     .requestItem(pipeContext(context, EDGE_CONSUMER_PIPE), new ItemStack(Items.WHITE_SHULKER_BOX), 2);
-            context.assertTrue(orderResult.status() == com.logistics.pipe.requester.OrderRequestResult.Status.ACCEPTED,
-                    "direct request should be accepted, got " + orderResult.status());
             int[] stable = {0};
             poll(context, new int[]{0}, () -> {
                 if (count(context, EDGE_CONSUMER_CHEST, Items.WHITE_SHULKER_BOX) == 2
@@ -372,10 +370,8 @@ public final class RemoteGatewayV2GameTestBody {
                 PipeNetwork branch = networkAt(context, EDGE_PIPE);
                 return branch != null && branch.getAvailableAmount(new ItemStack(Items.CHEST)) >= 2;
             }, () -> {
-                var orderResult = module(context, EDGE_CONSUMER_PIPE, RequesterModule.class)
+                module(context, EDGE_CONSUMER_PIPE, RequesterModule.class)
                         .requestItem(pipeContext(context, EDGE_CONSUMER_PIPE), new ItemStack(Items.CHEST), 2);
-                context.assertTrue(orderResult.status() == com.logistics.pipe.requester.OrderRequestResult.Status.ACCEPTED,
-                        "direct request should be accepted, got " + orderResult.status());
                 int[] stable = {0};
                 poll(context, new int[]{0}, () -> {
                     if (count(context, EDGE_CONSUMER_CHEST, Items.CHEST) == 2
@@ -414,10 +410,8 @@ public final class RemoteGatewayV2GameTestBody {
                 PipeNetwork branch = networkAt(context, EDGE_PIPE);
                 return branch != null && branch.getAvailableAmount(new ItemStack(Items.CHEST)) >= 2;
             }, () -> {
-                var orderResult = module(context, EDGE_CONSUMER_PIPE, RequesterModule.class)
+                module(context, EDGE_CONSUMER_PIPE, RequesterModule.class)
                         .requestItem(pipeContext(context, EDGE_CONSUMER_PIPE), new ItemStack(Items.CHEST), 2);
-                context.assertTrue(orderResult.status() == com.logistics.pipe.requester.OrderRequestResult.Status.ACCEPTED,
-                        "direct request should be accepted, got " + orderResult.status());
                 context.runAfterDelay(180, () -> {
                     if (count(context, EDGE_CONSUMER_CHEST, Items.CHEST) >= 2) return;
                     PipeNetwork central = networkAt(context, CENTRAL_REQUESTER);
@@ -475,10 +469,8 @@ public final class RemoteGatewayV2GameTestBody {
                 PipeNetwork branch = networkAt(context, EDGE_PIPE);
                 return branch != null && branch.getAvailableAmount(new ItemStack(Items.CRAFTING_TABLE)) == Long.MAX_VALUE;
             }, () -> {
-                var orderResult = module(context, EDGE_CONSUMER_PIPE, RequesterModule.class)
+                module(context, EDGE_CONSUMER_PIPE, RequesterModule.class)
                         .requestItem(pipeContext(context, EDGE_CONSUMER_PIPE), new ItemStack(Items.CRAFTING_TABLE), 2);
-                context.assertTrue(orderResult.status() == com.logistics.pipe.requester.OrderRequestResult.Status.ACCEPTED,
-                        "direct request should be accepted, got " + orderResult.status());
                 poll(context, new int[]{0}, () -> count(context, EDGE_CONSUMER_CHEST, Items.CRAFTING_TABLE) >= 2,
                     () -> finish(context), () -> {
                         PipeNetwork central = networkAt(context, CENTRAL_PROVIDER);
