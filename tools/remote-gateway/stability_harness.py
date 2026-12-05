@@ -507,19 +507,47 @@ class Harness:
             raise TimeoutError("server RCON port did not close")
         # The port closing is necessary but not sufficient. Ensure the original JVM really
         # exited before starting another one against the same world.
-        end=time.time()+20
+        # Large accumulated test worlds make the final save-then-exit crawl: the JVM can keep
+        # writing chunk data for well over the original 20s after the RCON listener is gone.
+        # An unreaped zombie still answers os.kill(pid, 0): detect it via /proc state.
+        def alive_real(pid):
+            try:
+                st=open(f"/proc/{pid}/stat").read().split()
+                return st[2]!='Z'
+            except OSError:
+                return False
+        end=time.time()+150
+        dumped=False
         while time.time()<end:
+            proc=getattr(self,'proc',None)
+            if proc is not None and proc.poll() is not None and not port_pids:
+                return
             alive=[]
             for pid in port_pids:
-                try: os.kill(pid,0); alive.append(pid)
-                except OSError: pass
-            if not alive: return
+                if alive_real(pid): alive.append(pid)
+            if not alive:
+                if proc is not None:
+                    try: proc.wait(timeout=0)
+                    except Exception: pass
+                return
+            if not dumped and time.time()>end-90:
+                dumped=True
+                try:
+                    for pid in alive:
+                        threads={}
+                        import glob
+                        for t in glob.glob(f"/proc/{pid}/task/*/comm"):
+                            name=open(t).read().strip()
+                            threads[name]=threads.get(name,0)+1
+                        print("slow-exit thread inventory pid",pid,sorted(threads.items()),flush=True)
+                except Exception as e:
+                    print("thread inventory failed:",e,flush=True)
             time.sleep(.5)
         raise TimeoutError("server process did not exit: "+repr(sorted(alive)))
 
     def start(self):
         out = open(self.server_dir / "logs" / "harness-stdout.log", "ab", buffering=0)
-        subprocess.Popen(["bash", "start.sh"], cwd=self.server_dir, stdout=out,
+        self.proc=subprocess.Popen(["bash", "start.sh"], cwd=self.server_dir, stdout=out,
                          stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                          start_new_session=True, close_fds=True)
         end=time.time()+45
