@@ -586,6 +586,7 @@
   "gui.logistics.gateway.partner.none": "not paired",
   "gui.logistics.gateway.state.linked": "linked",
   "gui.logistics.gateway.state.unlinked": "not linked",
+  "gui.logistics.gateway.status.syncing": "Syncing gateway...",
   "gui.logistics.gateway.buffer": "Buffer: %s",
   "gui.logistics.gateway.network.unknown": "Network: unknown",
   "gui.logistics.gateway.network.none": "Network: no adjacent pipe",

@@ -33,16 +33,19 @@ public abstract class AbstractGatewayScreenHandler extends AbstractContainerMenu
     /** Ticks between snapshots; one second at twenty ticks. */
     public static final int SYNC_INTERVAL = 20;
 
-    protected final BlockPos pos;
+    private BlockPos pos;
+    private boolean positionSynced;
     @Nullable
     protected final ServerPlayer viewer;
 
     private int sinceSync;
     private boolean syncSent;
 
-    protected AbstractGatewayScreenHandler(MenuType<?> type, int syncId, BlockPos pos, Container playerInventory) {
+    protected AbstractGatewayScreenHandler(
+            MenuType<?> type, int syncId, BlockPos pos, Container playerInventory, boolean positionSynced) {
         super(type, syncId);
         this.pos = pos;
+        this.positionSynced = positionSynced;
         this.viewer = RequesterScreenHandler.viewerOf(playerInventory);
     }
 
@@ -52,6 +55,15 @@ public abstract class AbstractGatewayScreenHandler extends AbstractContainerMenu
 
     public BlockPos pos() {
         return pos;
+    }
+
+    /**
+     * Whether this menu knows which gateway it represents. Server-side menus are constructed with
+     * that position; client-side menus learn it from the first snapshot because vanilla's open-screen
+     * packet carries no block position.
+     */
+    public boolean hasSyncedPosition() {
+        return positionSynced;
     }
 
     public GatewayRole role() {
@@ -92,7 +104,13 @@ public abstract class AbstractGatewayScreenHandler extends AbstractContainerMenu
      * @return {@code true} when the payload was addressed to this menu
      */
     public boolean applySync(SyncGatewayScreenPacket packet) {
-        return packet.containerId() == containerId;
+        if (packet.containerId() != containerId) return false;
+        if (positionSynced && !pos.equals(packet.pos())) return false;
+        if (!positionSynced) {
+            pos = packet.pos();
+            positionSynced = true;
+        }
+        return true;
     }
 
     @Override

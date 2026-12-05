@@ -51,16 +51,16 @@ public class EdgeGatewayScreenHandler extends AbstractGatewayScreenHandler {
     private SyncGatewayScreenPacket view = emptyView();
 
     public EdgeGatewayScreenHandler(int syncId, Container playerInventory) {
-        this(syncId, playerInventory, null, BlockPos.ZERO);
+        this(syncId, playerInventory, null, BlockPos.ZERO, false);
     }
 
     public EdgeGatewayScreenHandler(int syncId, Container playerInventory, EdgeGatewayBlockEntity edge) {
-        this(syncId, playerInventory, edge, edge.getBlockPos());
+        this(syncId, playerInventory, edge, edge.getBlockPos(), true);
     }
 
     private EdgeGatewayScreenHandler(int syncId, Container playerInventory,
-            @Nullable EdgeGatewayBlockEntity edge, BlockPos pos) {
-        super(LogisticsPipe.SCREEN.EDGE_GATEWAY, syncId, pos, playerInventory);
+            @Nullable EdgeGatewayBlockEntity edge, BlockPos pos, boolean positionSynced) {
+        super(LogisticsPipe.SCREEN.EDGE_GATEWAY, syncId, pos, playerInventory, positionSynced);
         this.edge = edge;
     }
 
@@ -91,7 +91,7 @@ public class EdgeGatewayScreenHandler extends AbstractGatewayScreenHandler {
 
         return new SyncGatewayScreenPacket(
                 containerId,
-                pos,
+                pos(),
                 header(),
                 new SyncGatewayScreenPacket.Status(edge.restock().isEnabled(), messageKey, messageValue),
                 new SyncGatewayScreenPacket.Sections(

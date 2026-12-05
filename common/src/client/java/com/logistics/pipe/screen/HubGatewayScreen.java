@@ -1,6 +1,5 @@
 package com.logistics.pipe.screen;
 
-import com.logistics.core.lib.platform.ClientNetworking;
 import com.logistics.pipe.network.packet.GatewayActionPacket;
 import com.logistics.pipe.network.packet.SyncGatewayScreenPacket;
 import com.logistics.pipe.ui.HubGatewayScreenHandler;
@@ -26,6 +25,8 @@ public class HubGatewayScreen extends AbstractContainerScreen<HubGatewayScreenHa
     private static final int HEIGHT = 176;
 
     private EditBox pairField;
+    private Button applyButton;
+    private Button clearButton;
 
     public HubGatewayScreen(HubGatewayScreenHandler handler, Inventory inventory, Component title) {
         super(handler, inventory, title);
@@ -44,19 +45,20 @@ public class HubGatewayScreen extends AbstractContainerScreen<HubGatewayScreenHa
         pairField.setValue(getMenu().view().header().pairId());
         addRenderableWidget(pairField);
 
-        addRenderableWidget(Button.builder(
+        applyButton = addRenderableWidget(Button.builder(
                         Component.translatable("gui.logistics.gateway.apply"),
-                        button -> ClientNetworking.send(
-                                GatewayActionPacket.setPair(getMenu().pos(), pairField.getValue())))
+                        button -> GatewayActionSender.send(getMenu(),
+                                pos -> GatewayActionPacket.setPair(pos, pairField.getValue())))
                 .bounds(leftPos + 156, topPos + 19, 34, 16)
                 .build());
 
-        addRenderableWidget(Button.builder(
+        clearButton = addRenderableWidget(Button.builder(
                         Component.translatable("gui.logistics.gateway.clear"),
-                        button -> ClientNetworking.send(
-                                GatewayActionPacket.setPair(getMenu().pos(), "")))
+                        button -> GatewayActionSender.send(getMenu(),
+                                pos -> GatewayActionPacket.setPair(pos, "")))
                 .bounds(leftPos + 192, topPos + 19, 24, 16)
                 .build());
+        updateButtons();
     }
 
     /** Called by the loader receiver when a snapshot arrives for this menu. */
@@ -67,6 +69,7 @@ public class HubGatewayScreen extends AbstractContainerScreen<HubGatewayScreenHa
         if (pairField != null && !pairField.isFocused()) {
             pairField.setValue(packet.header().pairId());
         }
+        updateButtons();
     }
 
     @Override
@@ -135,10 +138,18 @@ public class HubGatewayScreen extends AbstractContainerScreen<HubGatewayScreenHa
         }
     }
 
+    private void updateButtons() {
+        boolean ready = getMenu().hasSyncedPosition();
+        if (applyButton != null) applyButton.active = ready;
+        if (clearButton != null) clearButton.active = ready;
+    }
+
     private void drawMessage(GuiGraphics graphics, SyncGatewayScreenPacket.Status status) {
-        if (status.messageKey() == null || status.messageKey().isEmpty()) return;
-        graphics.drawString(font, GatewayMessages.resolve(status), 6, HEIGHT - 14,
-                GatewayScreenStyle.ACCENT, false);
+        Component message = getMenu().hasSyncedPosition()
+                ? GatewayMessages.resolve(status)
+                : Component.translatable("gui.logistics.gateway.status.syncing");
+        if (message.getString().isEmpty()) return;
+        graphics.drawString(font, message, 6, HEIGHT - 14, GatewayScreenStyle.ACCENT, false);
     }
 
     private Component line(String key, String value) {

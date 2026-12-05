@@ -11,6 +11,7 @@
   "gui.logistics.gateway.partner.none": "未接続",
   "gui.logistics.gateway.state.linked": "接続済み",
   "gui.logistics.gateway.state.unlinked": "未接続",
+  "gui.logistics.gateway.status.syncing": "ゲートウェイを同期しています...",
   "gui.logistics.gateway.buffer": "バッファ: %s",
   "gui.logistics.gateway.network.unknown": "ネットワーク: 不明",
   "gui.logistics.gateway.network.none": "ネットワーク: 隣接パイプなし",

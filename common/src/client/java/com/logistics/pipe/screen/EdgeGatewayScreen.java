@@ -1,6 +1,5 @@
 package com.logistics.pipe.screen;
 
-import com.logistics.core.lib.platform.ClientNetworking;
 import com.logistics.pipe.network.packet.GatewayActionPacket;
 import com.logistics.pipe.network.packet.SyncGatewayScreenPacket;
 import com.logistics.pipe.screen.widget.NetworkItemButton;
@@ -36,13 +35,13 @@ import java.util.Locale;
 public class EdgeGatewayScreen extends AbstractContainerScreen<EdgeGatewayScreenHandler> {
 
     private static final int WIDTH = 236;
-    private static final int HEIGHT = 252;
+    private static final int HEIGHT = 264;
     private static final int GRID_COLUMNS = 8;
     private static final int GRID_ROWS = 3;
     private static final int SLOT = 25;
     private static final int MAX_RESTOCK_ROWS = 9;
     private static final int ROW_HEIGHT = 16;
-    private static final int RESTOCK_ROWS_TOP = 88;
+    private static final int RESTOCK_ROWS_TOP = 100;
 
     private enum Tab {
         ORDER, RESTOCK, COLLECT
@@ -55,6 +54,8 @@ public class EdgeGatewayScreen extends AbstractContainerScreen<EdgeGatewayScreen
     private EditBox searchBox;
     private EditBox amountField;
     private EditBox pairField;
+    private Button pairApplyButton;
+    private Button pairClearButton;
     private Button orderButton;
     private Button addRestockButton;
     private Button toggleButton;
@@ -103,22 +104,25 @@ public class EdgeGatewayScreen extends AbstractContainerScreen<EdgeGatewayScreen
                         b -> switchTab(Tab.COLLECT))
                 .bounds(leftPos + 154, tabY, 76, 16).build());
 
-        pairField = new EditBox(font, leftPos + 34, topPos + 36, 118, 12,
+        pairField = new EditBox(font, leftPos + 6, topPos + 36, 142, 12,
                 Component.translatable("gui.logistics.gateway.pair_id"));
         pairField.setMaxLength(64);
         pairField.setHint(Component.translatable("gui.logistics.gateway.pair_id.hint"));
         pairField.setValue(view().header().pairId());
         addRenderableWidget(pairField);
 
-        addRenderableWidget(Button.builder(Component.translatable("gui.logistics.gateway.apply"),
-                        b -> ClientNetworking.send(
-                                GatewayActionPacket.setPair(getMenu().pos(), pairField.getValue())))
-                .bounds(leftPos + 156, topPos + 35, 34, 14).build());
-        addRenderableWidget(Button.builder(Component.translatable("gui.logistics.gateway.clear"),
-                        b -> ClientNetworking.send(GatewayActionPacket.setPair(getMenu().pos(), "")))
-                .bounds(leftPos + 194, topPos + 35, 22, 14).build());
+        pairApplyButton = addRenderableWidget(Button.builder(
+                        Component.translatable("gui.logistics.gateway.apply"),
+                        b -> GatewayActionSender.send(getMenu(),
+                                pos -> GatewayActionPacket.setPair(pos, pairField.getValue())))
+                .bounds(leftPos + 152, topPos + 35, 36, 14).build());
+        pairClearButton = addRenderableWidget(Button.builder(
+                        Component.translatable("gui.logistics.gateway.clear"),
+                        b -> GatewayActionSender.send(getMenu(),
+                                pos -> GatewayActionPacket.setPair(pos, "")))
+                .bounds(leftPos + 192, topPos + 35, 38, 14).build());
 
-        searchBox = new EditBox(font, leftPos + 6, topPos + 64, WIDTH - 12, 12,
+        searchBox = new EditBox(font, leftPos + 6, topPos + 76, WIDTH - 12, 12,
                 Component.translatable("gui.logistics.gateway.search"));
         searchBox.setMaxLength(50);
         searchBox.setHint(Component.translatable("gui.logistics.gateway.search"));
@@ -128,18 +132,18 @@ public class EdgeGatewayScreen extends AbstractContainerScreen<EdgeGatewayScreen
         for (int row = 0; row < GRID_ROWS; row++) {
             for (int column = 0; column < GRID_COLUMNS; column++) {
                 NetworkItemButton button = new NetworkItemButton(
-                        leftPos + 6 + column * SLOT, topPos + 80 + row * SLOT, this::onItemClicked);
+                        leftPos + 6 + column * SLOT, topPos + 92 + row * SLOT, this::onItemClicked);
                 itemButtons.add(button);
                 addRenderableWidget(button);
             }
         }
 
-        prevPage = new PageButton(leftPos + 96, topPos + 158, false, () -> page(-1));
+        prevPage = new PageButton(leftPos + 96, topPos + 170, false, () -> page(-1));
         addRenderableWidget(prevPage);
-        nextPage = new PageButton(leftPos + 118, topPos + 158, true, () -> page(1));
+        nextPage = new PageButton(leftPos + 118, topPos + 170, true, () -> page(1));
         addRenderableWidget(nextPage);
 
-        amountField = new EditBox(font, leftPos + 130, topPos + 178, 42, 14,
+        amountField = new EditBox(font, leftPos + 130, topPos + 190, 42, 14,
                 Component.translatable("gui.logistics.gateway.amount"));
         amountField.setValue("1");
         amountField.setMaxLength(4);
@@ -147,29 +151,29 @@ public class EdgeGatewayScreen extends AbstractContainerScreen<EdgeGatewayScreen
         addRenderableWidget(amountField);
 
         addRenderableWidget(Button.builder(Component.literal("-"), b -> adjustAmount(-1))
-                .bounds(leftPos + 114, topPos + 178, 14, 14).build());
+                .bounds(leftPos + 114, topPos + 190, 14, 14).build());
         addRenderableWidget(Button.builder(Component.literal("+"), b -> adjustAmount(1))
-                .bounds(leftPos + 174, topPos + 178, 14, 14).build());
+                .bounds(leftPos + 174, topPos + 190, 14, 14).build());
         addRenderableWidget(Button.builder(Component.literal("+64"), b -> adjustAmount(64))
-                .bounds(leftPos + 190, topPos + 178, 26, 14).build());
+                .bounds(leftPos + 190, topPos + 190, 26, 14).build());
 
         orderButton = Button.builder(Component.translatable("gui.logistics.gateway.order"), b -> placeOrder())
-                .bounds(leftPos + 6, topPos + 198, 108, 16).build();
+                .bounds(leftPos + 6, topPos + 210, 108, 16).build();
         addRenderableWidget(orderButton);
 
         addRestockButton = Button.builder(
                         Component.translatable("gui.logistics.gateway.restock.add"), b -> addRestock())
-                .bounds(leftPos + 118, topPos + 198, 112, 16).build();
+                .bounds(leftPos + 118, topPos + 210, 112, 16).build();
         addRenderableWidget(addRestockButton);
 
         toggleButton = Button.builder(Component.empty(),
-                        b -> ClientNetworking.send(GatewayActionPacket.toggleRestock(getMenu().pos())))
-                .bounds(leftPos + 6, topPos + 64, WIDTH - 12, 16).build();
+                        b -> GatewayActionSender.send(getMenu(), GatewayActionPacket::toggleRestock))
+                .bounds(leftPos + 6, topPos + 76, WIDTH - 12, 16).build();
         addRenderableWidget(toggleButton);
 
         collectButton = Button.builder(Component.translatable("gui.logistics.gateway.collect"),
-                        b -> ClientNetworking.send(GatewayActionPacket.collect(getMenu().pos())))
-                .bounds(leftPos + 6, topPos + 64, WIDTH - 12, 16).build();
+                        b -> GatewayActionSender.send(getMenu(), GatewayActionPacket::collect))
+                .bounds(leftPos + 6, topPos + 76, WIDTH - 12, 16).build();
         addRenderableWidget(collectButton);
 
         buildRuleControls();
@@ -218,11 +222,19 @@ public class EdgeGatewayScreen extends AbstractContainerScreen<EdgeGatewayScreen
                 ? "gui.logistics.gateway.restock.enabled"
                 : "gui.logistics.gateway.restock.disabled"));
         boolean hasRule = restock && selectedRule >= 0 && restockRow(selectedRule) != null;
+        boolean ready = getMenu().hasSyncedPosition();
         for (Button button : new Button[]{targetDown, targetUp, targetDownMany, targetUpMany, removeRule,
                 resolveRule}) {
-            if (button != null) button.visible = hasRule;
+            if (button != null) {
+                button.visible = hasRule;
+                button.active = ready;
+            }
         }
 
+        pairApplyButton.active = ready;
+        pairClearButton.active = ready;
+        toggleButton.active = ready;
+        collectButton.active = ready;
         collectButton.visible = tab == Tab.COLLECT;
     }
 
@@ -240,13 +252,15 @@ public class EdgeGatewayScreen extends AbstractContainerScreen<EdgeGatewayScreen
     private void placeOrder() {
         ItemStack item = selectedItem();
         if (item.isEmpty()) return;
-        ClientNetworking.send(GatewayActionPacket.order(getMenu().pos(), item.copyWithCount(1), amount()));
+        GatewayActionSender.send(getMenu(),
+                pos -> GatewayActionPacket.order(pos, item.copyWithCount(1), amount()));
     }
 
     private void addRestock() {
         ItemStack item = selectedItem();
         if (item.isEmpty()) return;
-        ClientNetworking.send(GatewayActionPacket.setRestock(getMenu().pos(), item.copyWithCount(1), amount()));
+        GatewayActionSender.send(getMenu(),
+                pos -> GatewayActionPacket.setRestock(pos, item.copyWithCount(1), amount()));
     }
 
     private long amount() {
@@ -272,23 +286,23 @@ public class EdgeGatewayScreen extends AbstractContainerScreen<EdgeGatewayScreen
         SyncGatewayScreenPacket.Row entry = restockRow(selectedRule);
         if (entry == null) return;
         long target = Math.max(1, entry.primary() + delta);
-        ClientNetworking.send(GatewayActionPacket.setRestock(
-                getMenu().pos(), entry.item().copyWithCount(1), target));
+        GatewayActionSender.send(getMenu(),
+                pos -> GatewayActionPacket.setRestock(pos, entry.item().copyWithCount(1), target));
     }
 
     private void removeRestock() {
         SyncGatewayScreenPacket.Row entry = restockRow(selectedRule);
         if (entry == null) return;
-        ClientNetworking.send(GatewayActionPacket.removeRestock(
-                getMenu().pos(), entry.item().copyWithCount(1)));
+        GatewayActionSender.send(getMenu(),
+                pos -> GatewayActionPacket.removeRestock(pos, entry.item().copyWithCount(1)));
         selectedRule = -1;
     }
 
     private void resolveRestock() {
         SyncGatewayScreenPacket.Row entry = restockRow(selectedRule);
         if (entry == null) return;
-        ClientNetworking.send(GatewayActionPacket.resolveOrder(
-                getMenu().pos(), entry.item().copyWithCount(1)));
+        GatewayActionSender.send(getMenu(),
+                pos -> GatewayActionPacket.resolveOrder(pos, entry.item().copyWithCount(1)));
     }
 
     @Nullable
@@ -360,8 +374,9 @@ public class EdgeGatewayScreen extends AbstractContainerScreen<EdgeGatewayScreen
 
     private void updateButtons() {
         boolean hasSelection = !selectedItem().isEmpty();
-        orderButton.active = hasSelection;
-        addRestockButton.active = hasSelection;
+        boolean ready = getMenu().hasSyncedPosition();
+        orderButton.active = ready && hasSelection;
+        addRestockButton.active = ready && hasSelection;
     }
 
     public void applySync(SyncGatewayScreenPacket packet) {
@@ -384,20 +399,19 @@ public class EdgeGatewayScreen extends AbstractContainerScreen<EdgeGatewayScreen
         SyncGatewayScreenPacket.Header header = view.header();
 
         graphics.drawString(font, title, 6, 6, GatewayScreenStyle.HEADER, false);
-        graphics.drawString(font, Component.translatable("gui.logistics.gateway.pair_id"),
-                6, 38, GatewayScreenStyle.TEXT, false);
-
         String partner = header.partner().isEmpty()
                 ? Component.translatable("gui.logistics.gateway.partner.none").getString()
                 : header.partner();
         graphics.drawString(font, Component.translatable(header.linked()
                         ? "gui.logistics.gateway.state.linked"
                         : "gui.logistics.gateway.state.unlinked"),
-                116, 38, header.linked() ? GatewayScreenStyle.ACCENT : GatewayScreenStyle.WARN, false);
-        graphics.drawString(font, trim(partner, WIDTH - 172), 166, 38, GatewayScreenStyle.MUTED, false);
+                6, 52, header.linked() ? GatewayScreenStyle.ACCENT : GatewayScreenStyle.WARN, false);
+        graphics.drawString(font, trim(partner, WIDTH - 70), 64, 52, GatewayScreenStyle.MUTED, false);
 
-        graphics.drawString(font, GatewayMessages.resolve(view.status()), 6, 52,
-                GatewayScreenStyle.ACCENT, false);
+        Component message = getMenu().hasSyncedPosition()
+                ? GatewayMessages.resolve(view.status())
+                : Component.translatable("gui.logistics.gateway.status.syncing");
+        graphics.drawString(font, message, 6, 64, GatewayScreenStyle.ACCENT, false);
 
         switch (tab) {
             case ORDER -> renderOrderTab(graphics, view);
@@ -408,21 +422,21 @@ public class EdgeGatewayScreen extends AbstractContainerScreen<EdgeGatewayScreen
 
     private void renderOrderTab(GuiGraphics graphics, SyncGatewayScreenPacket view) {
         graphics.drawString(font, Component.translatable("gui.logistics.gateway.amount.label"),
-                6, 181, GatewayScreenStyle.MUTED, false);
-        graphics.drawString(font, pageText(), 148, 162, GatewayScreenStyle.MUTED, false);
+                6, 193, GatewayScreenStyle.MUTED, false);
+        graphics.drawString(font, pageText(), 148, 174, GatewayScreenStyle.MUTED, false);
 
         int orders = view.sections().orders().size();
         Component summary = orders == 0
                 ? Component.translatable("gui.logistics.gateway.orders.empty")
                 : Component.translatable("gui.logistics.gateway.orders.pending", orders);
-        graphics.drawString(font, summary, 6, 218, GatewayScreenStyle.MUTED, false);
+        graphics.drawString(font, summary, 6, 230, GatewayScreenStyle.MUTED, false);
 
         if (orders > 0) {
             SyncGatewayScreenPacket.Row first = view.sections().orders().get(0);
-            graphics.renderItem(first.item(), 6, topPos + 230);
-            graphics.drawString(font, first.item().getHoverName(), 26, 234, GatewayScreenStyle.TEXT, false);
-            graphics.drawString(font, "x" + first.primary(), 150, 234, GatewayScreenStyle.MUTED, false);
-            graphics.drawString(font, Component.translatable(first.label()), 180, 234,
+            graphics.renderItem(first.item(), 6, topPos + 242);
+            graphics.drawString(font, first.item().getHoverName(), 26, 246, GatewayScreenStyle.TEXT, false);
+            graphics.drawString(font, "x" + first.primary(), 150, 246, GatewayScreenStyle.MUTED, false);
+            graphics.drawString(font, Component.translatable(first.label()), 180, 246,
                     GatewayScreenStyle.MUTED, false);
         }
     }
@@ -435,15 +449,15 @@ public class EdgeGatewayScreen extends AbstractContainerScreen<EdgeGatewayScreen
         List<SyncGatewayScreenPacket.Row> rows = view.sections().restock();
         if (rows.isEmpty()) {
             graphics.drawString(font, Component.translatable("gui.logistics.gateway.restock.empty"),
-                    6, 92, GatewayScreenStyle.MUTED, false);
-            graphics.drawString(font, Component.translatable("gui.logistics.gateway.restock.hint"),
                     6, 104, GatewayScreenStyle.MUTED, false);
+            graphics.drawString(font, Component.translatable("gui.logistics.gateway.restock.hint"),
+                    6, 116, GatewayScreenStyle.MUTED, false);
             return;
         }
 
         // Column headers, so the three numbers per row do not need a legend.
         graphics.drawString(font, Component.translatable("gui.logistics.gateway.restock.header"),
-                100, 76, GatewayScreenStyle.MUTED, false);
+                100, 88, GatewayScreenStyle.MUTED, false);
 
         int visible = Math.min(rows.size(), MAX_RESTOCK_ROWS);
         for (int i = 0; i < visible; i++) {
@@ -488,13 +502,13 @@ public class EdgeGatewayScreen extends AbstractContainerScreen<EdgeGatewayScreen
         List<SyncGatewayScreenPacket.Row> rows = view.sections().received();
         if (rows.isEmpty()) {
             graphics.drawString(font, Component.translatable("gui.logistics.gateway.collect.empty"),
-                    6, 92, GatewayScreenStyle.MUTED, false);
+                    6, 104, GatewayScreenStyle.MUTED, false);
             return;
         }
 
         for (int i = 0; i < Math.min(rows.size(), 8); i++) {
             SyncGatewayScreenPacket.Row row = rows.get(i);
-            int y = 88 + i * 16;
+            int y = 100 + i * 16;
             graphics.renderItem(row.item(), 8, topPos + y);
             graphics.drawString(font, trim(row.item().getHoverName().getString(), 118), 28, topPos + y + 4,
                     GatewayScreenStyle.TEXT, false);

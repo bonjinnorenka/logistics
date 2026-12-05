@@ -3,8 +3,10 @@ package com.logistics.gametest.remote;
 import com.logistics.LogisticsPipe;
 import com.logistics.gametest.GameTestPlayers;
 import com.logistics.pipe.network.packet.GatewayActionPacket;
+import com.logistics.pipe.network.packet.SyncGatewayScreenPacket;
 import com.logistics.pipe.remote.GatewayPairRegistry;
 import com.logistics.pipe.remote.entity.AbstractGatewayBlockEntity;
+import com.logistics.pipe.ui.AbstractGatewayScreenHandler;
 import com.logistics.pipe.ui.EdgeGatewayScreenHandler;
 import com.logistics.pipe.ui.HubGatewayScreenHandler;
 import net.minecraft.core.BlockPos;
@@ -3396,14 +3398,48 @@ public class RemoteGatewayGameTestBody {
             try {
                 standAt(player, context.absolutePos(hubPos));
                 assertUseOpensMenu(context, player, hubPos, HubGatewayScreenHandler.class, "hub");
-                GatewayActionPacket.setPair(context.absolutePos(hubPos), id).handle(player);
+                BlockPos absoluteHub = context.absolutePos(hubPos);
+                context.assertFalse(BlockPos.ZERO.equals(absoluteHub),
+                        "the hub interaction test must run away from the world origin");
+                HubGatewayScreenHandler hubServerMenu =
+                        (HubGatewayScreenHandler) player.containerMenu;
+                HubGatewayScreenHandler hubClientMenu =
+                        new HubGatewayScreenHandler(hubServerMenu.containerId, player.getInventory());
+                context.assertFalse(hubClientMenu.hasSyncedPosition(),
+                        "the client hub menu must start without a usable position");
+                context.assertTrue(hubClientMenu.applySync(snapshotOf(hubServerMenu)),
+                        "the hub snapshot should be accepted by its client menu");
+                context.assertTrue(absoluteHub.equals(hubClientMenu.pos()),
+                        "the client hub menu should adopt the synced position");
+                GatewayActionPacket.setPair(absoluteHub.offset(1, 0, 0), id + "-wrong-pos").handle(player);
+                context.assertFalse((id + "-wrong-pos").equals(gatewayAt(context, hubPos).getPairId()),
+                        "an action addressed to the wrong position must stay rejected");
+                player.setPos(absoluteHub.getX() + 20.5, absoluteHub.getY() + 1.0, absoluteHub.getZ() + 0.5);
+                GatewayActionPacket.setPair(hubClientMenu.pos(), id + "-too-far").handle(player);
+                context.assertFalse((id + "-too-far").equals(gatewayAt(context, hubPos).getPairId()),
+                        "an action sent from out of reach must stay rejected");
+                standAt(player, absoluteHub);
+                GatewayActionPacket.setPair(hubClientMenu.pos(), id).handle(player);
                 context.assertTrue(id.equals(gatewayAt(context, hubPos).getPairId()),
                         "the hub screen action should set the pair id");
                 player.closeContainer();
 
                 standAt(player, context.absolutePos(edgePos));
                 assertUseOpensMenu(context, player, edgePos, EdgeGatewayScreenHandler.class, "edge");
-                GatewayActionPacket.setPair(context.absolutePos(edgePos), id).handle(player);
+                BlockPos absoluteEdge = context.absolutePos(edgePos);
+                context.assertFalse(BlockPos.ZERO.equals(absoluteEdge),
+                        "the edge interaction test must run away from the world origin");
+                EdgeGatewayScreenHandler edgeServerMenu =
+                        (EdgeGatewayScreenHandler) player.containerMenu;
+                EdgeGatewayScreenHandler edgeClientMenu =
+                        new EdgeGatewayScreenHandler(edgeServerMenu.containerId, player.getInventory());
+                context.assertFalse(edgeClientMenu.hasSyncedPosition(),
+                        "the client edge menu must start without a usable position");
+                context.assertTrue(edgeClientMenu.applySync(snapshotOf(edgeServerMenu)),
+                        "the edge snapshot should be accepted by its client menu");
+                context.assertTrue(absoluteEdge.equals(edgeClientMenu.pos()),
+                        "the client edge menu should adopt the synced position");
+                GatewayActionPacket.setPair(edgeClientMenu.pos(), id).handle(player);
                 context.assertTrue(id.equals(gatewayAt(context, edgePos).getPairId()),
                         "the edge screen action should set the pair id");
                 context.assertTrue(gatewayAt(context, hubPos).isLinked(),
@@ -3452,6 +3488,16 @@ public class RemoteGatewayGameTestBody {
         BlockHitResult hit = new BlockHitResult(Vec3.atCenterOf(absolute), Direction.UP, absolute, false);
         return player.gameMode.useItemOn(
                 player, context.getLevel(), player.getMainHandItem(), InteractionHand.MAIN_HAND, hit);
+    }
+
+    private static SyncGatewayScreenPacket snapshotOf(AbstractGatewayScreenHandler menu) {
+        try {
+            var snapshot = AbstractGatewayScreenHandler.class.getDeclaredMethod("snapshot");
+            snapshot.setAccessible(true);
+            return (SyncGatewayScreenPacket) snapshot.invoke(menu);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("could not build the gateway snapshot", e);
+        }
     }
 
     private static void assertUseOpensMenu(GameTestHelper context, ServerPlayer player, BlockPos pos,

@@ -32,16 +32,16 @@ public class HubGatewayScreenHandler extends AbstractGatewayScreenHandler {
     private SyncGatewayScreenPacket view = emptyView();
 
     public HubGatewayScreenHandler(int syncId, Container playerInventory) {
-        this(syncId, playerInventory, null, BlockPos.ZERO);
+        this(syncId, playerInventory, null, BlockPos.ZERO, false);
     }
 
     public HubGatewayScreenHandler(int syncId, Container playerInventory, HubGatewayBlockEntity hub) {
-        this(syncId, playerInventory, hub, hub.getBlockPos());
+        this(syncId, playerInventory, hub, hub.getBlockPos(), true);
     }
 
     private HubGatewayScreenHandler(int syncId, Container playerInventory, @Nullable HubGatewayBlockEntity hub,
-            BlockPos pos) {
-        super(LogisticsPipe.SCREEN.HUB_GATEWAY, syncId, pos, playerInventory);
+            BlockPos pos, boolean positionSynced) {
+        super(LogisticsPipe.SCREEN.HUB_GATEWAY, syncId, pos, playerInventory, positionSynced);
         this.hub = hub;
     }
 
@@ -84,7 +84,7 @@ public class HubGatewayScreenHandler extends AbstractGatewayScreenHandler {
 
         return new SyncGatewayScreenPacket(
                 containerId,
-                pos,
+                pos(),
                 header(),
                 new SyncGatewayScreenPacket.Status(false, messageKey, messageValue),
                 new SyncGatewayScreenPacket.Sections(
