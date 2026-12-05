@@ -154,5 +154,6 @@
   "gui.logistics.requester.selected_stock": "在庫 %s",
   "gui.logistics.requester.craftable": "作成可",
   "gui.logistics.requester.tooltip_stock": "在庫: %s",
-  "gui.logistics.requester.preset_hint": "プリセット"
+  "gui.logistics.requester.preset_hint": "プリセット",
+  "gui.logistics.requester.save": "保存"
 }

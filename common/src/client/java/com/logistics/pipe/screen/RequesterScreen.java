@@ -76,14 +76,17 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
     }
 
     private void rebuildLayout() {
+        String previousSearch = searchBox == null
+                ? (RequesterClientData.get().searchPersistenceEnabled() ? RequesterClientData.get().persistedSearch() : "")
+                : searchBox.getValue();
+        String previousAmount = amountBox == null ? "1" : amountBox.getValue();
+        String previousPresetName = presetNameBox == null ? "" : presetNameBox.getValue();
         clearWidgets();
         int x = leftPos, y = topPos;
         searchBox = new EditBox(font, x + 52, y + 7, Math.max(70, imageWidth - 146), 16,
                 Component.translatable("gui.logistics.requester.search"));
         searchBox.setMaxLength(80);
-        searchBox.setHint(Component.translatable("gui.logistics.requester.search_hint"));
-        searchBox.setValue(RequesterClientData.get().searchPersistenceEnabled()
-                ? RequesterClientData.get().persistedSearch() : "");
+        searchBox.setValue(previousSearch);
         addRenderableWidget(searchBox);
         addRenderableWidget(Button.builder(Component.literal("×"), b -> { searchBox.setValue(""); setFocused(searchBox); })
                 .bounds(x + imageWidth - 90, y + 6, 14, 16).build());
@@ -105,7 +108,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         listX = x + 8;
         listY = y + 64;
         cols = Math.max(2, (imageWidth - 24) / CELL);
-        rows = Math.max(1, (imageHeight - 152) / CELL);
+        rows = Math.max(1, (imageHeight - 164) / CELL);
 
         // Bottom controls are laid out in three compact rows. Coordinates are relative and use
         // small labels on purpose: at GUI scale 3 / narrow windows every control must remain inside
@@ -114,7 +117,8 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         amountBox = new EditBox(font, x + 76, qy, 38, 16,
                 Component.translatable("gui.logistics.requester.amount"));
         amountBox.setMaxLength(3);
-        amountBox.setValue("1");
+        amountBox.setFilter(value -> value.chars().allMatch(Character::isDigit));
+        amountBox.setValue(previousAmount);
         addRenderableWidget(amountBox);
         addStepButton(x + 4, qy, "-64", -64);
         addStepButton(x + 28, qy, "-10", -10);
@@ -148,11 +152,11 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         presetNameBox = new EditBox(font, x + 4, py, 70, 16,
                 Component.translatable("gui.logistics.requester.save_preset"));
         presetNameBox.setMaxLength(24);
-        presetNameBox.setHint(Component.translatable("gui.logistics.requester.preset_hint"));
+        presetNameBox.setValue(previousPresetName);
         addRenderableWidget(presetNameBox);
         addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.submit_cart"),
                 b -> submitCart()).bounds(x + 78, py, 58, 16).build());
-        addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.save_preset"),
+        addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.save"),
                 b -> savePreset()).bounds(x + 140, py, 48, 16).build());
         if (imageWidth < 300) {
             addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.cart"),
@@ -387,7 +391,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         int x = leftPos, y = topPos;
         graphics.fill(x - 2, y - 2, x + imageWidth + 2, y + imageHeight + 2, 0xFF151515);
         graphics.fill(x, y, x + imageWidth, y + imageHeight, 0xFF303030);
-        graphics.fill(x + 4, y + 60, x + imageWidth - 4, y + imageHeight - 86, 0xFF202020);
+        graphics.fill(x + 4, y + 60, x + imageWidth - 4, y + imageHeight - 110, 0xFF202020);
     }
 
     @Override
@@ -517,7 +521,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
     }
 
     private void renderFooter(GuiGraphics graphics) {
-        int y = topPos + imageHeight - 96;
+        int y = topPos + imageHeight - 104;
         String selection = selectedStack.isEmpty() ? tr("gui.logistics.requester.no_selection") : selectedStack.getHoverName().getString();
         graphics.drawString(font, selection, leftPos + 6, y, 0xFFFFFF, false);
         RequesterItemEntry entry = selected == null ? null : getMenu().syncState().get(selected);

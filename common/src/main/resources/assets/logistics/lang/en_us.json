@@ -729,5 +729,6 @@
   "gui.logistics.requester.selected_stock": "stock %s",
   "gui.logistics.requester.craftable": "Craftable",
   "gui.logistics.requester.tooltip_stock": "Stock: %s",
-  "gui.logistics.requester.preset_hint": "preset"
+  "gui.logistics.requester.preset_hint": "preset",
+  "gui.logistics.requester.save": "Save"
 }
