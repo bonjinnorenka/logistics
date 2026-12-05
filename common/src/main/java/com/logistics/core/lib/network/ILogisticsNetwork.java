@@ -118,6 +118,14 @@ public interface ILogisticsNetwork {
     List<IItemKey> getMissingIngredients(IItemKey item, long amount);
 
     /**
+     * As {@link #getMissingIngredients}, but treats every still-undispatched queued order as
+     * already claimed. Remote order placement uses this stronger check because the requesting edge
+     * is outside the central network and otherwise two hubs could both pass a check against the
+     * same unshipped central stock.
+     */
+    List<IItemKey> getMissingIngredientsAfterQueuedOrders(IItemKey item, long amount);
+
+    /**
      * Get the total amount of an item currently ordered for a requester but not yet delivered.
      * Used by supplier/requester pipes to avoid placing duplicate orders.
      *
@@ -126,6 +134,13 @@ public interface ILogisticsNetwork {
      * @return Total ordered amount for this requester that has not yet been delivered
      */
     long getOrderedAmountFor(BlockPos requester, ItemStack stack);
+
+    /**
+     * Undispatched queued order amount for {@code stack} across every requester in this network.
+     * Remote supply proxies subtract this figure from advertised stock. In-flight goods are already
+     * absent from the positive supply table, so only the undispatched queue must be counted here.
+     */
+    long getUndispatchedOrderAmount(ItemStack stack);
 
     /**
      * Record physical delivery of items to a requester inventory.

@@ -553,7 +553,11 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity implement
             }
             // Goods already owed to this hub are not free central stock. Subtracting them is what
             // prevents two branch-side networks from interpreting the same central stack as unreserved.
-            long free = Math.max(0L, amount - hub.orderBook().outstandingAtHubFor(key));
+            var centralPipe = NetworkInjection.adjacentPipe(serverLevel, hub.getBlockPos());
+            ILogisticsNetwork centralNetwork = centralPipe == null ? null : centralPipe.getNetwork();
+            long centralObligation = centralNetwork == null
+                    ? 0 : centralNetwork.getUndispatchedOrderAmount(key.toStack(1));
+            long free = Math.max(0L, amount - centralObligation);
             if (free > 0) supply.put(key, free);
         });
 

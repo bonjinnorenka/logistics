@@ -15,6 +15,11 @@ public class RemoteGatewayV2GameTest {
         RemoteGatewayV2GameTestBody.testSupplierMaintains64AndTopsUpConsumption(context);
     }
 
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 500)
+    public void testRequesterReceivesCentrallyCraftedItem(GameTestHelper context) {
+        RemoteGatewayV2GameTestBody.testRequesterReceivesCentrallyCraftedItem(context);
+    }
+
     @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 300)
     public void testLocalProviderIsPreferredOverCentralStock(GameTestHelper context) {
         RemoteGatewayV2GameTestBody.testLocalProviderIsPreferredOverCentralStock(context);

@@ -21,6 +21,11 @@ public final class RemoteGatewayV2GameTestRegistration {
         RemoteGatewayV2GameTestBody.testSupplierMaintains64AndTopsUpConsumption(context);
     }
 
+    @GameTest(template = "empty", batch = "remotegatewayv2", timeoutTicks = 500)
+    public static void testRequesterReceivesCentrallyCraftedItem(GameTestHelper context) {
+        RemoteGatewayV2GameTestBody.testRequesterReceivesCentrallyCraftedItem(context);
+    }
+
     @GameTest(template = "empty", batch = "remotegatewayv2", timeoutTicks = 300)
     public static void testLocalProviderIsPreferredOverCentralStock(GameTestHelper context) {
         RemoteGatewayV2GameTestBody.testLocalProviderIsPreferredOverCentralStock(context);

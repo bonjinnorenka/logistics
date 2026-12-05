@@ -210,8 +210,18 @@ public class PipeNetwork implements ILogisticsNetwork {
     }
 
     @Override
+    public List<IItemKey> getMissingIngredientsAfterQueuedOrders(IItemKey item, long amount) {
+        return controller.getMissingIngredientsAfterQueuedOrders(item, amount);
+    }
+
+    @Override
     public long getOrderedAmountFor(BlockPos requester, ItemStack stack) {
         return controller.getOrderedAmountFor(requester, ItemStorageLookup.of(stack));
+    }
+
+    @Override
+    public long getUndispatchedOrderAmount(ItemStack stack) {
+        return controller.getUndispatchedOrderAmount(ItemStorageLookup.of(stack));
     }
 
     /**

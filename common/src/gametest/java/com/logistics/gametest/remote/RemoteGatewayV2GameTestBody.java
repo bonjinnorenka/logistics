@@ -7,6 +7,7 @@ import com.logistics.core.lib.pipe.Module;
 import com.logistics.pipe.block.PipeBlock;
 import com.logistics.pipe.block.entity.PipeBlockEntity;
 import com.logistics.pipe.block.entity.PowerJunctionBlockEntity;
+import com.logistics.pipe.modules.CraftingModule;
 import com.logistics.pipe.modules.RequesterModule;
 import com.logistics.pipe.modules.SinkModule;
 import com.logistics.pipe.modules.SupplierModule;
@@ -17,6 +18,7 @@ import com.logistics.pipe.remote.entity.AbstractGatewayBlockEntity;
 import com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity;
 import com.logistics.pipe.remote.entity.HubGatewayBlockEntity;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
@@ -212,6 +214,46 @@ public final class RemoteGatewayV2GameTestBody {
         context.setBlock(provider, LogisticsPipe.BLOCK.PROVIDER_LOGISTICS_PIPE);
         context.setBlock(source, Blocks.CHEST);
         fillChest(context, source, item, amount);
+    }
+
+
+    /** Put a one-ingredient crafting pipe onto the central network branch north of its hub pipe. */
+    private static void addCentralCrafter(GameTestHelper context) {
+        BlockPos craftingPipe = new BlockPos(2, Y, 1);
+        BlockPos crafter = new BlockPos(2, Y, 2);
+        context.setBlock(crafter, Blocks.CRAFTER);
+        context.setBlock(craftingPipe, LogisticsPipe.BLOCK.CRAFTING_LOGISTICS_PIPE);
+        context.runAfterDelay(3, () -> {
+            CraftingModule module = module(context, craftingPipe, CraftingModule.class);
+            PipeContext ctx = pipeContext(context, craftingPipe);
+            module.setIngredient(ctx, 0, BuiltInRegistries.ITEM.getKey(Items.OAK_LOG).toString(), 1);
+            module.setResult(ctx, BuiltInRegistries.ITEM.getKey(Items.OAK_PLANKS).toString(), 4);
+        });
+    }
+
+    /** A05: a normal branch Requester can order an item that only the central Crafter can produce. */
+    public static void testRequesterReceivesCentrallyCraftedItem(GameTestHelper context) {
+        placeCorePair(context);
+        placeConsumerChain(context, false);
+        addCentralCrafter(context);
+        context.runAfterDelay(3, () -> module(context, EDGE_CONSUMER_PIPE, RequesterModule.class)
+                .setRequestConfig(pipeContext(context, EDGE_CONSUMER_PIPE), 0, "minecraft:oak_planks", 8));
+
+        context.runAfterDelay(4, () -> {
+            fillChest(context, CENTRAL_CHEST, Items.OAK_LOG, 8);
+            HubGatewayBlockEntity hub = (HubGatewayBlockEntity) context.getBlockEntity(HUB);
+            EdgeGatewayBlockEntity edge = (EdgeGatewayBlockEntity) context.getBlockEntity(EDGE);
+            hub.setPairId(pairId(context));
+            edge.setPairId(pairId(context));
+            poll(context, new int[]{0}, () -> {
+                PipeNetwork branch = networkAt(context, EDGE_PIPE);
+                return branch != null && branch.getMissingIngredients(
+                        com.logistics.core.lib.storage.ItemStorageLookup.of(new ItemStack(Items.OAK_PLANKS)), 8).isEmpty();
+            }, () -> poll(context, new int[]{0}, () -> count(context, EDGE_CONSUMER_CHEST, Items.OAK_PLANKS) >= 8,
+                    () -> finish(context),
+                    () -> "centrally crafted planks never reached the ordinary branch requester"),
+                    () -> "central crafting capability was never proxied into the branch network");
+        });
     }
 
     /** A06: real local stock is used before the lower-priority remote proxy supply. */

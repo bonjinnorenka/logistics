@@ -602,6 +602,16 @@ public class NetworkController implements PlanningView {
         return collectMissing(item, amount, claimed, visited);
     }
 
+    /** Dry-run a new external order after reserving every order still waiting for dispatch. */
+    public List<IItemKey> getMissingIngredientsAfterQueuedOrders(IItemKey item, long amount) {
+        Map<IItemKey, Long> claimed = new HashMap<>();
+        for (Order order : orderQueue.values()) {
+            claimed.merge(order.item(), order.amount(), Long::sum);
+        }
+        Set<IItemKey> visited = new HashSet<>();
+        return collectMissing(item, amount, claimed, visited);
+    }
+
     /**
      * Recursive dry-run that walks the ingredient tree.
      *
@@ -749,6 +759,15 @@ public class NetworkController implements PlanningView {
     public long getOrderedAmountFor(BlockPos requester, IItemKey item) {
         Map<IItemKey, Long> map = orderedForRequester.get(requester);
         return map == null ? 0L : map.getOrDefault(item, 0L);
+    }
+
+    /** Undispatched queued order amount for {@code item} across all requesters. */
+    public long getUndispatchedOrderAmount(IItemKey item) {
+        long total = 0;
+        for (Order order : orderQueue.values()) {
+            if (order.item().equals(item)) total += order.amount();
+        }
+        return total;
     }
 
     /**

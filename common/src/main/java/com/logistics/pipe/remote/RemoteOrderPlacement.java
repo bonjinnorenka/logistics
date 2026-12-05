@@ -77,7 +77,7 @@ public final class RemoteOrderPlacement {
 
         IItemKey key = ItemStorageLookup.of(item);
         // Ask before ordering: an empty missing-list means stock + crafting can eventually cover it.
-        if (!network.getMissingIngredients(key, amount).isEmpty()) {
+        if (!network.getMissingIngredientsAfterQueuedOrders(key, amount).isEmpty()) {
             return new Result(Outcome.UNSATISFIABLE, null, "central network cannot source that amount");
         }
 
