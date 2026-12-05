@@ -225,6 +225,11 @@ public class PipeNetwork implements ILogisticsNetwork {
         return controller.getMissingIngredients(item, amount);
     }
 
+    /** Side-effect-free recursive craft preview over the live supply view. */
+    public CraftPreviewPlanner.Result previewCraft(IItemKey item, long amount) {
+        return new CraftPreviewPlanner().preview(item, amount, controller);
+    }
+
     @Override
     public List<IItemKey> getMissingIngredientsAfterQueuedOrders(IItemKey item, long amount) {
         return controller.getMissingIngredientsAfterQueuedOrders(item, amount);

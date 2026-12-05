@@ -1,337 +1,584 @@
 package com.logistics.pipe.screen;
 
-import com.logistics.LogisticsMod;
-import com.logistics.core.lib.resource.ResourceId;
-import com.logistics.pipe.modules.RequesterModule;
-import com.logistics.pipe.network.packet.RequestItemPacket;
-import com.logistics.pipe.network.packet.SyncRequesterInventoryPacket;
-import com.logistics.pipe.screen.widget.NetworkItemButton;
-import com.logistics.pipe.screen.widget.PageButton;
-import com.logistics.pipe.ui.RequesterScreenHandler;
 import com.logistics.core.lib.platform.ClientNetworking;
-import com.mojang.blaze3d.platform.InputConstants;
+import com.logistics.pipe.network.packet.CraftPreviewResultPacket;
+import com.logistics.pipe.network.packet.RefreshRequesterInventoryPacket;
+import com.logistics.pipe.network.packet.RequestBatchOrderPacket;
+import com.logistics.pipe.network.packet.RequestCraftPreviewPacket;
+import com.logistics.pipe.network.packet.RequestItemPacket;
+import com.logistics.pipe.network.packet.RequesterOrderResultPacket;
+import com.logistics.pipe.network.packet.SyncOrderMonitorPacket;
+import com.logistics.pipe.network.packet.SyncRequesterInventoryPacket;
+import com.logistics.pipe.requester.RequesterAmounts;
+import com.logistics.pipe.requester.RequesterInventorySyncState;
+import com.logistics.pipe.requester.RequesterItemBrowser;
+import com.logistics.pipe.requester.RequesterItemEntry;
+import com.logistics.pipe.requester.RequesterItemIdentity;
+import com.logistics.pipe.ui.RequesterScreenHandler;
 import net.minecraft.client.gui.GuiGraphics;
-import org.jetbrains.annotations.NotNull;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
+import net.minecraft.client.renderer.Rect2i;
 import net.minecraft.network.chat.Component;
+import net.minecraft.util.Mth;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.ItemStack;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.Random;
 
-/**
- * Recipe Book-style requester screen with compact 5×4 grid, search, and pagination.
- * Uses requester-alt.png background texture (147×166 pixels).
- */
+/** Resolution-independent requester screen with virtualized item rendering and integrated order tools. */
 public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHandler> {
-    private static final ResourceId BACKGROUND =
-            LogisticsMod.modId("textures/gui/pipe/requester-alt.png");
-    private static final int MAX_REQUEST_CAP = RequesterModule.MAX_REQUEST_AMOUNT;
+    private enum Mode { BROWSE, CART, ORDERS, PREVIEW, PRESETS, HISTORY }
 
+    private static final int CELL = 20;
+    private final Random random = new Random();
     private EditBox searchBox;
-    private EditBox amountField;
+    private EditBox amountBox;
+    private EditBox presetNameBox;
     private Button requestButton;
-    private PageButton prevPageButton;
-    private PageButton nextPageButton;
-
-    private final List<NetworkItemButton> itemButtons = new ArrayList<>();
-    private NetworkItemButton selectedButton = null;
+    private Mode mode = Mode.BROWSE;
+    private RequesterItemBrowser.Filter filter = RequesterItemBrowser.Filter.ALL;
+    private RequesterItemBrowser.SortMode sort = RequesterItemBrowser.SortMode.NAME;
+    private boolean ascending = true;
+    private final List<RequesterItemEntry> visible = new ArrayList<>();
+    private RequesterItemIdentity selected;
+    private ItemStack selectedStack = ItemStack.EMPTY;
+    private int scrollRow;
+    private int rowScroll;
+    private boolean syncing = true;
+    private String status = "";
+    private long lastResultTime;
+    private List<RequesterClientData.CartLine> cart = new ArrayList<>();
+    private SyncOrderMonitorPacket orders;
+    private CraftPreviewResultPacket preview;
+    private final long sessionSeed = System.nanoTime();
+    private int listX, listY, cols, rows;
+    private boolean stackMode;
+    private String lastPersistedSearch;
+    private String browserSignature;
 
     public RequesterScreen(RequesterScreenHandler handler, Inventory inventory, Component title) {
         super(handler, inventory, title);
-        this.imageWidth = 222;
-        this.imageHeight = 183;
     }
 
     @Override
     protected void init() {
+        imageWidth = Math.min(width - 12, 440);
+        imageHeight = Math.min(height - 12, 320);
         super.init();
+        rebuildLayout();
+    }
 
-        // Search box at top
-        this.searchBox = new EditBox(
-                this.font,
-                this.leftPos + 27,
-                this.topPos + 14,
-                183,
-                14,
-                Component.translatable("gui.logistics.requester.search")
-        );
-        this.searchBox.setMaxLength(50);
-        this.searchBox.setHint(Component.translatable("gui.logistics.requester.search"));
-        this.searchBox.setResponder(this::onSearchChanged);
-        this.addRenderableWidget(searchBox);
+    private void rebuildLayout() {
+        clearWidgets();
+        int x = leftPos, y = topPos;
+        searchBox = new EditBox(font, x + 52, y + 7, Math.max(70, imageWidth - 146), 16,
+                Component.translatable("gui.logistics.requester.search"));
+        searchBox.setMaxLength(80);
+        searchBox.setHint(Component.translatable("gui.logistics.requester.search_hint"));
+        searchBox.setValue(RequesterClientData.get().searchPersistenceEnabled()
+                ? RequesterClientData.get().persistedSearch() : "");
+        addRenderableWidget(searchBox);
+        addRenderableWidget(Button.builder(Component.literal("×"), b -> { searchBox.setValue(""); setFocused(searchBox); })
+                .bounds(x + imageWidth - 90, y + 6, 14, 16).build());
+        addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.filter." + filter.name().toLowerCase(Locale.ROOT)),
+                        b -> cycleFilter()).bounds(x + imageWidth - 74, y + 6, 68, 16).build());
+        addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.sort." + sort.name().toLowerCase(Locale.ROOT)),
+                        b -> cycleSort()).bounds(x + imageWidth - 90, y + 24, 56, 16).build());
+        addRenderableWidget(Button.builder(Component.literal(ascending ? "↑" : "↓"), b -> { ascending = !ascending; init(minecraft, width, height); })
+                .bounds(x + imageWidth - 32, y + 24, 26, 16).build());
+        int tabWidth = Math.max(42, (imageWidth - 12) / Mode.values().length);
+        int tx = x + 6;
+        for (Mode m : Mode.values()) {
+            String key = "gui.logistics.requester.mode." + m.name().toLowerCase(Locale.ROOT);
+            addRenderableWidget(Button.builder(Component.translatable(key), b -> setMode(m))
+                    .bounds(tx, y + 42, tabWidth - 2, 16).build());
+            tx += tabWidth;
+        }
 
-        // Item button grid (5×4 = 20 buttons)
-        itemButtons.clear();
-        for (int row = 0; row < 4; row++) {
-            for (int col = 0; col < 8; col++) {
-                int x = leftPos + 12 + col * 25; // 25px slot, no spacing
-                int y = topPos + 32 + row * 25;
-                NetworkItemButton button = new NetworkItemButton(x, y, this::onItemClicked);
-                itemButtons.add(button);
-                addRenderableWidget(button);
+        listX = x + 8;
+        listY = y + 64;
+        cols = Math.max(2, (imageWidth - 24) / CELL);
+        rows = Math.max(1, (imageHeight - 126) / CELL);
+
+        amountBox = new EditBox(font, x + 105, y + imageHeight - 42, 40, 16,
+                Component.translatable("gui.logistics.requester.amount"));
+        amountBox.setMaxLength(3);
+        amountBox.setValue("1");
+        addRenderableWidget(amountBox);
+        int by = y + imageHeight - 42;
+        addStepButton(x + 6, by, "-64", -64);
+        addStepButton(x + 34, by, "-10", -10);
+        addStepButton(x + 62, by, "-1", -1);
+        addStepButton(x + 149, by, "+1", 1);
+        addStepButton(x + 174, by, "+10", 10);
+        addStepButton(x + 204, by, "+64", 64);
+        addRenderableWidget(Button.builder(Component.literal("1st"), b -> quick(1)).bounds(x + 236, by, 28, 16).build());
+        addRenderableWidget(Button.builder(Component.literal("64"), b -> quick(64)).bounds(x + 266, by, 28, 16).build());
+        addRenderableWidget(Button.builder(Component.literal("256"), b -> quick(256)).bounds(x + 296, by, 32, 16).build());
+        addRenderableWidget(Button.builder(Component.literal(stackMode ? "st" : "it"), b -> { stackMode = !stackMode; init(minecraft, width, height); })
+                .bounds(x + 330, by, 24, 16).build());
+        addRenderableWidget(Button.builder(Component.literal("max"), b -> quick(576)).bounds(x + 356, by, 30, 16).build());
+        requestButton = addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.request"),
+                b -> requestSelected()).bounds(x + imageWidth - 66, by, 60, 16).build());
+        int ay = y + imageHeight - 22;
+        addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.refresh"),
+                b -> refresh()).bounds(x + 6, ay, 50, 16).build());
+        addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.preview"),
+                b -> previewSelected()).bounds(x + 60, ay, 55, 16).build());
+        addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.cart"),
+                b -> addCart()).bounds(x + 119, ay, 42, 16).build());
+        addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.favorite"),
+                b -> favorite()).bounds(x + 165, ay, 58, 16).build());
+        presetNameBox = new EditBox(font, x + imageWidth - 214, ay, 72, 16,
+                Component.translatable("gui.logistics.requester.save_preset"));
+        presetNameBox.setMaxLength(24);
+        presetNameBox.setHint(Component.literal("preset"));
+        addRenderableWidget(presetNameBox);
+        addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.submit_cart"),
+                b -> submitCart()).bounds(x + imageWidth - 138, ay, 62, 16).build());
+        addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.save_preset"),
+                b -> savePreset()).bounds(x + imageWidth - 72, ay, 48, 16).build());
+        addRenderableWidget(Button.builder(Component.literal(RequesterClientData.get().searchPersistenceEnabled() ? "P" : "p"),
+                b -> { RequesterClientData.get().setSearchPersistenceEnabled(!RequesterClientData.get().searchPersistenceEnabled()); init(minecraft,width,height); })
+                .bounds(x + imageWidth - 22, ay, 16, 16).build());
+        refreshVisible(false);
+    }
+
+    private void addStepButton(int x, int y, String label, int delta) {
+        addRenderableWidget(Button.builder(Component.literal(label), b -> adjust(delta)).bounds(x, y, 26, 16).build());
+    }
+
+    private void setMode(Mode mode) {
+        this.mode = mode;
+        rowScroll = 0;
+    }
+
+    private void cycleFilter() {
+        filter = RequesterItemBrowser.Filter.values()[(filter.ordinal() + 1) % RequesterItemBrowser.Filter.values().length];
+        init(minecraft, width, height);
+    }
+
+    private void cycleSort() {
+        sort = RequesterItemBrowser.SortMode.values()[(sort.ordinal() + 1) % RequesterItemBrowser.SortMode.values().length];
+        init(minecraft, width, height);
+    }
+
+    private void adjust(int delta) {
+        int amount = RequesterAmounts.parse(amountBox.getValue(), 1);
+        if (stackMode && selectedStack.getMaxStackSize() > 1) delta *= selectedStack.getMaxStackSize();
+        amountBox.setValue(String.valueOf(RequesterAmounts.clamp(amount + delta)));
+    }
+
+    private void quick(int amount) {
+        amountBox.setValue(String.valueOf(Math.min(576, amount)));
+    }
+
+    private int amount() {
+        return RequesterAmounts.parse(amountBox.getValue(), 1);
+    }
+
+    private void refreshVisible(boolean resetScroll) {
+        RequesterClientData data = RequesterClientData.get();
+        String query = searchBox == null ? "" : searchBox.getValue();
+        String signature = query + '\u0001' + filter + '\u0001' + sort + '\u0001' + ascending
+                + '\u0001' + getMenu().syncState().revision() + '\u0001' + data.mutationVersion();
+        if (!resetScroll && signature.equals(browserSignature)) return;
+        browserSignature = signature;
+        visible.clear();
+        visible.addAll(RequesterItemBrowser.apply(getMenu().syncState().entries(), query,
+                filter, sort, ascending, data.favoriteAmounts().keySet(), data.recents(), data.frequencies()));
+        if (resetScroll) scrollRow = 0;
+        int maxScroll = Math.max(0, (visible.size() + cols - 1) / cols - rows);
+        scrollRow = Mth.clamp(scrollRow, 0, maxScroll);
+        if (selected != null && visible.stream().noneMatch(e -> e.identity().equals(selected))) {
+            if (getMenu().syncState().get(selected) == null) {
+                selected = null;
+                selectedStack = ItemStack.EMPTY;
             }
         }
-
-        // Pagination buttons (12×17 pixels)
-        prevPageButton = new PageButton(
-                leftPos + 74,
-                topPos + 137,
-                false, // backward
-                this::previousPage
-        );
-        addRenderableWidget(prevPageButton);
-
-        nextPageButton = new PageButton(
-                leftPos + 136,
-                topPos + 137,
-                true, // forward
-                this::nextPage
-        );
-        addRenderableWidget(nextPageButton);
-
-        Button decrementButton = Button.builder(
-                Component.literal("-"),
-                this::subOne)
-            .bounds(leftPos + 14, topPos + 163, 14, 14)
-            .build();
-        addRenderableWidget(decrementButton);
-
-        // Amount field
-        amountField = new EditBox(
-                this.font,
-                leftPos + 30,
-                topPos + 163,
-                30,
-                14,
-                Component.literal("Amount")
-        );
-        amountField.setValue("1");
-        amountField.setMaxLength(4);
-        // MC 1.21.1: setCentered() not available
-        amountField.setFilter(s -> s.isEmpty() || s.matches("\\d+"));
-        addRenderableWidget(amountField);
-
-        Button incrementButton = Button.builder(
-                Component.literal("+"),
-                this::addOne)
-            .bounds(leftPos + 64, topPos + 163, 14, 14)
-            .build();
-        addRenderableWidget(incrementButton);
-
-        // Request button
-        requestButton = Button.builder(
-                        Component.translatable("gui.logistics.requester.request"),
-                        this::onRequestClick)
-                .bounds(leftPos + 155, topPos + 162, 60, 16)
-                .build();
-        addRenderableWidget(requestButton);
-
-        // Load initial items
-        getMenu().refreshSearch("");
-        refreshItems();
-    }
-
-    private void subOne(Button button) {
-        try {
-            int currentAmount = Math.min(MAX_REQUEST_CAP, Integer.parseInt(amountField.getValue()));
-            amountField.setValue(String.valueOf(Math.max(1, currentAmount - 1)));
-        } catch (NumberFormatException e) {
-            amountField.setValue("1");
-        }
-    }
-
-    private void addOne(Button button) {
-        try {
-            int currentAmount = Integer.parseInt(amountField.getValue());
-            amountField.setValue(String.valueOf(Math.min(MAX_REQUEST_CAP, currentAmount + 1)));
-        } catch (NumberFormatException e) {
-            amountField.setValue("1");
-        }
-    }
-
-    private void onSearchChanged(String query) {
-        getMenu().refreshSearch(query);
-        selectedButton = null; // Clear selection when search changes
-        refreshItems();
-    }
-
-    private void refreshItems() {
-        List<ItemStack> pageItems = getMenu().getCurrentPageItems();
-
-        // Update button display
-        for (int i = 0; i < itemButtons.size(); i++) {
-            NetworkItemButton button = itemButtons.get(i);
-            if (i < pageItems.size()) {
-                ItemStack stack = pageItems.get(i);
-                long amount = getMenu().getAvailableAmount(stack);
-                button.setItem(stack, amount);
-                button.visible = true;
-
-                // Restore selection if same item is on current page
-                if (selectedButton != null &&
-                        ItemStack.isSameItemSameComponents(selectedButton.getItem(), stack)) {
-                    selectedButton = button;
-                    button.setSelected(true);
-                } else {
-                    button.setSelected(false);
-                }
-            } else {
-                button.setItem(ItemStack.EMPTY, 0);
-                button.setSelected(false);
-                button.visible = false;
-            }
-        }
-
-        // Update pagination buttons
-        boolean hasMultiplePages = getMenu().getTotalPages() > 1;
-        prevPageButton.visible = hasMultiplePages;
-        nextPageButton.visible = hasMultiplePages;
-        prevPageButton.active = getMenu().getCurrentPage() > 0;
-        nextPageButton.active = getMenu().getCurrentPage() < getMenu().getTotalPages() - 1;
-
-        // Update request button
         updateRequestButton();
-    }
-
-    private void onItemClicked(NetworkItemButton button) {
-        // Deselect previous
-        if (selectedButton != null) {
-            selectedButton.setSelected(false);
-        }
-
-        // Select new
-        selectedButton = button;
-        button.setSelected(true);
-
-        updateRequestButton();
-    }
-
-    private void previousPage() {
-        getMenu().previousPage();
-        refreshItems();
-    }
-
-    private void nextPage() {
-        getMenu().nextPage();
-        refreshItems();
-    }
-
-    private void onRequestClick(Button button) {
-        if (selectedButton != null && !selectedButton.getItem().isEmpty()) {
-            try {
-                int amount = Math.min(MAX_REQUEST_CAP, Math.max(1, Integer.parseInt(amountField.getValue())));
-                amountField.setValue(String.valueOf(amount)); // reflect any clamping visibly
-                if (amount > 0) {
-                    // Normalize the ItemStack to count=1 (actual amount is sent separately)
-                    ItemStack requestStack = selectedButton.getItem().copy();
-                    requestStack.setCount(1);
-
-                    ClientNetworking.send(new RequestItemPacket(
-                            getMenu().getPipePos(),
-                            requestStack,
-                            amount
-                    ));
-                    onClose();
-                }
-            } catch (NumberFormatException e) {
-                // Invalid amount - do nothing
-            }
-        }
     }
 
     private void updateRequestButton() {
-        boolean hasSelection = selectedButton != null && !selectedButton.getItem().isEmpty();
-        boolean hasValidAmount = false;
-        try {
-            int amount = Integer.parseInt(amountField.getValue());
-            hasValidAmount = amount > 0;
-        } catch (NumberFormatException e) {
-            // Invalid amount
-        }
-        requestButton.active = hasSelection && hasValidAmount;
+        if (requestButton != null) requestButton.active = selected != null && mode == Mode.BROWSE;
     }
 
-    /**
-     * Called by the loader packet receivers. Payloads addressed to a different menu are ignored, so a
-     * sync for another player's requester can never replace this screen's contents.
-     */
-    public void applySync(SyncRequesterInventoryPacket packet) {
-        if (!getMenu().applySync(packet)) {
-            return;
-        }
-        getMenu().refreshSearch(searchBox.getValue());
-        refreshItems();
+    private void requestSelected() {
+        if (selected == null) return;
+        long nonce = sessionSeed + random.nextLong();
+        ClientNetworking.send(new RequestItemPacket(getMenu().getPipePos(), selectedStack, amount(), getMenu().containerId, nonce));
     }
 
-    // MC 1.21.1: keyPressed uses (int, int, int) instead of KeyEvent
+    private void previewSelected() {
+        if (selected == null) return;
+        ClientNetworking.send(new RequestCraftPreviewPacket(
+                getMenu().containerId, getMenu().getPipePos(), selectedStack, amount(), random.nextLong()));
+        setMode(Mode.PREVIEW);
+    }
+
+    private void refresh() {
+        syncing = true;
+        ClientNetworking.send(new RefreshRequesterInventoryPacket(getMenu().containerId, getMenu().getPipePos()));
+    }
+
+    private void favorite() {
+        if (selected != null) RequesterClientData.get().toggleFavorite(selectedStack, selected, amount());
+    }
+
+    private void addCart() {
+        if (selected == null) return;
+        cart.add(new RequesterClientData.CartLine(selectedStack.copy(), amount()));
+        cart = new ArrayList<>(RequesterClientData.aggregate(cart));
+    }
+
+    private void submitCart() {
+        if (cart.isEmpty()) return;
+        List<RequestBatchOrderPacket.Line> lines = new ArrayList<>();
+        for (RequesterClientData.CartLine line : cart) lines.add(new RequestBatchOrderPacket.Line(line.item(), line.amount()));
+        ClientNetworking.send(new RequestBatchOrderPacket(getMenu().containerId, getMenu().getPipePos(), random.nextLong(), lines));
+    }
+
+    private void savePreset() {
+        if (cart.isEmpty()) return;
+        String name = presetNameBox == null ? "" : presetNameBox.getValue().trim();
+        if (name.isEmpty()) name = "Preset " + (RequesterClientData.get().presets().size() + 1);
+        RequesterClientData.get().addPreset(name, cart);
+    }
+
     @Override
-    public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
-        if (keyCode != InputConstants.KEY_ESCAPE) {
-            if (searchBox.isFocused()) {
-                searchBox.keyPressed(keyCode, scanCode, modifiers);
+    public boolean mouseScrolled(double mouseX, double mouseY, double horizontalAmount, double verticalAmount) {
+        if (searchBox != null && searchBox.isMouseOver(mouseX, mouseY)) return super.mouseScrolled(mouseX, mouseY, horizontalAmount, verticalAmount);
+        if (amountBox != null && amountBox.isMouseOver(mouseX, mouseY)) {
+            int step = hasShiftDown() ? 64 : hasControlDown() ? 10 : 1;
+            adjust((int) Math.signum(verticalAmount) * step);
+            return true;
+        }
+        if (mode == Mode.BROWSE) {
+            scrollRow = Mth.clamp(scrollRow - (int) verticalAmount, 0,
+                    Math.max(0, (visible.size() + cols - 1) / cols - rows));
+        } else {
+            rowScroll = Math.max(0, rowScroll - (int) verticalAmount);
+        }
+        return true;
+    }
+
+    @Override
+    public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (mode == Mode.BROWSE && mouseX >= listX && mouseX < listX + cols * CELL
+                && mouseY >= listY && mouseY < listY + rows * CELL) {
+            int col = (int) (mouseX - listX) / CELL;
+            int row = (int) (mouseY - listY) / CELL;
+            int index = (scrollRow + row) * cols + col;
+            if (index >= 0 && index < visible.size()) {
+                selected = visible.get(index).identity();
+                selectedStack = visible.get(index).item().copy();
+                amountBox.setValue(String.valueOf(RequesterClientData.get().defaultAmount(selected)));
+                updateRequestButton();
                 return true;
             }
-            if (amountField.isFocused()) {
-                amountField.keyPressed(keyCode, scanCode, modifiers);
+        }
+        if (mode != Mode.BROWSE) {
+            int row = (int) ((mouseY - listY) / 12) + rowScroll;
+            if (mouseX >= listX && mouseX < leftPos + imageWidth - 8 && mouseY >= listY && mouseY < listY + rows * CELL) {
+                return handleRowClick(row, button);
+            }
+        }
+        return super.mouseClicked(mouseX, mouseY, button);
+    }
+
+    private boolean handleRowClick(int row, int button) {
+        if (mode == Mode.CART && row >= 0 && row < cart.size()) {
+            if (button == 1) cart.remove(row);
+            else {
+                RequesterClientData.CartLine line = cart.get(row);
+                int delta = hasShiftDown() ? 10 : 1;
+                cart.set(row, new RequesterClientData.CartLine(line.item(), RequesterAmounts.clamp(line.amount() + delta)));
+            }
+            return true;
+        }
+        if (mode == Mode.HISTORY) {
+            List<RequesterClientData.HistoryLine> history = RequesterClientData.get().history();
+            if (row >= 0 && row < history.size()) {
+                if (button == 1) RequesterClientData.get().removeHistory(row);
+                else if (!history.get(row).item().isEmpty()) {
+                    cart.add(new RequesterClientData.CartLine(history.get(row).item(), history.get(row).amount()));
+                    setMode(Mode.CART);
+                }
                 return true;
+            }
+        }
+        if (mode == Mode.PRESETS) {
+            List<RequesterClientData.Preset> presets = RequesterClientData.get().presets();
+            if (row >= 0 && row < presets.size()) {
+                if (button == 1) RequesterClientData.get().deletePreset(row);
+                else {
+                    cart.clear();
+                    cart.addAll(presets.get(row).lines());
+                    setMode(Mode.CART);
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @Override
+    public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+        if (hasControlDown() && keyCode == 70) { // Ctrl+F
+            setFocused(searchBox);
+            searchBox.setFocused(true);
+            return true;
+        }
+        if (keyCode == 261) { // delete clears focused search
+            if (searchBox != null && searchBox.isFocused()) searchBox.setValue("");
+        }
+        if (!selectedStack.isEmpty() && (keyCode == 82 || keyCode == 85)) { // R recipes / U uses when JEI exists
+            try {
+                boolean shown = keyCode == 82
+                        ? RequesterJeiPlugin.showRecipes(selectedStack)
+                        : RequesterJeiPlugin.showUses(selectedStack);
+                if (shown) return true;
+            } catch (NoClassDefFoundError ignored) {
+                // JEI is optional.
             }
         }
         return super.keyPressed(keyCode, scanCode, modifiers);
     }
 
     @Override
-    protected void renderBg(GuiGraphics graphics, float partialTick, int mouseX, int mouseY) {
-        // Draw requester-alt.png background
-        // MC 1.21.1: blit() without RenderPipeline param
-        graphics.blit(
-                BACKGROUND.toIdentifier(),
-                leftPos,
-                topPos,
-                0,
-                0,
-                imageWidth,
-                imageHeight,
-                256,
-                256
-        );
-
-        // Draw page indicator if multiple pages
-        if (getMenu().getTotalPages() > 0) {
-            String pageText = (getMenu().getCurrentPage() + 1) + "/" + getMenu().getTotalPages();
-            int textWidth = font.width(pageText);
-            graphics.drawString(
-                    font,
-                    pageText,
-                    leftPos + (imageWidth - textWidth) / 2,
-                    topPos + imageHeight - 57,
-                    0x404040,
-                    false
-            );
+    protected void containerTick() {
+        super.containerTick();
+        String search = searchBox == null ? "" : searchBox.getValue();
+        if (!search.equals(lastPersistedSearch)) {
+            lastPersistedSearch = search;
+            if (RequesterClientData.get().searchPersistenceEnabled()) RequesterClientData.get().setPersistedSearch(search);
         }
+        refreshVisible(false);
+    }
+
+    @Override
+    protected void renderBg(GuiGraphics graphics, float partialTick, int mouseX, int mouseY) {
+        int x = leftPos, y = topPos;
+        graphics.fill(x - 2, y - 2, x + imageWidth + 2, y + imageHeight + 2, 0xFF151515);
+        graphics.fill(x, y, x + imageWidth, y + imageHeight, 0xFF303030);
+        graphics.fill(x + 4, y + 60, x + imageWidth - 4, y + imageHeight - 48, 0xFF202020);
+    }
+
+    @Override
+    public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+        renderBackground(graphics, mouseX, mouseY, partialTick);
+        super.render(graphics, mouseX, mouseY, partialTick);
+        if (mode == Mode.BROWSE) renderGrid(graphics, mouseX, mouseY); else renderRows(graphics, mouseX, mouseY);
+        renderFooter(graphics);
+        renderTooltip(graphics, mouseX, mouseY);
+        renderItemTooltip(graphics, mouseX, mouseY);
+    }
+
+    private void renderGrid(GuiGraphics graphics, int mouseX, int mouseY) {
+        int count = rows * cols;
+        int first = scrollRow * cols;
+        for (int i = 0; i < count && first + i < visible.size(); i++) {
+            int col = i % cols, row = i / cols;
+            int x = listX + col * CELL, y = listY + row * CELL;
+            RequesterItemEntry entry = visible.get(first + i);
+            boolean isSelected = entry.identity().equals(selected);
+            graphics.fill(x, y, x + 18, y + 18, isSelected ? 0xFF6E8E5A : 0xFF444444);
+            graphics.renderItem(entry.item(), x + 1, y + 1);
+            if (entry.stock() <= 0 && entry.craftable()) {
+                graphics.drawString(font, "C", x + 10, y + 1, 0x66CCFF, false);
+            }
+            String stock = RequesterAmounts.formatStock(entry.stock());
+            graphics.drawString(font, stock, x + 19 - font.width(stock), y + 11,
+                    entry.stock() > 0 ? 0xFFFFFF : 0x777777, false);
+        }
+        drawScrollbar(graphics, (visible.size() + cols - 1) / cols, scrollRow);
+        String pos = visible.size() + " " + Component.translatable("gui.logistics.requester.types").getString();
+        graphics.drawString(font, pos, leftPos + 8, listY - 10, 0xA0A0A0, false);
+    }
+
+    private void drawScrollbar(GuiGraphics graphics, int totalRows, int current) {
+        int x = leftPos + imageWidth - 10, y = listY;
+        int h = rows * CELL;
+        graphics.fill(x, y, x + 6, y + h, 0xFF181818);
+        if (totalRows > rows) {
+            int thumbH = Math.max(10, h * rows / totalRows);
+            int thumbY = y + (h - thumbH) * current / Math.max(1, totalRows - rows);
+            graphics.fill(x + 1, thumbY, x + 5, thumbY + thumbH, 0xFF909090);
+        }
+    }
+
+    private void renderRows(GuiGraphics graphics, int mouseX, int mouseY) {
+        List<String> lines = switch (mode) {
+            case CART -> cartLines();
+            case ORDERS -> orderLines();
+            case PREVIEW -> previewLines();
+            case PRESETS -> presetLines();
+            case HISTORY -> historyLines();
+            case BROWSE -> List.of();
+        };
+        int maxRows = Math.max(1, rows * CELL / 12);
+        for (int i = 0; i < maxRows && rowScroll + i < lines.size(); i++) {
+            String line = lines.get(rowScroll + i);
+            graphics.drawString(font, line, listX, listY + i * 12, 0xE0E0E0, false);
+        }
+        drawScrollbar(graphics, lines.size(), rowScroll);
+    }
+
+    private List<String> cartLines() {
+        List<String> lines = new ArrayList<>();
+        if (cart.isEmpty()) lines.add(Component.translatable("gui.logistics.requester.cart_empty").getString());
+        for (RequesterClientData.CartLine line : cart) {
+            lines.add(line.amount() + " × " + line.item().getHoverName().getString() + "  (click +amount, right-click remove)");
+        }
+        return lines;
+    }
+
+    private List<String> orderLines() {
+        List<String> lines = new ArrayList<>();
+        if (orders == null || orders.rows().isEmpty()) {
+            lines.add(Component.translatable("gui.logistics.requester.no_orders").getString());
+            return lines;
+        }
+        for (SyncOrderMonitorPacket.Row row : orders.rows()) {
+            long remaining = Math.max(0, row.ordered() - row.delivered());
+            String id = row.orderId() == null ? "unknown" : row.orderId().toString().substring(0, 8);
+            String state = row.state() == null || row.state().isEmpty() ? "unknown" : row.state();
+            String time = row.createdAt() <= 0 ? "" : "  " + ((System.currentTimeMillis() - row.createdAt()) / 1000) + "s";
+            lines.add(id + "  " + row.item().getHoverName().getString() + "  ordered " + row.ordered()
+                    + " delivered " + row.delivered() + " remaining " + remaining + "  " + state + time);
+        }
+        return lines;
+    }
+
+    private List<String> previewLines() {
+        List<String> lines = new ArrayList<>();
+        if (preview == null) {
+            lines.add(Component.translatable("gui.logistics.requester.preview_empty").getString());
+            return lines;
+        }
+        lines.add(preview.target().getHoverName().getString() + " × " + preview.requested()
+                + (preview.canFulfill() ? " — possible" : " — not currently possible"));
+        lines.add("stock " + preview.targetStock() + ", craft " + preview.craftNeeded()
+                + (preview.capacityLimited() ? ", capacity limited" : "")
+                + (preview.cycleDetected() ? ", recipe cycle" : "")
+                + (preview.truncated() ? ", preview truncated" : ""));
+        for (CraftPreviewResultPacket.Line line : preview.lines()) {
+            lines.add(" ".repeat(Math.min(12, line.depth() * 2)) + line.item().getHoverName().getString()
+                    + " required " + line.required() + ", stock " + line.stockUsed()
+                    + ", craft " + line.craftAmount() + (line.missing() > 0 ? ", missing " + line.missing() : ""));
+        }
+        return lines;
+    }
+
+    private List<String> presetLines() {
+        List<String> lines = new ArrayList<>();
+        List<RequesterClientData.Preset> presets = RequesterClientData.get().presets();
+        if (presets.isEmpty()) lines.add("No presets. Build a cart and save it.");
+        for (RequesterClientData.Preset preset : presets) {
+            lines.add(preset.name() + " — " + preset.lines().size() + " lines (click load, right-click delete)");
+        }
+        return lines;
+    }
+
+    private List<String> historyLines() {
+        List<String> lines = new ArrayList<>();
+        List<RequesterClientData.HistoryLine> history = RequesterClientData.get().history();
+        if (history.isEmpty()) lines.add("No local order history.");
+        for (RequesterClientData.HistoryLine line : history) {
+            lines.add(line.amount() + " × " + line.item().getHoverName().getString() + " (click cart, right-click delete)");
+        }
+        return lines;
+    }
+
+    private void renderFooter(GuiGraphics graphics) {
+        int y = topPos + imageHeight - 58;
+        String selection = selectedStack.isEmpty() ? "No selection" : selectedStack.getHoverName().getString();
+        graphics.drawString(font, selection, leftPos + 6, y, 0xFFFFFF, false);
+        RequesterItemEntry entry = selected == null ? null : getMenu().syncState().get(selected);
+        if (entry != null) {
+            String stock = "stock " + entry.stock() + (entry.craftable() ? "  craftable" : "");
+            graphics.drawString(font, stock, leftPos + 150, y, 0xA0A0A0, false);
+            String stackText = RequesterAmounts.stackText(amount(), selectedStack.getMaxStackSize());
+            graphics.drawString(font, stackText, leftPos + 370, y, 0xA0A0A0, false);
+        }
+        if (System.currentTimeMillis() - lastResultTime < 10_000 && !status.isEmpty()) {
+            graphics.drawString(font, status, leftPos + 6, y + 14, status.startsWith("ACCEPTED") ? 0x7CFC98 : 0xFF8080, false);
+        } else if (syncing) {
+            graphics.drawString(font, Component.translatable("gui.logistics.requester.updating"), leftPos + 6, y + 14, 0xAAAAAA, false);
+        }
+    }
+
+    private void renderItemTooltip(GuiGraphics graphics, int mouseX, int mouseY) {
+        if (mode != Mode.BROWSE || mouseX < listX || mouseX >= listX + cols * CELL || mouseY < listY || mouseY >= listY + rows * CELL) return;
+        int col = (int) (mouseX - listX) / CELL, row = (int) (mouseY - listY) / CELL;
+        int index = (scrollRow + row) * cols + col;
+        if (index < visible.size()) {
+            RequesterItemEntry entry = visible.get(index);
+            List<Component> tooltip = new ArrayList<>();
+            tooltip.add(entry.item().getHoverName());
+            tooltip.add(Component.literal("Stock: " + entry.stock()));
+            if (entry.craftable()) tooltip.add(Component.literal("Craftable"));
+            graphics.renderComponentTooltip(font, tooltip, mouseX, mouseY);
+        }
+    }
+
+    public Rect2i jeiDropArea() {
+        return new Rect2i(listX, listY, cols * CELL, rows * CELL);
+    }
+
+    public void acceptJeiItem(ItemStack stack) {
+        if (stack.isEmpty()) return;
+        RequesterItemIdentity id = RequesterItemIdentity.of(stack);
+        if (getMenu().syncState().get(id) != null) {
+            selected = id;
+            selectedStack = stack.copy();
+            mode = Mode.BROWSE;
+            updateRequestButton();
+        } else {
+            searchBox.setValue(net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(stack.getItem()).toString());
+            mode = Mode.BROWSE;
+        }
+    }
+
+    public void handleInventorySync(SyncRequesterInventoryPacket packet) {
+        var result = getMenu().applySync(packet);
+        if (result == RequesterInventorySyncState.Result.RESYNC_NEEDED) refresh();
+        else if (result == RequesterInventorySyncState.Result.APPLIED) syncing = false;
+    }
+
+    /** Backward-compatible receiver name used by loader client wiring. */
+    public void applySync(SyncRequesterInventoryPacket packet) {
+        handleInventorySync(packet);
+    }
+
+    public void handleOrders(SyncOrderMonitorPacket packet) {
+        if (packet.containerId() == getMenu().containerId) this.orders = packet;
+    }
+
+    public void handleOrderResult(RequesterOrderResultPacket packet) {
+        if (packet.containerId() != getMenu().containerId) return;
+        StringBuilder builder = new StringBuilder();
+        for (RequesterOrderResultPacket.LineResult result : packet.results()) {
+            if (!builder.isEmpty()) builder.append("; ");
+            builder.append(result.status()).append(' ').append(result.amount()).append('×')
+                    .append(result.item().getHoverName().getString());
+            if ("ACCEPTED".equals(result.status())) RequesterClientData.get().recordOrder(result.item(), result.amount());
+        }
+        status = builder.toString();
+        lastResultTime = System.currentTimeMillis();
+    }
+
+    public void handlePreview(CraftPreviewResultPacket packet) {
+        if (packet.containerId() == getMenu().containerId) this.preview = packet;
     }
 
     @Override
     protected void renderLabels(GuiGraphics graphics, int mouseX, int mouseY) {
-        // Title is rendered by texture, no need for text overlay
-        // Amount label
-        Component amountLabel = Component.translatable("gui.logistics.requester.amount");
-        graphics.drawString(font, amountLabel, 8, imageHeight - 52, 0x404040, false);
-    }
-
-    @Override
-    public void render(@NotNull GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-        super.render(graphics, mouseX, mouseY, partialTick);
-
-        // Render item tooltips
-        for (NetworkItemButton button : itemButtons) {
-            if (button.isHoveredOrFocused() && !button.getItem().isEmpty()) {
-                graphics.renderTooltip(this.font, button.getItem(), mouseX, mouseY);
-                break;
-            }
-        }
+        graphics.drawString(font, title, 8, 8, 0xFFFFFF, false);
     }
 }

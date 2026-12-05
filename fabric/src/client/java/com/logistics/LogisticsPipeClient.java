@@ -3,10 +3,13 @@ package com.logistics;
 import com.logistics.core.bootstrap.ClientDomainBootstrap;
 import com.logistics.pipe.item.MarkingFluidItem;
 import com.logistics.pipe.network.packet.SyncGatewayScreenPacket;
+import com.logistics.pipe.network.packet.CraftPreviewResultPacket;
+import com.logistics.pipe.network.packet.RequesterOrderResultPacket;
 import com.logistics.pipe.network.packet.SyncOrderMonitorPacket;
 import com.logistics.pipe.network.packet.SyncRequesterInventoryPacket;
 import com.logistics.pipe.render.PipeBlockEntityRenderer;
 import com.logistics.pipe.screen.ItemFilterScreen;
+import com.logistics.pipe.screen.RequesterClientPackets;
 import com.logistics.pipe.screen.RequesterScreen;
 import com.logistics.core.DebugLog;
 import net.fabricmc.fabric.api.blockrenderlayer.v1.BlockRenderLayerMap;
@@ -100,9 +103,16 @@ public final class LogisticsPipeClient implements ClientDomainBootstrap {
                 if (ClientScreenCompat.currentScreen()
                         instanceof com.logistics.pipe.screen.OrderMonitorScreen monitorScreen) {
                     monitorScreen.applySync(packet);
+                } else {
+                    RequesterClientPackets.handleOrders(packet);
                 }
             });
         });
+
+        ClientPlayNetworking.registerGlobalReceiver(RequesterOrderResultPacket.TYPE, (packet, context) ->
+            context.client().execute(() -> RequesterClientPackets.handleOrderResult(packet)));
+        ClientPlayNetworking.registerGlobalReceiver(CraftPreviewResultPacket.TYPE, (packet, context) ->
+            context.client().execute(() -> RequesterClientPackets.handlePreviewResult(packet)));
 
         // Sync requester inventory from server
         ClientPlayNetworking.registerGlobalReceiver(SyncRequesterInventoryPacket.TYPE, (packet, context) -> {

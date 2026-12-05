@@ -21,7 +21,24 @@ public record OrderSnapshot(
         long reserved,
         List<BlockPos> providers,
         BlockPos requester,
-        List<IItemKey> missing) {
+        List<IItemKey> missing,
+        String state,
+        long createdAt,
+        long updatedAt) {
+
+    public OrderSnapshot(
+            UUID orderId,
+            IItemKey item,
+            long queued,
+            long inTransit,
+            long delivered,
+            long reserved,
+            List<BlockPos> providers,
+            BlockPos requester,
+            List<IItemKey> missing) {
+        this(orderId, item, queued, inTransit, delivered, reserved, providers, requester, missing,
+                "", 0L, 0L);
+    }
 
     public OrderSnapshot {
         providers = List.copyOf(providers);
@@ -42,6 +59,7 @@ public record OrderSnapshot(
         if (queued > 0 && inTransit > 0) return "processing";
         if (inTransit > 0) return "in_transit";
         if (queued > 0) return missing.isEmpty() ? "waiting" : "missing_ingredients";
+        if (!state.isEmpty()) return state;
         return delivered > 0 ? "delivering" : "unknown";
     }
 }

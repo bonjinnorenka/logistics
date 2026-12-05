@@ -44,6 +44,7 @@ public final class PipeMenuValidity {
     public static boolean stillValid(@Nullable PipeBlockEntity pipeEntity, Player player) {
         return pipeEntity != null
                 && !pipeEntity.isRemoved()
+                && pipeEntity.getLevel() == player.level()
                 && isWithinReach(player, pipeEntity.getBlockPos());
     }
 

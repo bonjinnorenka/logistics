@@ -10,6 +10,11 @@ import com.logistics.pipe.network.packet.ClickFluidSupplierGaugePacket;
 import com.logistics.pipe.network.packet.OpenChassisSlotPacket;
 import com.logistics.pipe.network.packet.GatewayActionPacket;
 import com.logistics.pipe.network.packet.RequestItemPacket;
+import com.logistics.pipe.network.packet.RefreshRequesterInventoryPacket;
+import com.logistics.pipe.network.packet.RequestBatchOrderPacket;
+import com.logistics.pipe.network.packet.RequestCraftPreviewPacket;
+import com.logistics.pipe.network.packet.CraftPreviewResultPacket;
+import com.logistics.pipe.network.packet.RequesterOrderResultPacket;
 import com.logistics.pipe.network.packet.SetFluidSupplierPacket;
 import com.logistics.pipe.network.packet.SetSatelliteIdPacket;
 import com.logistics.pipe.network.packet.SyncGatewayScreenPacket;
@@ -28,6 +33,16 @@ public final class FabricPacketRegistration {
         // Serverbound packets
         PayloadTypeRegistry.playC2S().register(RequestItemPacket.TYPE, RequestItemPacket.CODEC);
         ServerPlayNetworking.registerGlobalReceiver(RequestItemPacket.TYPE,
+                (packet, context) -> context.server().execute(() -> packet.handle(context.player())));
+
+        PayloadTypeRegistry.playC2S().register(RefreshRequesterInventoryPacket.TYPE, RefreshRequesterInventoryPacket.CODEC);
+        ServerPlayNetworking.registerGlobalReceiver(RefreshRequesterInventoryPacket.TYPE,
+                (packet, context) -> context.server().execute(() -> packet.handle(context.player())));
+        PayloadTypeRegistry.playC2S().register(RequestBatchOrderPacket.TYPE, RequestBatchOrderPacket.CODEC);
+        ServerPlayNetworking.registerGlobalReceiver(RequestBatchOrderPacket.TYPE,
+                (packet, context) -> context.server().execute(() -> packet.handle(context.player())));
+        PayloadTypeRegistry.playC2S().register(RequestCraftPreviewPacket.TYPE, RequestCraftPreviewPacket.CODEC);
+        ServerPlayNetworking.registerGlobalReceiver(RequestCraftPreviewPacket.TYPE,
                 (packet, context) -> context.server().execute(() -> packet.handle(context.player())));
 
         PayloadTypeRegistry.playC2S().register(SetSatelliteIdPacket.TYPE, SetSatelliteIdPacket.CODEC);
@@ -60,6 +75,8 @@ public final class FabricPacketRegistration {
         PayloadTypeRegistry.playS2C().register(SyncRequesterInventoryPacket.TYPE, SyncRequesterInventoryPacket.CODEC);
         PayloadTypeRegistry.playS2C().register(SyncGatewayScreenPacket.TYPE, SyncGatewayScreenPacket.CODEC);
         PayloadTypeRegistry.playS2C().register(SyncOrderMonitorPacket.TYPE, SyncOrderMonitorPacket.CODEC);
+        PayloadTypeRegistry.playS2C().register(RequesterOrderResultPacket.TYPE, RequesterOrderResultPacket.CODEC);
+        PayloadTypeRegistry.playS2C().register(CraftPreviewResultPacket.TYPE, CraftPreviewResultPacket.CODEC);
         PayloadTypeRegistry.playS2C().register(
                 SyncFabricatorOutputsPacket.TYPE, SyncFabricatorOutputsPacket.CODEC);
         PayloadTypeRegistry.playS2C().register(
