@@ -9,7 +9,7 @@ Phase 6 の修正（回収数量・ペア解除の安全確認・在庫一覧・
 | --- | --- |
 | ファイル名 | `logistics-0.1.0-rc2.jar` |
 | リポジトリ内のパス | `neoforge/build/libs/logistics-0.1.0-rc2.jar` |
-| SHA-256 | `6168faf8cfc6727cae9a6ca75a1933e589a599ebb02b7a0f52e4330f5cedbdd5` |
+| SHA-256 | `145b5806747b0599bae5a705b121d62e669f707124bff769116883d09438bda2` |
 | MOD バージョン | `0.1.0-rc2`（`neoforge.mods.toml` の `version`） |
 | Minecraft | 1.21.1（対応範囲 1.21〜1.21.2） |
 | NeoForge | 21.1.228 以上 |
@@ -18,7 +18,10 @@ Phase 6 の修正（回収数量・ペア解除の安全確認・在庫一覧・
 
 
 RC2 は RC1 の配布物に、ゲートウェイ画面が素手右クリックで開かない不具合の修正と、GUI 付き物流パイプの
-素手右クリック操作を加えたものです。さらに NeoForge クライアントへ Hub/Edge Gateway の Screen 登録を追加し、実機で GUI が開かない問題を修正しています。レンチ操作も従来どおり使えます。取得しやすい単体コピーは
+素手右クリック操作を加えたものです。さらに NeoForge クライアントへ Hub/Edge Gateway の Screen 登録を追加し、
+クライアント側メニューへ初回同期で実座標を伝えるようにしました。これにより、ペア設定・注文・補充・解決・
+回収の全操作が、サーバー側の距離・メニュー・座標検証を通ります。Edge GUI のペア入力欄と接続状態表示の
+重なりも修正しています。レンチ操作も従来どおり使えます。取得しやすい単体コピーは
 `~/exp/work/rc1-acceptance/distribution/logistics-0.1.0-rc2.jar` と `~/exp/work/logistics-0.1.0-rc2.jar`
 に置いてあります（ディレクトリ名は既存環境との互換のため rc1 のまま）。
 
@@ -62,8 +65,9 @@ RC2 は RC1 の配布物に、ゲートウェイ画面が素手右クリック�
 
 | 検証 | 結果 |
 | --- | --- |
-| `:neoforge:runGameTestServer` | 429 / 429 成功（素手 GUI、レンチ互換、ブロック設置非競合を含む） |
+| `:neoforge:runGameTestServer` | 429 / 429 成功（素手 GUI、レンチ互換、ブロック設置非競合、原点以外でのクライアント同期〜サーバー適用、座標・距離検証拒否を含む） |
 | NeoForge クライアント Screen 登録テスト | 成功（vanilla の client screen registry に全パイプ MenuType の factory があることを確認） |
+| Gateway クライアント同期・操作パケット単体テスト | 5 / 5 成功（初期同期前は操作を送らず、同期後は Hub/Edge の全操作が実座標を指すことを確認） |
 | `:neoforge:build` | 成功（NeoForge 単体テストを含む） |
 | Fabric / NeoForge のゲームテストソース | コンパイル成功 |
 | `:common:test` | 2660 件中 12 件失敗（すべて既知の `BuiltInRegistries` 初期化順フレーク。対象テストは個別実行で成功）、1 件スキップ |
@@ -108,10 +112,10 @@ RC2 は RC1 の配布物に、ゲートウェイ画面が素手右クリック�
 
 ## ビルド記録
 
-- ソースのコミット: `61848a516`
-- ファイルサイズ: 4,348,959 バイト
+- ソースのコミット: `05393ab1d`
+- ファイルサイズ: 4,351,402 バイト
 - ビルドコマンド: `MOD_VERSION=0.1.0-rc2 ./gradlew :neoforge:build -x :common:test`
-- SHA-256: `6168faf8cfc6727cae9a6ca75a1933e589a599ebb02b7a0f52e4330f5cedbdd5`
+- SHA-256: `145b5806747b0599bae5a705b121d62e669f707124bff769116883d09438bda2`
   （下記コマンドで再計算できる）
 
 ```bash
