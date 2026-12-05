@@ -3387,10 +3387,9 @@ public class RemoteGatewayGameTestBody {
 
     /** Right-clicking either gateway with an empty main hand must open its menu through the real use path. */
     public static void testEmptyHandInteractionOpensGatewayMenusAndPairs(GameTestHelper context) {
-        BlockPos hubPos = new BlockPos(0, Y, 0);
-        BlockPos edgePos = new BlockPos(4, Y, 0);
-        placeHub(context, hubPos);
-        placeEdge(context, edgePos);
+        BlockPos hubPos = new BlockPos(3, Y, 0);
+        BlockPos edgePos = new BlockPos(6, Y, 0);
+        placeOrderChain(context, 16);
 
         whenGatewaysReady(context, hubPos, edgePos, () -> {
             ServerPlayer player = GameTestPlayers.connectedPlayer(context, net.minecraft.world.level.GameType.SURVIVAL);
@@ -3444,12 +3443,68 @@ public class RemoteGatewayGameTestBody {
                         "the edge screen action should set the pair id");
                 context.assertTrue(gatewayAt(context, hubPos).isLinked(),
                         "the two screen-configured gateways should link");
-                player.closeContainer();
-            } finally {
+
+                var hub = (com.logistics.pipe.remote.entity.HubGatewayBlockEntity) gatewayAt(context, hubPos);
+                var edge = (com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity) gatewayAt(context, edgePos);
+                whenStocked(context, hub, Items.DIAMOND, () -> {
+                    try {
+                        ItemStack diamond = new ItemStack(Items.DIAMOND);
+                        int ordersBefore = hub.orderBook().all().size();
+                        GatewayActionPacket.order(edgeClientMenu.pos(), diamond, 4).handle(player);
+                        context.assertTrue("gui.logistics.gateway.result.order_placed"
+                                        .equals(snapshotOf(edgeServerMenu).status().messageKey()),
+                                "the synced order packet should reach the edge action, message was "
+                                        + snapshotOf(edgeServerMenu).status().messageKey());
+                        context.assertTrue(hub.orderBook().all().size() == ordersBefore + 1,
+                                "the synced order packet should add exactly one order");
+
+                        ItemStack iron = new ItemStack(Items.IRON_INGOT);
+                        var ironKey = com.logistics.core.lib.storage.ItemStorageLookup.of(iron);
+                        GatewayActionPacket.setRestock(edgeClientMenu.pos(), iron, 8).handle(player);
+                        context.assertTrue(edge.restock().find(ironKey) != null
+                                        && edge.restock().find(ironKey).effectiveTarget() == 8,
+                                "the synced restock packet should store the target");
+                        context.assertTrue("gui.logistics.gateway.result.restock_set"
+                                        .equals(snapshotOf(edgeServerMenu).status().messageKey()),
+                                "the restock result should be available for display");
+
+                        boolean restockEnabled = edge.restock().isEnabled();
+                        GatewayActionPacket.toggleRestock(edgeClientMenu.pos()).handle(player);
+                        context.assertTrue(edge.restock().isEnabled() != restockEnabled,
+                                "the synced toggle packet should change the restock state");
+
+                        UUID restockRequest = UUID.randomUUID();
+                        context.assertTrue(edge.restock().beginOrder(ironKey, restockRequest),
+                                "the restock rule should accept a stuck request for the resolve test");
+                        GatewayActionPacket.resolveOrder(edgeClientMenu.pos(), iron).handle(player);
+                        context.assertTrue(edge.restock().find(ironKey).requestId() == null,
+                                "the synced resolve packet should clear the stuck request");
+                        context.assertTrue("gui.logistics.gateway.result.order_cleared"
+                                        .equals(snapshotOf(edgeServerMenu).status().messageKey()),
+                                "the resolve result should be available for display");
+
+                        GatewayActionPacket.removeRestock(edgeClientMenu.pos(), iron).handle(player);
+                        context.assertTrue(edge.restock().find(ironKey) == null,
+                                "the synced removal packet should remove the restock rule");
+
+                        edge.acceptFromHub(new ItemStack(Items.COPPER_INGOT, 3));
+                        GatewayActionPacket.collect(edgeClientMenu.pos()).handle(player);
+                        context.assertTrue(countInInventory(player, Items.COPPER_INGOT) == 3,
+                                "the synced collect packet should move the received copper");
+                        context.assertTrue("gui.logistics.gateway.result.collected"
+                                        .equals(snapshotOf(edgeServerMenu).status().messageKey()),
+                                "the collect result should be available for display");
+                    } finally {
+                        GameTestPlayers.disconnect(player);
+                        unregister(context, hubPos, edgePos);
+                    }
+                    context.succeed();
+                });
+            } catch (RuntimeException e) {
                 GameTestPlayers.disconnect(player);
                 unregister(context, hubPos, edgePos);
+                throw e;
             }
-            context.succeed();
         });
     }
 
