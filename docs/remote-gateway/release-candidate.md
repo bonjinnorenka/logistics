@@ -1,4 +1,4 @@
-# Remote Gateway v2 Release Candidate（0.1.0-rc5）
+# Remote Gateway v2 Release Candidate（0.1.0-rc6）
 
 Remote Gateway v2 の透過的遠隔物流アクセスを検証するための NeoForge 用リリース候補です。正式リリースではありません。PR #1 は未マージのままです。
 
@@ -6,10 +6,10 @@ Remote Gateway v2 の透過的遠隔物流アクセスを検証するための N
 
 | 項目 | 値 |
 | --- | --- |
-| ファイル名 | `logistics-0.1.0-rc5.jar` |
-| リポジトリ内のパス | `neoforge/build/libs/logistics-0.1.0-rc5.jar` |
-| 取得用コピー | `~/exp/work/logistics-0.1.0-rc5.jar`、`~/exp/work/rc1-acceptance/distribution/logistics-0.1.0-rc5.jar` |
-| SHA-256 | `7de17f40f4162b202f0b8823c330bc4434982184d9520c727bc9d42e9a6ab3de` |
+| ファイル名 | `logistics-0.1.0-rc6.jar` |
+| リポジトリ内のパス | `neoforge/build/libs/logistics-0.1.0-rc6.jar` |
+| 取得用コピー | `~/exp/work/logistics-0.1.0-rc6.jar`、`~/exp/work/rc1-acceptance/distribution/logistics-0.1.0-rc6.jar` |
+| SHA-256 | `f6c0b947740fb744e1e85d4c4069f7264fc53799d374d04d397dbdb67d1f9f2a` |
 | Minecraft | 1.21.1 |
 | NeoForge | 21.1.228 以上 |
 
@@ -23,7 +23,7 @@ Edge は倉庫ではなく中央物流網のアクセスポイントです。ペ
 
 | 検証 | 結果 |
 | --- | --- |
-| NeoForge GameTest | 440 / 440 成功 |
+| NeoForge GameTest | 446 / 446 成功 |
 | NeoForge unit tests | 成功 |
 | Fabric / NeoForge GameTest sources | コンパイル成功 |
 | `spotlessCheck` | 成功 |
@@ -43,6 +43,13 @@ RC5 サーバーに Mekanism 10.7.19.85 / Mekanism Generators 10.7.19.85 を併�
 
 Mekanism 側では機械の side configuration が必要です。試験では北向き Crusher の西面を入力、東面を出力に設定しました。これは Gateway 固有の制限ではなく、Mekanism 機械通常の設定です。
 
+## RC6 の追加内容
+
+- P1-A/P1-B の修正に加え、読み取り専用の Order Monitor を追加しました。物流パイプへ右クリックすると、そのネットワークの注文数量、配送済み数量、未配送数量、予約、輸送中数量、材料不足、遠隔注文の Hub/Edge バッファ状況を同期表示します。
+- 満杯配送先で拒否された遠隔貨物について、一時的な経路欠落時に注文を放棄せず Edge 側 custody へ戻す回復経路を強化しました。Edge に既に到着済みの中央由来品は、再発行された同一品注文で重複発注せず再利用します。
+- Fabric GameTest は 449 件中 448 件まで確認できた実行もありますが、最終実行では remote-gateway 系のタイミング依存テストが残っています。NeoForge 446/446 は成功しています。Fabric の flaky/残存不良は未解決の既知制限として明示し、成功とは報告しません。
+- Order Monitor の実クライアント GUI 目視確認は未実施です。テクスチャは 16x16 PNG として生成済みです。
+
 ## 既知の制限・手動確認
 
 - サーバー再起動については、Gateway 経由注文の dispatched/queued 残量を元の注文 ID で復元し、GameTest で貨物の二重発注・消失がないことを確認しました。なお物流ネットワーク全体の任意注文を永続化する上流コア全体の一般機構ではなく、Remote Gateway の注文経路を対象にした復元です。
@@ -51,10 +58,10 @@ Mekanism 側では機械の side configuration が必要です。試験では北
 
 ## ビルド記録
 
-- ビルドコマンド: `MOD_VERSION=0.1.0-rc5 ./gradlew :neoforge:build -x :common:test`
-- ファイルサイズ: 4,367,266 bytes
-- SHA-256: `7de17f40f4162b202f0b8823c330bc4434982184d9520c727bc9d42e9a6ab3de`
+- ビルドコマンド: `MOD_VERSION=0.1.0-rc6 ./gradlew :neoforge:build -x :common:test`
+- ファイルサイズ: 4,392,204 bytes
+- SHA-256: `f6c0b947740fb744e1e85d4c4069f7264fc53799d374d04d397dbdb67d1f9f2a`
 
 ```bash
-sha256sum logistics-0.1.0-rc5.jar
+sha256sum logistics-0.1.0-rc6.jar
 ```
