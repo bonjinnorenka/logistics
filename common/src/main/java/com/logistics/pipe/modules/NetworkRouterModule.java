@@ -82,8 +82,18 @@ public class NetworkRouterModule implements Module, RoutingModule {
         if (network == null) return RoutePlan.pass();
 
         if (item.getDestination() == null) {
-            if (!network.consumeEnergy(RF_PER_ROUTE)) return RoutePlan.drop();
+            if (!network.consumeEnergy(RF_PER_ROUTE)) {
+                // Power loss is backpressure, not a reason to destroy or spill cargo that was
+                // already committed to the pipe network. Keep it inside the pipe graph and retry.
+                return holdInNetwork(ctx, item, options);
+            }
             if (!assignDestination(ctx, network, item, null)) {
+                // A network with a gateway fallback sink can be temporarily full or disconnected.
+                // Cargo already extracted into that network must wait for the fallback endpoint
+                // instead of being dropped merely because no ordinary sink currently has room.
+                if (network.hasFallbackSinks() || item.isFallbackSinkDelivery()) {
+                    return holdInNetwork(ctx, item, options);
+                }
                 NetDbg.out("[NetworkRouter @ {}] No sink or order found for {}, dropping",
                         ctx.pos(), item.getStack().getItem());
                 return RoutePlan.drop();
@@ -135,7 +145,31 @@ public class NetworkRouterModule implements Module, RoutingModule {
             if (retry != null && options.contains(retry)) return RoutePlan.reroute(retry);
             Deliveries.abandon(network, item);
         }
+        if (network.hasFallbackSinks() || item.isFallbackSinkDelivery()) {
+            return holdInNetwork(ctx, item, options);
+        }
         return RoutePlan.drop();
+    }
+
+    /**
+     * Keep already injected cargo inside the pipe graph while routing is temporarily impossible.
+     * Prefer another pipe over an inventory face; if the only way back is the source inventory,
+     * using it is still safe backpressure because the item simply returns where it came from.
+     */
+    private static RoutePlan holdInNetwork(PipeContext ctx, TravelingItem item, List<Direction> options) {
+        Direction reverse = item.getDirection().getOpposite();
+        if (options.contains(reverse) && ctx.isNeighborPipe(reverse)) {
+            return RoutePlan.reroute(reverse);
+        }
+        for (Direction direction : options) {
+            if (ctx.isNeighborPipe(direction)) {
+                return RoutePlan.reroute(direction);
+            }
+        }
+        if (options.contains(reverse)) {
+            return RoutePlan.reroute(reverse);
+        }
+        return RoutePlan.pass();
     }
 
     /**
@@ -210,7 +244,8 @@ public class NetworkRouterModule implements Module, RoutingModule {
     private static Direction fallbackSinkFace(PipeContext ctx, TravelingItem item, List<Direction> options) {
         for (Direction direction : options) {
             if (ctx.world().getBlockEntity(ctx.pos().relative(direction)) instanceof NetworkSinkHandler handler
-                    && handler.acceptsNetworkSink(ctx.pos(), item.getStack())) {
+                    && handler.acceptsNetworkSink(ctx.pos(), item.getStack())
+                    && handler.hasRoomForNetworkSink(ctx.pos(), item.getStack())) {
                 return direction;
             }
         }

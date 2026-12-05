@@ -79,6 +79,11 @@ public final class RemoteGatewayV2GameTestRegistration {
         RemoteGatewayV2GameTestBody.testRemoteCargoRefusedByFullDestinationIsRetriedWithoutLoss(context);
     }
 
+    @GameTest(template = "empty", batch = "remotegatewayv2", timeoutTicks = 700)
+    public static void testUnroutedCargoSurvivesPowerLossInTransit(GameTestHelper context) {
+        RemoteGatewayV2GameTestBody.testUnroutedCargoSurvivesPowerLossInTransit(context);
+    }
+
     @GameTest(template = "empty", batch = "remotegatewayv2", timeoutTicks = 500)
     public static void testExtractorOverflowWaitsForCentralRoomAndPower(GameTestHelper context) {
         RemoteGatewayV2GameTestBody.testExtractorOverflowWaitsForCentralRoomAndPower(context);

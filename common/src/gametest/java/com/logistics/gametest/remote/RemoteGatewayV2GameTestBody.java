@@ -3,6 +3,7 @@ package com.logistics.gametest.remote;
 import com.logistics.LogisticsPipe;
 import com.logistics.core.lib.energy.IEnergyStorage;
 import com.logistics.core.lib.pipe.PipeContext;
+import com.logistics.core.lib.pipe.TravelingItem;
 import com.logistics.core.lib.pipe.Module;
 import com.logistics.pipe.block.PipeBlock;
 import com.logistics.pipe.block.entity.PipeBlockEntity;
@@ -18,6 +19,7 @@ import com.logistics.pipe.remote.entity.AbstractGatewayBlockEntity;
 import com.logistics.pipe.remote.entity.EdgeGatewayBlockEntity;
 import com.logistics.pipe.remote.entity.HubGatewayBlockEntity;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.CompoundTag;
@@ -778,6 +780,83 @@ public final class RemoteGatewayV2GameTestBody {
                         }), () -> "central provider never dispatched the requested diamonds")));
     }
 
+
+    /**
+     * Regression: cargo already inside the edge pipe network must survive a routing-power outage.
+     * Power loss is backpressure, not permission to spill in-flight cargo onto the ground.
+     */
+    public static void testUnroutedCargoSurvivesPowerLossInTransit(GameTestHelper context) {
+        placeCorePair(context);
+        addCentralSink(context);
+        addEdgeExtractor(context, Items.IRON_INGOT, 0);
+        BlockPos centralSinkChest = new BlockPos(2, Y, 2);
+        BlockPos edgePower = EDGE_PIPE.above();
+
+        context.runAfterDelay(4, () -> {
+            HubGatewayBlockEntity hub = (HubGatewayBlockEntity) context.getBlockEntity(HUB);
+            EdgeGatewayBlockEntity edge = (EdgeGatewayBlockEntity) context.getBlockEntity(EDGE);
+            hub.setPairId(pairId(context));
+            edge.setPairId(pairId(context));
+
+            poll(context, new int[]{0}, () -> {
+                PipeNetwork branch = networkAt(context, EDGE_PIPE);
+                return branch != null && branch.hasFallbackSinks()
+                        && hub.counterpart() != null && edge.counterpart() != null;
+            }, () -> {
+                IEnergyStorage energy = ((PowerJunctionBlockEntity) context.getBlockEntity(edgePower))
+                        .networkEnergyStorage();
+                energy.extract(PowerJunctionBlockEntity.CAPACITY, false);
+
+                PipeBlockEntity pipe = (PipeBlockEntity) context.getBlockEntity(EDGE_PIPE);
+                TravelingItem cargo = new TravelingItem(
+                        new ItemStack(Items.IRON_INGOT, 8), Direction.EAST, 0.1f);
+                if (!pipe.forceAddItem(cargo, Direction.WEST)) {
+                    context.fail("the edge pipe rejected the in-flight regression cargo");
+                    return;
+                }
+
+                context.runAfterDelay(45, () -> {
+                    if (count(context, centralSinkChest, Items.IRON_INGOT) != 0) {
+                        context.fail("cargo reached the centre before routing power was restored");
+                        return;
+                    }
+                    try {
+                        context.assertItemEntityNotPresent(Items.IRON_INGOT);
+                    } catch (AssertionError e) {
+                        context.fail("in-flight cargo was dropped during the power outage: " + e.getMessage());
+                        return;
+                    }
+
+                    energy.insert(PowerJunctionBlockEntity.CAPACITY, false);
+                    context.runAfterDelay(80, () -> {
+                        PipeBlockEntity edgePipe = (PipeBlockEntity) context.getBlockEntity(EDGE_PIPE);
+                        PipeBlockEntity extractorPipe = (PipeBlockEntity) context.getBlockEntity(new BlockPos(8, Y, 0));
+                        EdgeGatewayBlockEntity edgeNow = (EdgeGatewayBlockEntity) context.getBlockEntity(EDGE);
+                        long edgePipeItems = edgePipe.getTravelingItems().stream().mapToLong(i -> i.getStack().getCount()).sum();
+                        long extractorPipeItems = extractorPipe.getTravelingItems().stream().mapToLong(i -> i.getStack().getCount()).sum();
+                        long accounted = edgePipeItems + extractorPipeItems + edgeNow.getSendQueue().totalItems()
+                                + count(context, new BlockPos(9, Y, 0), Items.IRON_INGOT)
+                                + count(context, centralSinkChest, Items.IRON_INGOT);
+                        try {
+                            context.assertItemEntityNotPresent(Items.IRON_INGOT);
+                        } catch (AssertionError e) {
+                            context.fail("in-flight cargo became a loose item during power loss/recovery: " + e.getMessage());
+                            return;
+                        }
+                        if (accounted != 8) {
+                            context.fail("power recovery duplicated or lost in-flight cargo: accounted=" + accounted
+                                    + ", edgePipe=" + edgePipeItems + ", extractorPipe=" + extractorPipeItems
+                                    + ", edgeSend=" + edgeNow.getSendQueue().totalItems()
+                                    + ", sourceChest=" + count(context, new BlockPos(9, Y, 0), Items.IRON_INGOT)
+                                    + ", centralSink=" + count(context, centralSinkChest, Items.IRON_INGOT));
+                            return;
+                        }
+                        finish(context);
+                    });
+                });
+            }, () -> "the linked edge network never registered its gateway fallback sink");
+        });
+    }
 
     /**
      * A11: ordinary extractor overflow is held in gateway buffers while the centre has no room,

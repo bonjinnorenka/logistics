@@ -597,7 +597,16 @@ public final class PipeRuntime {
         }
 
         BlockPos sink = network.findSinkWithRoomFor(item.getStack(), here, here);
-        if (sink == null) return false;
+        if (sink == null) {
+            // Gateway fallback cargo has no ordinary destination on the edge network. When the
+            // fallback gateway is temporarily full, keep the remainder inside the pipe graph so
+            // backpressure does not become an unintended drop.
+            if (!item.isFallbackSinkDelivery()) return false;
+            Direction refusedTowardNoSink = item.getDirection();
+            item.resetTtl();
+            ctx.blockEntity().forceAddItem(item, refusedTowardNoSink);
+            return true;
+        }
 
         Direction refusedToward = item.getDirection();
         Deliveries.abandon(network, item);
