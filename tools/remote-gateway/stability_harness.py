@@ -300,19 +300,29 @@ class Harness:
         return out
 
     def audit(self, names=None):
+        """Read every physical inventory while ticks are frozen.
+
+        Each RCON block read is atomic by itself, but the world keeps moving between reads. Without
+        a freeze a stack leaving one inventory and entering another can be counted twice or missed
+        for reasons that have nothing to do with logistics correctness.
+        """
         totals = Counter()
         detail = {}
-        for name in names or AUDIT_BLOCKS:
-            pos = C[name]
-            try:
-                data = self.data(pos)
-                counts = physical_items(data)
-            except Exception as exc:
-                counts = Counter()
-                detail[name] = {"error": str(exc)}
-                continue
-            detail[name] = dict(sorted(counts.items()))
-            totals.update(counts)
+        self.cmd('tick freeze')
+        try:
+            for name in names or AUDIT_BLOCKS:
+                pos = C[name]
+                try:
+                    data = self.data(pos)
+                    counts = physical_items(data)
+                except Exception as exc:
+                    counts = Counter()
+                    detail[name] = {"error": str(exc)}
+                    continue
+                detail[name] = dict(sorted(counts.items()))
+                totals.update(counts)
+        finally:
+            self.cmd('tick unfreeze')
         return {"totals": dict(sorted(totals.items())), "blocks": detail}
 
     def wait_true(self, predicate, timeout=20, interval=0.2, label="condition"):
