@@ -60,6 +60,8 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
     private boolean stackMode;
     private String lastPersistedSearch;
     private String browserSignature;
+    private boolean orderInFlight;
+    private boolean batchInFlight;
 
     public RequesterScreen(RequesterScreenHandler handler, Inventory inventory, Component title) {
         super(handler, inventory, title);
@@ -205,11 +207,12 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
     }
 
     private void updateRequestButton() {
-        if (requestButton != null) requestButton.active = selected != null && mode == Mode.BROWSE;
+        if (requestButton != null) requestButton.active = selected != null && mode == Mode.BROWSE && !orderInFlight;
     }
 
     private void requestSelected() {
-        if (selected == null) return;
+        if (selected == null || orderInFlight) return;
+        orderInFlight = true;
         long nonce = sessionSeed + random.nextLong();
         ClientNetworking.send(new RequestItemPacket(getMenu().getPipePos(), selectedStack, amount(), getMenu().containerId, nonce));
     }
@@ -237,7 +240,8 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
     }
 
     private void submitCart() {
-        if (cart.isEmpty()) return;
+        if (cart.isEmpty() || batchInFlight) return;
+        batchInFlight = true;
         List<RequestBatchOrderPacket.Line> lines = new ArrayList<>();
         for (RequesterClientData.CartLine line : cart) lines.add(new RequestBatchOrderPacket.Line(line.item(), line.amount()));
         ClientNetworking.send(new RequestBatchOrderPacket(getMenu().containerId, getMenu().getPipePos(), random.nextLong(), lines));
@@ -562,12 +566,19 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
 
     public void handleOrderResult(RequesterOrderResultPacket packet) {
         if (packet.containerId() != getMenu().containerId) return;
+        orderInFlight = false;
+        batchInFlight = false;
         StringBuilder builder = new StringBuilder();
         for (RequesterOrderResultPacket.LineResult result : packet.results()) {
             if (!builder.isEmpty()) builder.append("; ");
             builder.append(result.status()).append(' ').append(result.amount()).append('×')
                     .append(result.item().getHoverName().getString());
-            if ("ACCEPTED".equals(result.status())) RequesterClientData.get().recordOrder(result.item(), result.amount());
+            if ("ACCEPTED".equals(result.status())) {
+                RequesterClientData.get().recordOrder(result.item(), result.amount());
+                cart.removeIf(line -> com.logistics.pipe.requester.RequesterItemIdentity.of(line.item())
+                        .equals(com.logistics.pipe.requester.RequesterItemIdentity.of(result.item()))
+                        && line.amount() == result.amount());
+            }
         }
         status = builder.toString();
         lastResultTime = System.currentTimeMillis();

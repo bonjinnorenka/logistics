@@ -1,9 +1,13 @@
 package com.logistics.pipe.screen;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonParser;
+import com.mojang.serialization.JsonOps;
 import com.google.gson.GsonBuilder;
 import com.google.gson.reflect.TypeToken;
 import com.logistics.pipe.requester.RequesterItemIdentity;
+import net.minecraft.client.Minecraft;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.Item;
@@ -245,13 +249,32 @@ public final class RequesterClientData {
         return stack != null ? encodeStack(stack) : id.itemId() + "|" + id.components().hashCode();
     }
 
+    /** Full component-aware identity. The registry-aware ItemStack codec is used whenever a world
+     * is open; the legacy hash form remains readable for older convenience files. */
     private static String encodeStack(ItemStack stack) {
+        ItemStack single = stack.copyWithCount(1);
+        if (Minecraft.getInstance().level != null) {
+            try {
+                var ops = Minecraft.getInstance().level.registryAccess().createSerializationContext(JsonOps.INSTANCE);
+                JsonElement encoded = ItemStack.CODEC.encodeStart(ops, single).result().orElse(null);
+                if (encoded != null) return encoded.toString();
+            } catch (RuntimeException ignored) {
+            }
+        }
         return BuiltInRegistries.ITEM.getKey(stack.getItem()) + "|" + stack.getComponentsPatch().hashCode();
     }
 
-    /** Decodes items still present in the registry. Component patch bytes are intentionally not
-     * persisted: two keys split by components remain separate, while removed mods safely disappear. */
+    /** Decodes items still present in the registry; entries from removed mods safely disappear. */
     private static ItemStack decodeKey(String encoded) {
+        if (encoded.startsWith("{") && Minecraft.getInstance().level != null) {
+            try {
+                var ops = Minecraft.getInstance().level.registryAccess().createSerializationContext(JsonOps.INSTANCE);
+                return ItemStack.CODEC.parse(ops, JsonParser.parseString(encoded)).result()
+                        .map(stack -> stack.copyWithCount(1)).orElse(ItemStack.EMPTY);
+            } catch (RuntimeException ignored) {
+                return ItemStack.EMPTY;
+            }
+        }
         String[] parts = encoded.split("\\|", 2);
         ResourceLocation item = ResourceLocation.tryParse(parts[0]);
         if (item == null) return ItemStack.EMPTY;

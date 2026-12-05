@@ -39,7 +39,7 @@ public class RequesterScreenHandler extends AbstractContainerMenu {
     private final RequesterInventorySyncState syncState = new RequesterInventorySyncState();
     private final LinkedHashMap<RequesterItemIdentity, RequesterItemEntry> lastServerSnapshot = new LinkedHashMap<>();
     private long serverRevision;
-    private int ticksSinceSync;
+    private int ticksSinceSync = SYNC_INTERVAL_TICKS;
     private boolean forceFullSync = true;
     private boolean initialSyncSent;
     private int ticksSinceOrderSync;
