@@ -36,6 +36,11 @@ public final class CraftingProcessSatelliteGameTestRegistration {
         CraftingProcessSatelliteGameTestBody.testParallelCraftOrdersDoNotStarveAfterSharedIngredientUse(context);
     }
 
+    @GameTest(template = "empty", batch = "craftingprocesssatellite", timeoutTicks = 420)
+    public static void testCancelledIngredientCoverageIsReordered(GameTestHelper context) {
+        CraftingProcessSatelliteGameTestBody.testCancelledIngredientCoverageIsReordered(context);
+    }
+
     @GameTest(template = "empty", batch = "craftingprocesssatellite", timeoutTicks = 520)
     public static void testProcessPipeSmeltsThroughSatelliteFedFurnace(GameTestHelper context) {
         CraftingProcessSatelliteGameTestBody.testProcessPipeSmeltsThroughSatelliteFedFurnace(context);

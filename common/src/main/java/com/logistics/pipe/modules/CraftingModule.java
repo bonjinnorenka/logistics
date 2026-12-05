@@ -333,6 +333,7 @@ public class CraftingModule implements MenuModule, TickingModule, RoutingModule,
         if (scanTicks >= SCAN_INTERVAL) {
             ctx.saveInt(this, TICKS_SCAN, 0);
             updateCrafterSupply(ctx);
+            ensureIngredientCoverage(ctx);
         }
 
         if (!isActive(ctx)) return;
@@ -349,6 +350,66 @@ public class CraftingModule implements MenuModule, TickingModule, RoutingModule,
         if (ticks >= CRAFT_INTERVAL) {
             ctx.saveInt(this, TICKS_PULSE, 0);
             performDirectCrafts(ctx, autocrafterDir);
+        }
+    }
+
+    /**
+     * Reconcile the queued work with the ingredients that are physically present or still owed
+     * to this crafter. Ingredient orders can be cancelled after a parent craft has been queued
+     * when concurrent orders temporarily exhaust the shared material pool. The queue entry must
+     * not wait forever in that case: once the network can satisfy the deficit, order exactly the
+     * missing replacement input. Amounts already physically present or still tracked as pending
+     * are deducted first, so normal in-flight work is not duplicated.
+     */
+    private void ensureIngredientCoverage(PipeContext ctx) {
+        ILogisticsNetwork network = ctx.network();
+        if (network == null) return;
+        ListTag queue = getQueue(ctx);
+        if (queue.isEmpty()) return;
+
+        int resultCount = getResultCount(ctx);
+        if (resultCount <= 0) return;
+        Direction autocrafterDir = findAutocrafterDirection(ctx);
+        if (autocrafterDir == null) return;
+        BlockPos autocrafterPos = ctx.pos().relative(autocrafterDir);
+        if (!(ctx.world().getBlockEntity(autocrafterPos) instanceof CrafterBlockEntity crafter)) return;
+
+        Map<String, Long> requiredByItem = new LinkedHashMap<>();
+        for (int qi = 0; qi < queue.size(); qi++) {
+            CompoundTag entry = queue.getCompound(qi);
+            if (entry == null) continue;
+            long remaining = NbtCompat.getLong(entry, ENTRY_AMT, 0L);
+            if (remaining <= 0) continue;
+            long batches = (remaining + resultCount - 1L) / resultCount;
+            for (Map.Entry<String, Long> ingredient : ingredientTotals(ctx, batches).entrySet()) {
+                requiredByItem.merge(ingredient.getKey(), ingredient.getValue(), Long::sum);
+            }
+        }
+
+        for (Map.Entry<String, Long> requiredEntry : requiredByItem.entrySet()) {
+            String ingredientId = requiredEntry.getKey();
+            ItemStack ingredientStack = resolveItem(ingredientId);
+            if (ingredientStack.isEmpty()) continue;
+
+            long physicalStock = 0;
+            for (int slot = 0; slot < 9; slot++) {
+                if (!ingredientId.equals(getIngredientItem(ctx, slot))) continue;
+                ItemStack inSlot = crafter.getItem(slot);
+                if (inSlot.isEmpty()) continue;
+                if (!ingredientId.equals(BuiltInRegistries.ITEM.getKey(inSlot.getItem()).toString())) continue;
+                physicalStock += inSlot.getCount();
+            }
+
+            long pending = network.getOrderedAmountFor(ctx.pos(), ingredientStack);
+            long deficit = requiredEntry.getValue() - physicalStock - pending;
+            if (deficit <= 0) continue;
+
+            IItemKey ingredientKey = ItemStorageLookup.of(ingredientStack);
+            if (!network.getMissingIngredientsAfterQueuedOrders(ingredientKey, deficit).isEmpty()) continue;
+
+            UUID replacementOrder = network.placeOrder(ingredientKey, deficit, ctx.pos());
+            NetDbg.out("[Crafter @ {}] Replacing missing ingredient coverage: {}x{} (order {})",
+                    ctx.pos(), deficit, ingredientId, replacementOrder.toString().substring(0, 8));
         }
     }
 

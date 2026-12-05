@@ -330,6 +330,59 @@ public class CraftingProcessSatelliteGameTestBody {
         });
     }
 
+    /**
+     * A queued craft whose ingredient order was cancelled after admission must not wait forever.
+     * Once raw stock exists again, the crafter reconciles physical plus pending input against the
+     * remaining queue and orders only the missing replacement coverage.
+     */
+    public static void testCancelledIngredientCoverageIsReordered(GameTestHelper context) {
+        BlockPos sourcePos = new BlockPos(0, 1, 1);
+        BlockPos providerPos = new BlockPos(1, 1, 1);
+        BlockPos craftingPos = new BlockPos(2, 1, 1);
+        BlockPos crafterPos = new BlockPos(2, 1, 0);
+        BlockPos requesterPos = new BlockPos(3, 1, 1);
+        BlockPos destPos = new BlockPos(4, 1, 1);
+
+        context.setBlock(destPos, Blocks.CHEST);
+        context.setBlock(requesterPos, LogisticsPipe.BLOCK.REQUESTER_LOGISTICS_PIPE);
+        context.setBlock(crafterPos, Blocks.CRAFTER);
+        context.setBlock(craftingPos, LogisticsPipe.BLOCK.CRAFTING_LOGISTICS_PIPE);
+        context.setBlock(sourcePos, Blocks.CHEST);
+        context.setBlock(providerPos, LogisticsPipe.BLOCK.PROVIDER_LOGISTICS_PIPE);
+        placeChargedPowerJunction(context, providerPos.above());
+        configureRecipe(context, craftingPos, Items.OAK_LOG, new int[] {0}, Items.OAK_PLANKS, 4);
+        ((ChestBlockEntity) context.getBlockEntity(sourcePos)).setItem(0, new ItemStack(Items.OAK_LOG, 1));
+
+        CraftingModule crafting = module(context, craftingPos, CraftingModule.class);
+        PipeContext pipeCtx = ctx(context, craftingPos);
+        BlockPos absCrafting = context.absolutePos(craftingPos);
+        BlockPos absRequester = context.absolutePos(requesterPos);
+        PipeNetwork network = NetworkRegistry.getOrCreateNetwork(context.getLevel(), absCrafting);
+
+        UUID inputOrder = UUID.randomUUID();
+        UUID outputOrder = UUID.randomUUID();
+        var logKey = ItemStorageLookup.of(new ItemStack(Items.OAK_LOG));
+        var planksKey = ItemStorageLookup.of(new ItemStack(Items.OAK_PLANKS));
+        network.restoreOrderState(inputOrder, logKey, 1, 0, absCrafting, FulfillmentMode.PARTIAL);
+        network.cancelOrder(inputOrder);
+        network.restoreOrderState(outputOrder, planksKey, 0, 4, absRequester, FulfillmentMode.PARTIAL);
+
+        ListTag queue = new ListTag();
+        queue.add(craftQueueEntry(absRequester, outputOrder, inputOrder, 4));
+        pipeCtx.moduleState(crafting).put("queue", queue);
+        pipeCtx.markDirtyAndSync();
+
+        context.succeedWhen(() -> {
+            int planks = count(context, destPos, Items.OAK_PLANKS);
+            ListTag liveQueue = NbtCompat.getListOrEmpty(pipeCtx.moduleState(crafting), "queue");
+            if (planks < 4 || !liveQueue.isEmpty()) {
+                throw new GameTestAssertException(
+                        "Expected cancelled ingredient coverage to be reordered, planks=" + planks
+                                + " queue=" + liveQueue.size());
+            }
+        });
+    }
+
     private static CompoundTag craftQueueEntry(BlockPos requester, UUID outputOrder, UUID inputOrder, long amount) {
         CompoundTag entry = new CompoundTag();
         entry.putString("req", requester.getX() + "," + requester.getY() + "," + requester.getZ());
