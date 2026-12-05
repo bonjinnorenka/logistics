@@ -206,11 +206,13 @@ def run(args):
         endtick=gametick(h); wall_seconds=time.time()-wall
         # Measurement is over; settle remaining committed work at high speed so a finite
         # backlog does not dominate wall time, then restore normal tick rate.
-        h.cmd('tick rate 1000'); h.clear_requester()
-        dim,x,y,z=C['supplier_pipe']; h.dim_cmd(dim,f'data remove block {x} {y} {z} LogisticsData.ModuleState.\"module.11111111-1111-1111-1111-111111111111.suppliermodule\".supplies')
-        # Settle is finite only if already-committed work can obtain its inputs. Keep feeding
-        # raw materials during the settle phase (recorded as external input) while no new
-        # requester/supplier orders are created.
+        h.cmd('tick rate 1000')
+        # Keep the requester/supplier configurations intact while draining. Removing them
+        # would strand already dispatched remote cargo without its intended terminal sink;
+        # with consumption stopped, both controllers naturally stop ordering at their targets.
+        # Settle is finite only if committed work and target-stock replenishment can obtain
+        # their inputs. Keep feeding raw materials during the settle phase (recorded as
+        # external input); consumption has stopped, so both controllers reach their targets.
         settle_end=time.time()+args.settle_seconds; settled=False
         while time.time()<settle_end:
             try:
