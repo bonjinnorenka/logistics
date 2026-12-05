@@ -12,6 +12,7 @@ import com.logistics.core.lib.network.ILogisticsNetwork;
 import com.logistics.core.lib.network.NetworkDispatchHandler;
 import com.logistics.core.lib.network.NetworkSinkHandler;
 import com.logistics.core.lib.network.ProviderCanFulfill;
+import com.logistics.core.lib.pipe.TravelingItem;
 import com.logistics.core.lib.network.IngredientChecker;
 import com.logistics.core.lib.storage.ContainerItemStorage;
 import com.logistics.core.lib.storage.IItemKey;
@@ -55,6 +56,7 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity implement
     private static final String TAG_RESTOCK = "restock";
     private static final String TAG_FORWARD = "forward";
     private static final String TAG_FORWARD_STOCK = "forwardStock";
+    private static final String TAG_INFLIGHT = "inflightForward";
 
     /** Remote supply sorts after local real stock (1) and local crafters (5). */
     private static final int PROXY_PROVIDER_PRIORITY = 9;
@@ -63,6 +65,8 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity implement
 
     private final EdgeSendQueue sendQueue = new EdgeSendQueue();
     private final RemoteForwardQueue forwardQueue = new RemoteForwardQueue();
+    /** Original requester for goods currently trusted to the branch network, keyed by delivery id. */
+    private final Map<UUID, BlockPos> inflightForwardRequests = new java.util.LinkedHashMap<>();
     private final ItemInventoryComponent forwardSlots = new ItemInventoryComponent(FORWARD_SLOTS, this::setChanged);
     private final ContainerItemStorage forwardStorage = new ContainerItemStorage(forwardSlots);
     @Nullable
@@ -407,6 +411,14 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity implement
         forwardQueue.save(forwardTag, registries);
         tag.put(TAG_FORWARD, forwardTag);
         forwardSlots.writeNbt(tag, TAG_FORWARD_STOCK, registries);
+        net.minecraft.nbt.ListTag inflight = new net.minecraft.nbt.ListTag();
+        for (Map.Entry<UUID, BlockPos> entry : inflightForwardRequests.entrySet()) {
+            CompoundTag row = new CompoundTag();
+            row.putString("order", entry.getKey().toString());
+            row.putLong("requester", entry.getValue().asLong());
+            inflight.add(row);
+        }
+        tag.put(TAG_INFLIGHT, inflight);
     }
 
     @Override
@@ -414,6 +426,16 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity implement
         super.loadLogisticsData(tag, registries);
         restock.load(tag.getCompound(TAG_RESTOCK), registries);
         forwardSlots.readNbt(tag, TAG_FORWARD_STOCK, registries);
+        inflightForwardRequests.clear();
+        for (int i = 0; i < tag.getList(TAG_INFLIGHT, CompoundTag.TAG_COMPOUND).size(); i++) {
+            CompoundTag row = tag.getList(TAG_INFLIGHT, CompoundTag.TAG_COMPOUND).getCompound(i);
+            try {
+                inflightForwardRequests.put(UUID.fromString(row.getString("order")),
+                        BlockPos.of(row.getLong("requester")));
+            } catch (IllegalArgumentException ignored) {
+                // A corrupt row must not discard the rest of the save; it only affects failure recovery.
+            }
+        }
         int forwardProblems = forwardQueue.load(tag.getCompound(TAG_FORWARD), registries);
         int problems = sendQueue.load(tag.getCompound(TAG_SEND), registries) + forwardProblems;
         if (problems > 0) {
@@ -450,6 +472,26 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity implement
     public boolean hasRoomForNetworkSink(BlockPos pipePos, ItemStack stack) {
         if (!acceptsNetworkSink(pipePos, stack)) return false;
         return externalStorage.insert(ItemStorageLookup.of(stack), stack.getCount(), true) >= stack.getCount();
+    }
+
+    /**
+     * Take refused remote-order cargo back into the forwarding store without completing or replacing
+     * its branch-network delivery. The original delivery id remains the network's in-flight id; the
+     * edge is merely holding the physical goods until they can be injected at the requester again.
+     */
+    @Override
+    public long insertNetworkSinkTraveling(BlockPos pipePos, TravelingItem item) {
+        if (!item.isRemoteOrderDelivery() || item.getDeliveryId() == null) return -1;
+        BlockPos requester = inflightForwardRequests.get(item.getDeliveryId());
+        if (requester == null) return 0;
+
+        IItemKey key = ItemStorageLookup.of(item.getStack());
+        long inserted = forwardStorage.insert(key, item.getStack().getCount(), false);
+        if (inserted <= 0) return 0;
+        forwardQueue.add(item.getDeliveryId(), key, inserted, requester);
+        forwardQueue.recordArrived(key, inserted);
+        markDirtyAndSync();
+        return inserted;
     }
 
     /** Keep the adjacent pipe registered as the network endpoint for this non-pipe fallback sink. */
@@ -631,6 +673,7 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity implement
                 forwardQueue.remove(entry.orderId());
             }
         }
+        inflightForwardRequests.keySet().removeIf(id -> !network.isOrderActive(id));
     }
 
     /** Move goods held for network promises into the edge network as targeted deliveries. */
@@ -653,8 +696,10 @@ public class EdgeGatewayBlockEntity extends AbstractGatewayBlockEntity implement
             NetworkInjection.Result result = NetworkInjection.injectTargeted(
                     serverLevel, worldPosition, targeted, promise.requester(), promise.orderId());
             if (!result.isSuccess()) continue;
+            inflightForwardRequests.put(promise.orderId(), promise.requester());
             forwardQueue.consume(promise.orderId(), result.injected());
             stack.shrink(result.injected());
+            markDirtyAndSync();
         }
     }
 

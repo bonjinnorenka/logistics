@@ -44,5 +44,10 @@ public final class RemoteGatewayV2GameTestRegistration {
     public static void testConcurrentEdgesDoNotDuplicateCentralStock(GameTestHelper context) {
         RemoteGatewayV2GameTestBody.testConcurrentEdgesDoNotDuplicateCentralStock(context);
     }
+    @GameTest(template = "empty", batch = "remotegatewayv2", timeoutTicks = 900)
+    public static void testRemoteCargoRefusedByFullDestinationIsRetriedWithoutLoss(GameTestHelper context) {
+        RemoteGatewayV2GameTestBody.testRemoteCargoRefusedByFullDestinationIsRetriedWithoutLoss(context);
+    }
+
 
 }

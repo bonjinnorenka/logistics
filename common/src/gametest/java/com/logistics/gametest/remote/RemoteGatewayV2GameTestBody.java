@@ -413,4 +413,56 @@ public final class RemoteGatewayV2GameTestBody {
         });
     }
 
+    /**
+     * A09/A10: remote cargo refused by a full requester inventory is held for a safe retry rather
+     * than echoed to the centre, dropped as a loose entity, or duplicated through a replacement order.
+     */
+    public static void testRemoteCargoRefusedByFullDestinationIsRetriedWithoutLoss(GameTestHelper context) {
+        placeCorePair(context);
+        placeConsumerChain(context, false);
+        context.runAfterDelay(2, () -> {
+            ChestBlockEntity target = chest(context, EDGE_CONSUMER_CHEST);
+            for (int slot = 0; slot < target.getContainerSize(); slot++) {
+                target.setItem(slot, new ItemStack(Items.STONE, Items.STONE.getDefaultMaxStackSize()));
+            }
+        });
+        context.runAfterDelay(3, () -> module(context, EDGE_CONSUMER_PIPE, RequesterModule.class)
+                .setRequestConfig(pipeContext(context, EDGE_CONSUMER_PIPE), 0, "minecraft:diamond", 64));
+
+        context.runAfterDelay(4, () -> linkAndStock(context, Items.DIAMOND, 64, () ->
+                poll(context, new int[]{0}, () -> count(context, CENTRAL_CHEST, Items.DIAMOND) == 0, () ->
+                        context.runAfterDelay(80, () -> {
+                            // The first attempt must have failed against the still-full chest by now.
+                            // Open room only after that failure path has genuinely been exercised.
+                            ChestBlockEntity target = chest(context, EDGE_CONSUMER_CHEST);
+                            target.clearContent();
+                            poll(context, new int[]{0}, () -> count(context, EDGE_CONSUMER_CHEST, Items.DIAMOND) >= 64, () -> {
+                                int[] stable = {0};
+                                poll(context, new int[]{0}, () -> {
+                                    int delivered = count(context, EDGE_CONSUMER_CHEST, Items.DIAMOND);
+                                    if (delivered == 64 && count(context, CENTRAL_CHEST, Items.DIAMOND) == 0) stable[0]++;
+                                    else stable[0] = 0;
+                                    return stable[0] >= 40;
+                                }, () -> {
+                                    int delivered = count(context, EDGE_CONSUMER_CHEST, Items.DIAMOND);
+                                    if (delivered != 64) {
+                                        context.fail("full-destination retry duplicated or lost remote cargo: delivered "
+                                                + delivered + ", central=" + count(context, CENTRAL_CHEST, Items.DIAMOND));
+                                        return;
+                                    }
+                                    try {
+                                        context.assertItemEntityNotPresent(Items.DIAMOND);
+                                    } catch (AssertionError e) {
+                                        context.fail("refused remote cargo was dropped as a loose entity: " + e.getMessage());
+                                        return;
+                                    }
+                                    finish(context);
+                                }, () -> "delivered remote cargo did not remain exactly conserved; delivered="
+                                        + count(context, EDGE_CONSUMER_CHEST, Items.DIAMOND)
+                                        + ", central=" + count(context, CENTRAL_CHEST, Items.DIAMOND));
+                            }, () -> "remote cargo refused by the full destination was never retried into the requester");
+                        }), () -> "central provider never dispatched the requested diamonds")));
+    }
+
+
 }

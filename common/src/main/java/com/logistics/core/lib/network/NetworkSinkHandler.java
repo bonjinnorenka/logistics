@@ -1,6 +1,7 @@
 package com.logistics.core.lib.network;
 
 import net.minecraft.core.BlockPos;
+import com.logistics.core.lib.pipe.TravelingItem;
 import net.minecraft.world.item.ItemStack;
 
 /**
@@ -16,4 +17,13 @@ public interface NetworkSinkHandler {
 
     /** Whether this block can take the whole stack right now. */
     boolean hasRoomForNetworkSink(BlockPos pipePos, ItemStack stack);
+
+    /**
+     * Take cargo arriving at the adjacent pipe while its TravelingItem metadata is still available.
+     * Return {@code -1} to use the ordinary item-storage insertion path; otherwise return the number
+     * of items consumed by this handler.
+     */
+    default long insertNetworkSinkTraveling(BlockPos pipePos, TravelingItem item) {
+        return -1;
+    }
 }

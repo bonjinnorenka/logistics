@@ -9,6 +9,7 @@ import com.logistics.core.lib.pipe.TravelingItem;
 import com.logistics.pipe.network.NetDbg;
 import com.logistics.core.lib.block.capability.PipeConnection;
 import com.logistics.core.lib.network.ILogisticsNetwork;
+import com.logistics.core.lib.network.NetworkSinkHandler;
 import com.logistics.pipe.ItemPipe;
 import com.logistics.pipe.modules.NetworkRouterModule;
 import com.logistics.core.lib.pipe.PipeContext;
@@ -483,6 +484,16 @@ public final class PipeRuntime {
         IItemStorage storage = ItemStorageLookup.find(world, targetPos, direction.getOpposite());
 
         if (storage != null) {
+            if (world.getBlockEntity(targetPos) instanceof NetworkSinkHandler networkSink) {
+                long handled = networkSink.insertNetworkSinkTraveling(pos, item);
+                if (handled >= 0) {
+                    if (handled < item.getStack().getCount()) {
+                        item.getStack().shrink((int) handled);
+                        notifyDropAndDrop(world, pos, item);
+                    }
+                    return;
+                }
+            }
             // Give modules a chance to handle insertion (e.g., slot-specific insertion into an autocrafter).
             if (ctx.hasPipe()) {
                 TravelingItem remaining = ctx.pipe().handleTransfer(ctx.pipeContext(), item, direction);
@@ -570,6 +581,21 @@ public final class PipeRuntime {
 
         // This pipe is both where the item is travelling from and the sink to skip.
         BlockPos here = ctx.pos();
+
+        // Remote-order cargo still belongs to its original delivery. Sending it to an ordinary sink
+        // or abandoning it here would make the network order a replacement while the physical stack
+        // survives, which is the duplication path. Route it back to the gateway fallback endpoint
+        // instead; the edge recognises the metadata and holds it for another targeted attempt.
+        if (item.isRemoteOrderDelivery()) {
+            BlockPos fallback = network.findFallbackSinkFor(item.getStack(), here);
+            if (fallback == null) return false;
+            Direction refusedToward = item.getDirection();
+            item.setDestination(fallback);
+            item.markFallbackSinkDelivery();
+            ctx.blockEntity().forceAddItem(item, refusedToward);
+            return true;
+        }
+
         BlockPos sink = network.findSinkWithRoomFor(item.getStack(), here, here);
         if (sink == null) return false;
 
