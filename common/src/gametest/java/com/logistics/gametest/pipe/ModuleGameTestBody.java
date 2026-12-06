@@ -4,12 +4,15 @@ import com.logistics.LogisticsPipe;
 import com.logistics.core.lib.compat.NbtCompat;
 import com.logistics.core.lib.energy.IEnergyStorage;
 import com.logistics.pipe.block.entity.PowerJunctionBlockEntity;
+import com.logistics.pipe.network.NetworkRegistry;
+import com.logistics.pipe.network.PipeNetwork;
 import com.logistics.core.lib.pipe.PipeContext;
 import com.logistics.pipe.block.PipeBlock;
 import com.logistics.pipe.block.entity.PipeBlockEntity;
 import com.logistics.pipe.modules.ItemFilterModule;
 import com.logistics.pipe.modules.MergerModule;
 import com.logistics.pipe.modules.SinkModule;
+import com.logistics.pipe.modules.SupplierModule;
 import com.logistics.pipe.ui.ChassisInventory;
 import com.logistics.core.lib.pipe.TravelingItem;
 import net.minecraft.core.BlockPos;
@@ -759,4 +762,93 @@ public class ModuleGameTestBody {
 
         context.succeed();
     }
+    // ==================== Supplier/Provider integration ====================
+
+    // The cache is NORTH of the provider and therefore scanned/extracted before the upstream chest
+    // to its SOUTH. If the order-time exclusion is lost, this layout actively circulates cache stock.
+    private static final BlockPos SUPPLIED_CACHE = new BlockPos(0, 1, 0);
+    private static final BlockPos MIXED_PROVIDER = new BlockPos(0, 1, 1);
+    private static final BlockPos UPSTREAM_CACHE = new BlockPos(0, 1, 2);
+    private static final BlockPos SUPPLIER = new BlockPos(1, 1, 0);
+    private static final BlockPos SUPPLIER_LINK = new BlockPos(1, 1, 1);
+
+    private static long countInChest(GameTestHelper context, BlockPos pos, net.minecraft.world.item.Item item) {
+        ChestBlockEntity chest = context.getBlockEntity(pos, ChestBlockEntity.class);
+        long count = 0;
+        for (int slot = 0; slot < chest.getContainerSize(); slot++) {
+            ItemStack stack = chest.getItem(slot);
+            if (stack.is(item)) count += stack.getCount();
+        }
+        return count;
+    }
+
+    /**
+     * Real-server regression for Supplier self-replenishment: the Provider can reach both the chest
+     * being stocked and an upstream chest. The cache already holds 32 diamonds and the Supplier asks
+     * for 64, so exactly 32 must move upstream → cache. The cache is on the Provider's earlier NORTH
+     * face; without end-to-end forbidden-source propagation it is extracted first and the order loops.
+     */
+    public static void testSupplierDoesNotReplenishFromItsOwnInventory(GameTestHelper context) {
+        context.setBlock(SUPPLIED_CACHE, Blocks.CHEST);
+        context.setBlock(UPSTREAM_CACHE, Blocks.CHEST);
+        context.setBlock(MIXED_PROVIDER, LogisticsPipe.BLOCK.PROVIDER_LOGISTICS_PIPE);
+        context.setBlock(SUPPLIER, LogisticsPipe.BLOCK.SUPPLIER_LOGISTICS_PIPE);
+        context.setBlock(SUPPLIER_LINK, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        placeChargedPowerJunction(context, SUPPLIER_LINK.above());
+
+        context.getBlockEntity(SUPPLIED_CACHE, ChestBlockEntity.class)
+                .setItem(0, new ItemStack(Items.DIAMOND, 32));
+        context.getBlockEntity(UPSTREAM_CACHE, ChestBlockEntity.class)
+                .setItem(0, new ItemStack(Items.DIAMOND, 32));
+
+        context.runAfterDelay(5, () -> {
+            PipeBlockEntity supplierPipe = context.getBlockEntity(SUPPLIER, PipeBlockEntity.class);
+            if (!(supplierPipe.getBlockState().getBlock() instanceof PipeBlock pipeBlock)) {
+                context.fail("Supplier pipe missing at " + SUPPLIER);
+                return;
+            }
+            SupplierModule supplier = pipeBlock.getPipe().getModule(SupplierModule.class, supplierPipe);
+            if (supplier == null) {
+                context.fail("Supplier pipe does not compose a SupplierModule");
+                return;
+            }
+            supplier.setSupplyConfig(supplierPipe.createContext(), 0, "minecraft:diamond", 64);
+        });
+
+        context.succeedWhen(() -> {
+            long cache = countInChest(context, SUPPLIED_CACHE, Items.DIAMOND);
+            long upstream = countInChest(context, UPSTREAM_CACHE, Items.DIAMOND);
+            if (cache != 64 || upstream != 0) {
+                throw context.assertionException(
+                        "waiting for 32 upstream diamonds to reach the cache; cache=" + cache + ", upstream=" + upstream);
+            }
+            long inPipes = 0;
+            for (BlockPos pipePos : List.of(MIXED_PROVIDER, SUPPLIER, SUPPLIER_LINK)) {
+                PipeBlockEntity pipe = context.getBlockEntity(pipePos, PipeBlockEntity.class);
+                for (TravelingItem traveling : pipe.getTravelingItems()) {
+                    if (traveling.getStack().is(Items.DIAMOND)) inPipes += traveling.getStack().getCount();
+                }
+            }
+            AABB testArea = new AABB(context.absolutePos(MIXED_PROVIDER)).inflate(4.0);
+            long dropped = context.getLevel()
+                    .getEntitiesOfClass(ItemEntity.class, testArea, entity -> entity.getItem().is(Items.DIAMOND))
+                    .stream()
+                    .mapToLong(entity -> entity.getItem().getCount())
+                    .sum();
+            long total = cache + upstream + inPipes + dropped;
+            if (total != 64) {
+                throw context.assertionException("diamond total changed: " + total
+                        + " (cache=" + cache + ", upstream=" + upstream + ", pipes=" + inPipes + ", dropped=" + dropped + ")");
+            }
+            PipeNetwork network = NetworkRegistry.getNetwork(context.getLevel(), context.absolutePos(SUPPLIER));
+            if (network == null) {
+                throw context.assertionException("supplier network missing");
+            }
+            long pending = network.getOrderedAmountFor(context.absolutePos(SUPPLIER), new ItemStack(Items.DIAMOND));
+            if (pending != 0) {
+                throw context.assertionException("supplier still has " + pending + " diamonds pending after delivery");
+            }
+        });
+    }
+
 }

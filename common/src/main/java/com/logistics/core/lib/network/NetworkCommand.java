@@ -4,6 +4,7 @@ import com.logistics.core.lib.storage.IItemKey;
 import net.minecraft.core.BlockPos;
 
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -34,7 +35,8 @@ public sealed interface NetworkCommand
             BlockPos requester,
             IItemKey item,
             long amount,
-            UUID deliveryId) implements NetworkCommand {}
+            UUID deliveryId,
+            Set<BlockPos> forbiddenSourceInventories) implements NetworkCommand {}
 
     /**
      * Insert a set of ingredients directly into the input buffer of the crafter at {@code crafter}.

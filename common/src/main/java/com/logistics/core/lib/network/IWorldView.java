@@ -8,6 +8,7 @@ import net.minecraft.world.level.material.Fluid;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -61,6 +62,12 @@ public interface IWorldView {
      * @return actual amount dispatched (0 if provider could not fulfill)
      */
     long dispatch(BlockPos provider, BlockPos requester, IItemKey item, long amount, UUID deliveryId);
+
+    /** Dispatch with source inventories the order must not use. */
+    default long dispatch(BlockPos provider, BlockPos requester, IItemKey item, long amount, UUID deliveryId,
+            Set<BlockPos> forbiddenSourceInventories) {
+        return dispatch(provider, requester, item, amount, deliveryId);
+    }
 
     /**
      * Ask the provider pipe at {@code provider} to extract and dispatch fluid to {@code requester} —
