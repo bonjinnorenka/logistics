@@ -10,13 +10,14 @@ import java.util.Map;
 
 /** Client-side revisioned requester inventory state with stale/gap detection. */
 public final class RequesterInventorySyncState {
-    public enum Result { APPLIED, STALE, RESYNC_NEEDED }
+    public enum Result { APPLIED, RECEIVING, STALE, RESYNC_NEEDED }
 
     private final LinkedHashMap<RequesterItemIdentity, RequesterItemEntry> entries = new LinkedHashMap<>();
     private final LinkedHashMap<RequesterItemIdentity, RequesterItemEntry> pendingFull = new LinkedHashMap<>();
     private long revision = -1;
     private long pendingRevision = -1;
     private int expectedChunk;
+    private int expectedChunkCount;
 
     public long revision() { return revision; }
 
@@ -42,6 +43,7 @@ public final class RequesterInventorySyncState {
             pendingFull.clear();
             pendingRevision = -1;
             expectedChunk = 0;
+            expectedChunkCount = 0;
             return Result.RESYNC_NEEDED;
         }
         if (packet.chunkIndex() == 0) {
@@ -49,11 +51,14 @@ public final class RequesterInventorySyncState {
             pendingFull.clear();
             pendingRevision = packet.revision();
             expectedChunk = 0;
+            expectedChunkCount = packet.chunkCount();
         }
-        if (pendingRevision != packet.revision() || packet.chunkIndex() != expectedChunk) {
+        if (pendingRevision != packet.revision() || packet.chunkIndex() != expectedChunk
+                || packet.chunkCount() != expectedChunkCount) {
             pendingFull.clear();
             pendingRevision = -1;
             expectedChunk = 0;
+            expectedChunkCount = 0;
             return Result.RESYNC_NEEDED;
         }
         for (SyncRequesterInventoryPacket.Entry entry : packet.entries()) {
@@ -61,13 +66,14 @@ public final class RequesterInventorySyncState {
                     new RequesterItemEntry(entry.item(), entry.stock(), entry.craftable()));
         }
         expectedChunk++;
-        if (packet.chunkIndex() + 1 < packet.chunkCount()) return Result.APPLIED;
+        if (packet.chunkIndex() + 1 < packet.chunkCount()) return Result.RECEIVING;
         entries.clear();
         entries.putAll(pendingFull);
         pendingFull.clear();
         revision = packet.revision();
         pendingRevision = -1;
         expectedChunk = 0;
+        expectedChunkCount = 0;
         return Result.APPLIED;
     }
 

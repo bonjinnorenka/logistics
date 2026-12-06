@@ -76,7 +76,8 @@ public final class CraftPreviewPlanner {
                     l.minDepth == Integer.MAX_VALUE ? 0 : l.minDepth, l.craftable));
         }
         boolean uncertain = flags[0] || flags[1] || flags[2] || flags[3];
-        return new Result(target, amount, stock, Math.max(0, amount - stock), ok,
+        long effectiveTargetStock = Math.max(0L, stock - initialClaims.getOrDefault(target, 0L));
+        return new Result(target, amount, effectiveTargetStock, Math.max(0, amount - effectiveTargetStock), ok,
                 flags[0], flags[1], flags[2], uncertain, List.copyOf(out));
     }
 

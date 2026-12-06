@@ -158,5 +158,12 @@
   "gui.logistics.requester.save": "保存",
   "gui.logistics.requester.title": "アイテムを注文",
   "gui.logistics.requester.preview_unknown": "%s × %s — 不明。注文時に再判定",
-  "gui.logistics.requester.batch_too_large": "カートが%s行を超えています"
+  "gui.logistics.requester.batch_too_large": "カートが%s行を超えています",
+  "gui.logistics.requester.more": "その他",
+  "gui.logistics.requester.presets_button": "プリセット",
+  "gui.logistics.requester.content": "必要材料",
+  "gui.logistics.requester.recipe_registered": "レシピ登録あり",
+  "gui.logistics.requester.recipe_not_registered": "レシピ未登録",
+  "gui.logistics.requester.preview_calculating": "プレビュー計算中…",
+  "gui.logistics.requester.preview_timeout": "プレビュー結果不明（タイムアウト）"
 }

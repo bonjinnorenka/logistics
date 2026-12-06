@@ -80,4 +80,21 @@ class TerminalOrderSnapshotTest extends MinecraftTestEnvironment {
         assertEquals(0, terminal.undelivered());
     }
 
+    @Test
+    void terminalMetadataDoesNotGrowWithCompletedOrderCount() {
+        NetworkController controller = new NetworkController();
+        BlockPos provider = new BlockPos(0, 0, 0);
+        BlockPos requester = new BlockPos(1, 0, 0);
+        IItemKey diamond = new TestItemKey(Items.DIAMOND);
+        for (int i = 0; i < 120; i++) {
+            controller.registerSupply(provider, Map.of(diamond, 1L), 1);
+            UUID id = controller.placeOrder(diamond, 1, requester);
+            assertNotNull(controller.nextDispatchable());
+            controller.recordDispatched(id, 1);
+            controller.notifyDelivery(id, requester, diamond, 1);
+        }
+        assertEquals(100, controller.terminalOrderCountForTesting());
+        assertEquals(0, controller.terminalMetadataEntriesForTesting());
+    }
+
 }

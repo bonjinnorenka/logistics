@@ -41,7 +41,7 @@ class RequesterInventorySyncStateTest extends MinecraftTestEnvironment {
     void staleOrInvalidFullSnapshotIsNotCompleted() {
         RequesterInventorySyncState state = new RequesterInventorySyncState();
         ItemStack iron = new ItemStack(Items.IRON_INGOT);
-        assertEquals(RequesterInventorySyncState.Result.APPLIED, state.apply(packet(2, 0, 2, true,
+        assertEquals(RequesterInventorySyncState.Result.RECEIVING, state.apply(packet(2, 0, 2, true,
                 List.of(new SyncRequesterInventoryPacket.Entry(iron, 10, false)), List.of())));
         assertNull(state.get(RequesterItemIdentity.of(iron)));
         assertEquals(RequesterInventorySyncState.Result.APPLIED, state.apply(packet(2, 1, 2, true,
@@ -51,6 +51,16 @@ class RequesterInventorySyncStateTest extends MinecraftTestEnvironment {
                 List.of(new SyncRequesterInventoryPacket.Entry(iron, 99, false)), List.of())));
         assertEquals(10, state.get(RequesterItemIdentity.of(iron)).stock());
         assertEquals(RequesterInventorySyncState.Result.RESYNC_NEEDED, state.apply(packet(3, 0, 0, true, List.of(), List.of())));
+    }
+
+    @Test
+    void inconsistentChunkCountRestartsResync() {
+        RequesterInventorySyncState state = new RequesterInventorySyncState();
+        ItemStack iron = new ItemStack(Items.IRON_INGOT);
+        assertEquals(RequesterInventorySyncState.Result.RECEIVING, state.apply(packet(2, 0, 2, true,
+                List.of(new SyncRequesterInventoryPacket.Entry(iron, 10, false)), List.of())));
+        assertEquals(RequesterInventorySyncState.Result.RESYNC_NEEDED, state.apply(packet(2, 1, 3, true,
+                List.of(new SyncRequesterInventoryPacket.Entry(iron, 10, false)), List.of())));
     }
 
     private SyncRequesterInventoryPacket packet(long revision, int chunk, int chunks, boolean full,

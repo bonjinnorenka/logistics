@@ -640,7 +640,8 @@ public class NetworkController implements PlanningView {
         // Released against the order, not the requester: two concurrent orders for the same item to
         // the same requester would otherwise resolve whichever the map iterated over first.
         reservationManager.releaseInFlight(orderId, tracked.item(), resolved);
-        if (!orderQueue.containsKey(orderId) && !inTransitOrders.containsKey(orderId)) {
+        boolean terminal = !orderQueue.containsKey(orderId) && !inTransitOrders.containsKey(orderId);
+        if (terminal) {
             long requested = originalOrderAmounts.getOrDefault(orderId, 0L);
             long deliveredTotal = deliveredForOrder.getOrDefault(orderId, 0L);
             long failedTotal = failedForOrder.getOrDefault(orderId, 0L);
@@ -657,7 +658,7 @@ public class NetworkController implements PlanningView {
             // otherwise deduct from the provider's effective supply for the rest of the session.
             reservationManager.releaseByOrder(orderId);
         }
-        orderUpdatedAt.put(orderId, System.currentTimeMillis());
+        if (!terminal) orderUpdatedAt.put(orderId, System.currentTimeMillis());
         return released;
     }
 
@@ -1007,7 +1008,7 @@ public class NetworkController implements PlanningView {
                     reservationManager.providersForOrder(id),
                     basis.requester(),
                     missing,
-                    "",
+                    includeMissing || queued == 0 ? "" : "unknown",
                     orderCreatedAt.getOrDefault(id, 0L),
                     orderUpdatedAt.getOrDefault(id, 0L),
                     originalOrderAmounts.getOrDefault(id, queued + transit + deliveredForOrder.getOrDefault(id, 0L)),
@@ -1139,6 +1140,9 @@ public class NetworkController implements PlanningView {
         for (OrderSnapshot terminal : other.terminalOrders.values()) {
             terminalOrders.putIfAbsent(terminal.orderId(), terminal);
         }
+        while (terminalOrders.size() > 100) {
+            terminalOrders.remove(terminalOrders.keySet().iterator().next());
+        }
 
         // Merge provider checks
         providerChecks.putAll(other.providerChecks);
@@ -1148,6 +1152,18 @@ public class NetworkController implements PlanningView {
 
         // Merge crafter snapshots
         crafterSnapshots.putAll(other.crafterSnapshots);
+    }
+
+
+    // Package-private diagnostic used by regression tests to prove terminal metadata is bounded.
+    int terminalMetadataEntriesForTesting() {
+        return orderUpdatedAt.size() + orderCreatedAt.size() + originalOrderAmounts.size()
+                + deliveredForOrder.size() + failedForOrder.size() + interruptedForOrder.size()
+                + terminalItems.size() + terminalRequesters.size();
+    }
+
+    int terminalOrderCountForTesting() {
+        return terminalOrders.size();
     }
 
     // ===== Helpers =====

@@ -733,5 +733,12 @@
   "gui.logistics.requester.save": "Save",
   "gui.logistics.requester.title": "Request items",
   "gui.logistics.requester.preview_unknown": "%s × %s — uncertain; verify at order time",
-  "gui.logistics.requester.batch_too_large": "Batch exceeds %s lines"
+  "gui.logistics.requester.batch_too_large": "Batch exceeds %s lines",
+  "gui.logistics.requester.more": "More",
+  "gui.logistics.requester.presets_button": "Presets",
+  "gui.logistics.requester.content": "Required materials",
+  "gui.logistics.requester.recipe_registered": "recipe registered",
+  "gui.logistics.requester.recipe_not_registered": "no recipe",
+  "gui.logistics.requester.preview_calculating": "Calculating preview…",
+  "gui.logistics.requester.preview_timeout": "Preview result unknown (timeout)"
 }

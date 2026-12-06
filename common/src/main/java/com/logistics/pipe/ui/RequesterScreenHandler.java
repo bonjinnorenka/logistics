@@ -1,9 +1,7 @@
 package com.logistics.pipe.ui;
 
 import com.logistics.LogisticsPipe;
-import com.logistics.core.lib.network.SupplyCapability;
 import com.logistics.core.lib.platform.ServerNetworking;
-import com.logistics.core.lib.storage.IItemKey;
 import com.logistics.pipe.block.entity.PipeBlockEntity;
 import com.logistics.pipe.network.NetworkRegistry;
 import com.logistics.pipe.network.packet.SyncOrderMonitorPacket;
@@ -200,6 +198,14 @@ public class RequesterScreenHandler extends AbstractContainerMenu {
         forceFullSync = false;
     }
 
+
+    public void invalidateSupplySnapshotCache() {
+        var network = NetworkRegistry.getOrCreateNetwork(pipeEntity.getLevel(), pipePos);
+        if (network instanceof com.logistics.pipe.network.PipeNetwork pipeNetwork) {
+            SUPPLY_SNAPSHOT_CACHE.remove(pipeNetwork.getId());
+        }
+    }
+
     private LinkedHashMap<RequesterItemIdentity, RequesterItemEntry> serverSnapshot() {
         LinkedHashMap<RequesterItemIdentity, RequesterItemEntry> result = new LinkedHashMap<>();
         var network = NetworkRegistry.getOrCreateNetwork(pipeEntity.getLevel(), pipePos);
@@ -211,6 +217,7 @@ public class RequesterScreenHandler extends AbstractContainerMenu {
                 return new LinkedHashMap<>(cached.snapshot());
             }
             result = buildServerSnapshot(network);
+            if (SUPPLY_SNAPSHOT_CACHE.size() >= 64) SUPPLY_SNAPSHOT_CACHE.clear();
             SUPPLY_SNAPSHOT_CACHE.put(pipeNetwork.getId(), new CachedSupplySnapshot(gameTime, new LinkedHashMap<>(result)));
             return result;
         }
@@ -220,16 +227,9 @@ public class RequesterScreenHandler extends AbstractContainerMenu {
     private LinkedHashMap<RequesterItemIdentity, RequesterItemEntry> buildServerSnapshot(
             com.logistics.core.lib.network.ILogisticsNetwork network) {
         LinkedHashMap<RequesterItemIdentity, RequesterItemEntry> result = new LinkedHashMap<>();
-        ArrayList<Map.Entry<IItemKey, SupplyCapability>> sorted = new ArrayList<>(network.getSupplyCapabilities().entrySet());
-        sorted.sort((a, b) -> {
-            var as = a.getKey().toStack(1);
-            var bs = b.getKey().toStack(1);
-            int byItem = net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(as.getItem())
-                    .compareTo(net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(bs.getItem()));
-            if (byItem != 0) return byItem;
-            return Integer.compare(as.getComponentsPatch().hashCode(), bs.getComponentsPatch().hashCode());
-        });
-        for (var entry : sorted) {
+        // The client owns user-selected sorting; server-side ordering only duplicated an
+        // expensive O(n log n) scan for every large network snapshot.
+        for (var entry : network.getSupplyCapabilities().entrySet()) {
             ItemStack stack = entry.getKey().toStack(1);
             result.put(RequesterItemIdentity.of(stack), new RequesterItemEntry(
                     stack, entry.getValue().stock(), entry.getValue().craftable()));

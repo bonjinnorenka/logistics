@@ -67,6 +67,11 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
     private long orderSentAt;
     private long batchSentAt;
     private List<RequesterClientData.CartLine> pendingBatchLines = List.of();
+    private boolean batchOutcomeUnknown;
+    private long previewNonce;
+    private long previewRequestedAt;
+    private ItemStack previewTarget = ItemStack.EMPTY;
+    private int previewAmount;
     private boolean popupOpen;
     private int contentBottom;
 
@@ -123,11 +128,11 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         int leftX = x + 12;
         int leftWidth = 82;
         popupOpen = popupOpen && imageWidth >= 330;
-        addRenderableWidget(Button.builder(Component.literal("Popup"), b -> { popupOpen = !popupOpen; init(minecraft, width, height); })
+        addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.more"), b -> { popupOpen = !popupOpen; init(minecraft, width, height); })
                 .bounds(leftX, bottomY, leftWidth, 16).build());
         addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.filter." + filter.name().toLowerCase(Locale.ROOT)),
                         b -> cycleFilter()).bounds(leftX, bottomY + 22, leftWidth, 16).build());
-        addRenderableWidget(Button.builder(Component.literal("Content"), b -> previewSelected())
+        addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.content"), b -> previewSelected())
                 .bounds(leftX, bottomY + 44, leftWidth, 16).build());
         addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.refresh"),
                 b -> refresh()).bounds(leftX, bottomY + 66, leftWidth, 16).build());
@@ -166,7 +171,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
                 b -> { stackMode = !stackMode; init(minecraft, width, height); })
                 .bounds(centerX + 106, quickY, 28, 16).build());
 
-        addRenderableWidget(Button.builder(Component.literal("Disk"), b -> setMode(Mode.PRESETS))
+        addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.presets_button"), b -> setMode(Mode.PRESETS))
                 .bounds(rightX + 8, bottomY, rightWidth - 16, 16).build());
         requestButton = addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.request"),
                 b -> requestSelected()).bounds(rightX, bottomY + 62, rightWidth, 22).build());
@@ -280,13 +285,13 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
     }
 
     private void addCart() {
-        if (selected == null) return;
+        if (selected == null || batchInFlight) return;
         cart.add(new RequesterClientData.CartLine(selectedStack.copy(), amount()));
         cart = new ArrayList<>(RequesterClientData.aggregate(cart));
     }
 
     private void submitCart() {
-        if (cart.isEmpty() || batchInFlight) return;
+        if (cart.isEmpty() || batchInFlight || batchOutcomeUnknown) return;
         if (cart.size() > RequestBatchOrderPacket.MAX_LINES) {
             status = tr("gui.logistics.requester.batch_too_large", RequestBatchOrderPacket.MAX_LINES);
             lastResultTime = System.currentTimeMillis();
@@ -350,6 +355,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
     }
 
     private boolean handleRowClick(int row, int button) {
+        if (batchInFlight && (mode == Mode.CART || mode == Mode.HISTORY || mode == Mode.PRESETS)) return true;
         if (mode == Mode.CART && row >= 0 && row < cart.size()) {
             if (button == 1) cart.remove(row);
             else {
@@ -427,10 +433,12 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         }
         if (batchInFlight && now - batchSentAt > 8_000) {
             batchInFlight = false;
+            batchOutcomeUnknown = true;
             pendingBatchLines = List.of();
             status = "UNKNOWN_RESULT";
             lastResultTime = now;
         }
+        if (batchOutcomeUnknown && cart.isEmpty()) batchOutcomeUnknown = false;
         String search = searchBox == null ? "" : searchBox.getValue();
         if (!search.equals(lastPersistedSearch)) {
             lastPersistedSearch = search;
@@ -483,14 +491,35 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
             int x = listX + col * CELL, y = listY + row * CELL;
             RequesterItemEntry entry = visible.get(first + i);
             boolean isSelected = entry.identity().equals(selected);
-            graphics.fill(x, y, x + 18, y + 18, isSelected ? 0xFF6E8E5A : 0xFF444444);
             graphics.renderItem(entry.item(), x + 1, y + 1);
+            if (isSelected) {
+                graphics.fill(x - 1, y - 1, x + 19, y + 1, 0xFF111111);
+                graphics.fill(x - 1, y + 18, x + 19, y + 20, 0xFF111111);
+                graphics.fill(x - 1, y - 1, x + 1, y + 20, 0xFF111111);
+                graphics.fill(x + 18, y - 1, x + 20, y + 20, 0xFF111111);
+                graphics.fill(x, y, x + 18, y + 1, 0xFFFFFFFF);
+                graphics.fill(x, y + 17, x + 18, y + 18, 0xFFFFFFFF);
+                graphics.fill(x, y, x + 1, y + 18, 0xFFFFFFFF);
+                graphics.fill(x + 17, y, x + 18, y + 18, 0xFFFFFFFF);
+            }
+            graphics.pose().pushPose();
+            graphics.pose().translate(0, 0, 200);
             if (entry.stock() <= 0 && entry.craftable()) {
-                graphics.drawString(font, "C", x + 10, y + 1, 0x66CCFF, false);
+                graphics.drawString(font, "C", x + 10, y + 1, 0x66CCFF, true);
             }
             String stock = RequesterAmounts.formatStock(entry.stock());
-            graphics.drawString(font, stock, x + 19 - font.width(stock), y + 11,
-                    entry.stock() > 0 ? 0xFFFFFF : 0x777777, false);
+            int stockWidth = font.width(stock);
+            if (stockWidth <= 19) {
+                graphics.drawString(font, stock, x + 19 - stockWidth, y + 11,
+                        entry.stock() > 0 ? 0xFFFFFF : 0x777777, true);
+            } else {
+                float scale = 19.0f / stockWidth;
+                graphics.pose().translate(x + 19, y + 18, 0);
+                graphics.pose().scale(scale, scale, 1.0f);
+                graphics.drawString(font, stock, -stockWidth, -8,
+                        entry.stock() > 0 ? 0xFFFFFF : 0x777777, true);
+            }
+            graphics.pose().popPose();
         }
         drawScrollbar(graphics, (visible.size() + cols - 1) / cols, scrollRow);
         String pos = visible.size() + " " + Component.translatable("gui.logistics.requester.types").getString();
@@ -560,7 +589,12 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
     private List<String> previewLines() {
         List<String> lines = new ArrayList<>();
         if (preview == null) {
-            lines.add(Component.translatable("gui.logistics.requester.preview_empty").getString());
+            if (previewRequestedAt > 0) {
+                boolean timeout = System.currentTimeMillis() - previewRequestedAt > 5_000;
+                lines.add(tr(timeout ? "gui.logistics.requester.preview_timeout" : "gui.logistics.requester.preview_calculating"));
+            } else {
+                lines.add(Component.translatable("gui.logistics.requester.preview_empty").getString());
+            }
             return lines;
         }
         lines.add(tr(preview.uncertain() ? "gui.logistics.requester.preview_unknown" : preview.canFulfill() ? "gui.logistics.requester.preview_possible" : "gui.logistics.requester.preview_impossible",
@@ -605,6 +639,15 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
             graphics.renderItem(selectedStack, slotX + 6, slotY + 6);
             graphics.renderItemDecorations(font, selectedStack, slotX + 6, slotY + 6);
         }
+        int infoX = leftPos + Math.max(102, (imageWidth - 150) / 2) + 25;
+        int infoWidth = Math.min(125, leftPos + imageWidth - 128 - infoX - 8);
+        String name = selectedStack.isEmpty() ? tr("gui.logistics.requester.no_selection") : selectedStack.getHoverName().getString();
+        graphics.drawString(font, font.plainSubstrByWidth(name, Math.max(40, infoWidth)), infoX, bottomY + 3, 0x333333, false);
+        RequesterItemEntry selectedEntry = selected == null ? null : getMenu().syncState().get(selected);
+        String stock = selectedEntry == null ? "-" : String.format("%,d", selectedEntry.stock());
+        String recipe = selectedEntry != null && selectedEntry.craftable()
+                ? tr("gui.logistics.requester.recipe_registered") : tr("gui.logistics.requester.recipe_not_registered");
+        graphics.drawString(font, font.plainSubstrByWidth(stock + " / " + recipe, Math.max(40, infoWidth)), infoX, bottomY + 13, 0x555555, false);
 
     }
 
@@ -667,6 +710,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         if (single) orderInFlight = false;
         if (batch) {
             batchInFlight = false;
+            batchOutcomeUnknown = false;
             for (RequesterOrderResultPacket.LineResult result : packet.results()) {
                 if (!"ACCEPTED".equals(result.status())) continue;
                 for (RequesterClientData.CartLine sentLine : pendingBatchLines) {
@@ -684,6 +728,14 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
             if (!builder.isEmpty()) builder.append("; ");
             builder.append(result.status()).append(' ').append(result.amount()).append('×')
                     .append(result.item().getHoverName().getString());
+            if (!result.missing().isEmpty()) {
+                builder.append(" missing ");
+                for (int i = 0; i < result.missing().size(); i++) {
+                    if (i > 0) builder.append(", ");
+                    var missing = result.missing().get(i);
+                    builder.append(missing.amount()).append('×').append(missing.item().getHoverName().getString());
+                }
+            }
             if ("ACCEPTED".equals(result.status())) {
                 RequesterClientData.get().recordOrder(result.item(), result.amount());
             }
@@ -693,7 +745,9 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
     }
 
     public void handlePreview(CraftPreviewResultPacket packet) {
-        if (packet.containerId() == getMenu().containerId) this.preview = packet;
+        if (packet.containerId() != getMenu().containerId || packet.nonce() != previewNonce) return;
+        if (!ItemStack.isSameItemSameComponents(packet.target(), previewTarget) || packet.requested() != previewAmount) return;
+        this.preview = packet;
     }
 
     @Override

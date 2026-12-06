@@ -119,6 +119,19 @@ class CraftPreviewPlannerTest extends MinecraftTestEnvironment {
         assertTrue(unmodelled.previewCraft(plank, 4).uncertain());
     }
 
+    @Test
+    void pipeNetworkPreviewUsesQueuedOrderOccupationAndEffectiveTargetStock() {
+        PipeNetwork network = new PipeNetwork(java.util.UUID.randomUUID());
+        IItemKey log = new TestItemKey(Items.OAK_LOG);
+        network.registerSupply(PROVIDER, Map.of(log, 1L), 1);
+        network.placeOrder(log, 1, new BlockPos(50, 0, 0));
+
+        CraftPreviewPlanner.Result preview = network.previewCraft(log, 1);
+        assertEquals(0, preview.targetStock());
+        assertEquals(1, preview.craftNeeded());
+        assertFalse(preview.canFulfill());
+    }
+
     private void assertValidationMatchesPreview(NetworkController controller, IItemKey item, long amount) {
         boolean orderCanFulfill = controller.getMissingIngredientsAfterQueuedOrders(item, amount).isEmpty();
         CraftPreviewPlanner.Result preview = controller.previewCraft(item, amount);

@@ -35,6 +35,7 @@ public record RefreshRequesterInventoryPacket(int containerId, BlockPos pipePos)
                 }
             }
         }
+        menu.invalidateSupplySnapshotCache();
         menu.forceFullSync();
     }
 }
