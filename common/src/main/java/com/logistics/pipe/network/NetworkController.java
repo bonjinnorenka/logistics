@@ -319,7 +319,7 @@ public class NetworkController implements PlanningView {
      * the in-transit amount is already physically extracted, so it remains pending until delivery or
      * delivery failure resolves it.
      */
-    public void notifyQueuedDispatchInvalidated(UUID orderId, BlockPos requester, IItemKey item, long unextractedAmount) {
+    public void notifyQueuedDispatchInvalidated(BlockPos provider, UUID orderId, BlockPos requester, IItemKey item, long unextractedAmount) {
         if (!explicitlyInvalidatedOrders.contains(orderId) || unextractedAmount <= 0) return;
         Order tracked = inTransitOrders.get(orderId);
         if (tracked == null || !tracked.requester().equals(requester) || !tracked.item().equals(item)) {
@@ -332,7 +332,7 @@ public class NetworkController implements PlanningView {
         long resolved = Math.min(unextractedAmount, tracked.amount());
         releaseInTransit(orderId, resolved);
         decrementOrdered(tracked.requester(), tracked.item(), resolved);
-        reservationManager.releaseInFlight(orderId, tracked.item(), resolved);
+        reservationManager.releaseUnextracted(provider, orderId, tracked.item(), resolved);
         clearInvalidationIfResolved(orderId);
     }
 
@@ -487,7 +487,7 @@ public class NetworkController implements PlanningView {
 
         if (supply.sourceInventoryAmounts.isEmpty()) {
             long reserved = 0;
-            for (ItemReservation reservation : reservations) reserved += reservation.amount;
+            for (ItemReservation reservation : reservations) reserved += reservation.unextractedAmount();
             return Math.max(0, rawEligible - reserved);
         }
 
@@ -497,7 +497,7 @@ public class NetworkController implements PlanningView {
         long unallocatedReserved = 0;
 
         for (ItemReservation reservation : reservations) {
-            long left = reservation.amount;
+            long left = reservation.unextractedAmount();
             for (var it = remainingBySource.entrySet().iterator(); it.hasNext() && left > 0; ) {
                 Map.Entry<BlockPos, Long> source = it.next();
                 if (reservation.forbiddenSourceInventories.contains(source.getKey())) continue;
@@ -599,30 +599,29 @@ public class NetworkController implements PlanningView {
     }
 
     /**
-     * Record that a dispatch was completed. Removes or reduces the standing order.
+     * Record that a provider accepted a dispatch. Removes or reduces the standing order.
      * Does NOT touch orderedForRequester — that only decrements on physical delivery via notifyDelivery.
      *
      * @param orderId UUID of the order that was dispatched
-     * @param shipped actual amount dispatched (≤ order amount)
+     * @param accepted amount the provider accepted for asynchronous extraction or transport (≤ order amount)
      */
-    public void recordDispatched(UUID orderId, long shipped) {
-        if (shipped <= 0) return;
+    public void recordDispatched(UUID orderId, long accepted) {
+        if (accepted <= 0) return;
         Order order = orderQueue.get(orderId);
         if (order == null) return;
-        NetDbg.out("Recorded dispatch: {} | {} items shipped", orderId.toString().substring(0, 8), shipped);
-        reservationManager.transitionByOrder(orderId, AllocationState.IN_TRANSIT);
-        settleFromQueue(order, shipped);
+        NetDbg.out("Recorded dispatch: {} | {} items accepted", orderId.toString().substring(0, 8), accepted);
+        settleFromQueue(order, accepted);
     }
 
     /**
-     * Move {@code amount} of a queued order into the in-transit books: the queued entry shrinks (or
-     * goes away when nothing is left to fill) and the same amount starts being tracked against the
-     * order id, which is what a later delivery or failure acknowledgement resolves against.
+     * Move {@code amount} of a queued order into the tracked-dispatch books: the queued entry shrinks
+     * (or goes away when nothing is left to fill) and the same amount starts being tracked against
+     * the order id, which is what later extraction, delivery, or failure acknowledgements resolve against.
      *
      * <p>Deliberately the single path for this, shared by {@link #recordDispatched} and
      * {@link #claimStray}: a queued amount can only ever leave the queue through here, so exactly one
      * of the two settles any given unit. {@code orderedForRequester} is untouched — the requester is
-     * still owed the items either way, they are merely in flight now rather than pending.
+     * still owed the items either way; the dispatch is merely accepted rather than pending.
      */
     private void settleFromQueue(Order order, long amount) {
         trackInTransit(order, amount);
@@ -700,6 +699,71 @@ public class NetworkController implements PlanningView {
     }
 
     /**
+     * Record that queued provider stock physically left the source inventory. The extracted
+     * amount stops counting against provider supply immediately but remains part of the
+     * in-transit order until delivery or failure.
+     */
+    public void notifyItemExtraction(BlockPos provider, UUID orderId, BlockPos requester, IItemKey item, long amount) {
+        if (amount <= 0) return;
+        Order tracked = inTransitOrders.get(orderId);
+        if (tracked == null) return; // a persisted queue entry can outlive the in-memory order book
+        if (!tracked.requester().equals(requester) || !tracked.item().equals(item)) {
+            LogisticsMod.LOGGER.warn(
+                    "Rejected extraction acknowledgement for delivery {} (requester={}, item={}, amount={}) against tracked {}",
+                    orderId, requester, item.toStack(1).getItem(), amount, tracked);
+            return;
+        }
+
+        long extracted = reservationManager.markExtracted(provider, orderId, item, amount);
+        if (extracted < amount) {
+            LogisticsMod.LOGGER.warn(
+                    "Extraction acknowledgement for delivery {} reported {}x {} but only {} was unextracted -- clamping",
+                    orderId, amount, item.toStack(1).getItem(), extracted);
+        }
+    }
+
+    /**
+     * Record that the unextracted remainder of a queued dispatch failed extraction and requeue it.
+     * Unlike {@link #notifyDeliveryFailed}, this releases provider stock that never physically
+     * left the inventory rather than resolving already traveling cargo.
+     *
+     * @return replacement order id, or {@code null} when the acknowledgement was rejected
+     */
+    @Nullable
+    public UUID notifyItemExtractionFailed(BlockPos provider, UUID orderId, BlockPos requester, IItemKey item, long amount) {
+        if (amount <= 0) return null;
+        long unextracted = 0;
+        for (ItemReservation reservation : reservationManager.getActiveReservations(provider, item)) {
+            if (reservation.orderId.equals(orderId)) unextracted += reservation.unextractedAmount();
+        }
+        if (unextracted <= 0) {
+            LogisticsMod.LOGGER.warn(
+                    "Rejected extraction failure for delivery {} ({}x {}) because no unextracted reservation remains",
+                    orderId, amount, item.toStack(1).getItem());
+            return null;
+        }
+        long failed = Math.min(amount, unextracted);
+        if (failed < amount) {
+            LogisticsMod.LOGGER.warn(
+                    "Extraction failure for delivery {} reported {}x {} but only {} was unextracted -- clamping",
+                    orderId, amount, item.toStack(1).getItem(), failed);
+        }
+
+        Order resolved = resolveInTransit(orderId, requester, item, failed, false);
+        if (resolved == null) return null;
+        reservationManager.releaseUnextracted(provider, orderId, resolved.item(), resolved.amount());
+
+        NetDbg.out("Extraction failed: {} could not provide {}x {}",
+                provider, resolved.amount(), resolved.item().toStack(1).getItem());
+        if (explicitlyInvalidatedOrders.contains(orderId)) {
+            clearInvalidationIfResolved(orderId);
+            return null;
+        }
+        return placeOrder(resolved.item(), resolved.amount(), resolved.requester(), resolved.fulfillmentMode(),
+                resolved.forbiddenSourceInventories());
+    }
+
+    /**
      * Record physical delivery of items to a requester. Decrements orderedForRequester.
      * Called by PipeRuntime when a TravelingItem enters an inventory.
      */
@@ -715,8 +779,11 @@ public class NetworkController implements PlanningView {
      * before any total moves — see {@link #resolveInTransit}.
      */
     public void notifyDelivery(UUID orderId, BlockPos requester, IItemKey item, long amount) {
-        Order resolved = resolveInTransit(orderId, requester, item, amount, true);
+        long inFlight = clampToPhysicallyInFlight(orderId, item, amount, true);
+        if (inFlight <= 0) return;
+        Order resolved = resolveInTransit(orderId, requester, item, inFlight, true);
         if (resolved == null) return;
+        reservationManager.releaseInFlight(orderId, item, resolved.amount());
         NetDbg.out("Delivery notified: {} received {}x {}",
                 requester, resolved.amount(), item.toStack(1).getItem());
         clearInvalidationIfResolved(orderId);
@@ -730,8 +797,11 @@ public class NetworkController implements PlanningView {
      */
     @Nullable
     public UUID notifyDeliveryFailed(UUID orderId, BlockPos requester, IItemKey item, long amount) {
-        Order resolved = resolveInTransit(orderId, requester, item, amount, false);
+        long inFlight = clampToPhysicallyInFlight(orderId, item, amount, false);
+        if (inFlight <= 0) return null;
+        Order resolved = resolveInTransit(orderId, requester, item, inFlight, false);
         if (resolved == null) return null;
+        reservationManager.releaseInFlight(orderId, item, resolved.amount());
 
         NetDbg.out("Delivery failed: {} lost {}x {}",
                 resolved.requester(), resolved.amount(), resolved.item().toStack(1).getItem());
@@ -744,14 +814,32 @@ public class NetworkController implements PlanningView {
     }
 
     /**
+     * Clamp a tracked delivery acknowledgement to the portion that has physically entered the
+     * pipe network. Provider-backed reservations know that split exactly; stray or legacy orders
+     * without a reservation were already physical when claimed, so they keep the historical
+     * whole-order clamp inside {@link #resolveInTransit}.
+     *
+     * @return the physically in-flight amount to resolve, or {@code 0} to reject the acknowledgement
+     */
+    private long clampToPhysicallyInFlight(UUID orderId, IItemKey item, long amount, boolean delivered) {
+        long inFlight = reservationManager.inTransitAmountForOrder(orderId, item);
+        if (inFlight < 0 || amount <= inFlight) return amount;
+        LogisticsMod.LOGGER.warn(
+                "Item {} acknowledgement for delivery {} reported {} but only {} was physically in flight -- {}",
+                delivered ? "delivery" : "failure", orderId, amount, inFlight,
+                inFlight == 0 ? "rejecting" : "clamping");
+        return Math.max(0, inFlight);
+    }
+
+    /**
      * Shared validated release-then-decrement behind both delivery and failure acknowledgement.
      * Rejects — logs, mutates nothing — when the delivery id is unknown or already fully resolved
      * (a duplicate acknowledgement), when the requester or item doesn't match the tracked order, or
-     * when the amount is not positive. An amount larger than what is actually in flight is clamped
+     * when the amount is not positive. An amount larger than what remains unresolved is clamped
      * rather than rejected, so an over-report settles its own order without reaching into a
      * concurrent order to the same requester for the same item.
      *
-     * @return the portion resolved (already released from in-transit), or {@code null} if rejected
+     * @return the portion resolved from the tracked order, or {@code null} if rejected
      */
     @Nullable
     private Order resolveInTransit(
@@ -775,15 +863,12 @@ public class NetworkController implements PlanningView {
         long resolved = Math.min(amount, tracked.amount());
         if (resolved < amount) {
             LogisticsMod.LOGGER.warn(
-                    "Item {} acknowledgement for delivery {} reported {} but only {} was in flight -- clamping",
+                    "Item {} acknowledgement for delivery {} reported {} but only {} was unresolved -- clamping",
                     delivered ? "delivery" : "failure", orderId, amount, tracked.amount());
         }
 
         Order released = releaseInTransit(orderId, resolved);
         decrementOrdered(tracked.requester(), tracked.item(), resolved);
-        // Released against the order, not the requester: two concurrent orders for the same item to
-        // the same requester would otherwise resolve whichever the map iterated over first.
-        reservationManager.releaseInFlight(orderId, tracked.item(), resolved);
         return released;
     }
 
@@ -912,7 +997,7 @@ public class NetworkController implements PlanningView {
         return orderQueue.containsKey(orderId);
     }
 
-    /** {@code true} while the order is either queued or has dispatched items in flight. */
+    /** {@code true} while the order is either queued or has an unresolved provider dispatch. */
     public boolean hasActiveOrder(UUID orderId) {
         return orderQueue.containsKey(orderId) || inTransitOrders.containsKey(orderId);
     }

@@ -145,11 +145,29 @@ public interface ILogisticsNetwork {
      * Settle the unextracted remainder of an explicitly invalidated queued dispatch. Implementations
      * keep any already extracted in-flight portion pending until it is delivered or lost.
      */
-    default void notifyQueuedDispatchInvalidated(UUID orderId, BlockPos requester, IItemKey item, long unextractedAmount) {}
+    default void notifyQueuedDispatchInvalidated(BlockPos provider, UUID orderId, BlockPos requester, IItemKey item, long unextractedAmount) {}
 
     /**
-     * Whether provider stock is still reserved for a tracked item delivery. Providers use this
-     * to avoid subtracting the same queued dispatch from both their scan and the network's
+     * Record that queued provider stock physically left its source inventory. Implementations use
+     * this to stop counting that amount as unextracted provider supply while keeping it pending
+     * for delivery accounting. The default preserves legacy implementations without reservations.
+     */
+    default void notifyItemExtraction(BlockPos provider, UUID deliveryId, BlockPos requester, IItemKey item, long amount) {}
+
+    /**
+     * Record that unextracted queued provider stock could not be extracted. Implementations should
+     * release that stock reservation and retry the affected amount.
+     *
+     * @return replacement order id, or {@code null} when rejected or no retry is needed
+     */
+    @Nullable
+    default UUID notifyItemExtractionFailed(BlockPos provider, UUID deliveryId, BlockPos requester, IItemKey item, long amount) {
+        return null;
+    }
+
+    /**
+     * Whether unextracted provider stock is still reserved for a tracked item delivery. Providers
+     * use this to avoid subtracting the same queued dispatch from both their scan and the network's
      * reservation accounting. The default preserves legacy implementations without reservations.
      */
     default boolean hasActiveItemReservation(UUID deliveryId) {

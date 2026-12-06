@@ -173,8 +173,8 @@ public class JobCoordinator implements NetworkController.OrderFailureListener {
     }
 
     /**
-     * Called when a tracked dispatch is lost after it was already sent into the pipe network.
-     * The controller has already released the old in-flight accounting and created a replacement
+     * Called when a tracked dispatch fails before completion, either before extraction or in transit.
+     * The controller has already released the old dispatch accounting and created a replacement
      * order; this method keeps job-to-order indexes pointed at the retry.
      */
     public void onDeliveryFailed(UUID failedOrderId, @Nullable UUID replacementOrderId) {

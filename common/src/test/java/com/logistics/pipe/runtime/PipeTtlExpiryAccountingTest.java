@@ -59,7 +59,7 @@ class PipeTtlExpiryAccountingTest extends MinecraftTestEnvironment {
 
         PipeRuntime.expireDelivery(network, item);
 
-        // The provider still holds the stock it "shipped": it re-advertises on its next scan.
+        // Give the provider replacement stock it can re-advertise on its next scan.
         network.registerSupply(PROVIDER, Map.of(diamond(), ORDERED), 1);
         network.tick(0L);
 
@@ -112,6 +112,7 @@ class PipeTtlExpiryAccountingTest extends MinecraftTestEnvironment {
         network.tick(0L);
 
         Dispatch replacement = dispatches.getLast();
+        network.notifyItemExtraction(PROVIDER, replacement.deliveryId(), replacement.requester(), diamond(), replacement.amount());
         network.notifyDelivery(replacement.deliveryId(), REQUESTER, diamond(), replacement.amount());
 
         assertThat(network.getOrderedAmountFor(REQUESTER, stack()))
@@ -138,6 +139,7 @@ class PipeTtlExpiryAccountingTest extends MinecraftTestEnvironment {
 
         assertThat(dispatches).as("the order should have shipped").hasSize(1);
         Dispatch shipped = dispatches.getFirst();
+        network.notifyItemExtraction(PROVIDER, shipped.deliveryId(), shipped.requester(), diamond(), shipped.amount());
 
         TravelingItem item = new TravelingItem(stack(), Direction.NORTH, 0.05f);
         item.setDestination(shipped.requester());

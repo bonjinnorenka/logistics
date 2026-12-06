@@ -243,8 +243,8 @@ public class ProviderModule implements Module, TickingModule, DispatchableModule
         ctx.saveInt(this, TICKS_SINCE_SCAN, ticks);
 
         if (ticks >= SCAN_INTERVAL) {
-            scanAndUpdateSupply(ctx);    // Update supply (subtracts queue reservations)
             processDispatchQueue(ctx);   // Drain one batch from the queue
+            scanAndUpdateSupply(ctx);    // Then advertise the post-extraction inventory snapshot
             ctx.saveInt(this, TICKS_SINCE_SCAN, 0);
         }
     }
@@ -324,7 +324,7 @@ public class ProviderModule implements Module, TickingModule, DispatchableModule
                 // entries can survive a server restart after the in-memory order book is gone, and
                 // those legacy entries must keep their pre-existing behavior rather than be dropped.
                 activeNetwork.notifyQueuedDispatchInvalidated(
-                        head.deliveryId(), head.requester(), item, head.remaining());
+                        ctx.pos(), head.deliveryId(), head.requester(), item, head.remaining());
                 NetDbg.out("[Provider @ {}] Dropping invalidated queued dispatch: {}x {} → {} (delivery {})",
                         ctx.pos(), head.remaining(), head.itemId(), head.requester(), head.deliveryId());
                 queue.removeHead();
@@ -356,6 +356,9 @@ public class ProviderModule implements Module, TickingModule, DispatchableModule
                 TravelingItem traveling = new TravelingItem(
                         stack, extraction.dir().getOpposite(), LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_MIN_SPEED), head.requester());
                 traveling.setDeliveryId(head.deliveryId());
+                if (head.deliveryId() != null && activeNetwork != null) {
+                    activeNetwork.notifyItemExtraction(ctx.pos(), head.deliveryId(), head.requester(), item, extracted);
+                }
                 ctx.pipeAccess().forceAddItem(traveling, extraction.dir());
                 queue.consumeFromHead(extracted);
                 itemsLeft -= extracted;
@@ -370,7 +373,7 @@ public class ProviderModule implements Module, TickingModule, DispatchableModule
                 ILogisticsNetwork network = NetworkRegistry.getOrCreateNetwork(ctx.world(), ctx.pos());
                 if (network != null) {
                     if (head.deliveryId() != null) {
-                        network.notifyDeliveryFailed(head.deliveryId(), head.requester(), item, head.remaining());
+                        network.notifyItemExtractionFailed(ctx.pos(), head.deliveryId(), head.requester(), item, head.remaining());
                     } else {
                         network.notifyDeliveryFailedNoId(head.requester(), item, head.remaining());
                     }

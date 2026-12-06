@@ -279,6 +279,7 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
         assertNotNull(cmd);
         assertEquals(PROVIDER2, cmd.provider());
         controller.recordDispatched(cmd.orderId(), 16L);
+        controller.notifyItemExtraction(PROVIDER2, cmd.orderId(), REQUESTER, diamond(), 16L);
         assertNotNull(controller.notifyDeliveryFailed(cmd.orderId(), REQUESTER, diamond(), 16L));
 
         controller.removeSupply(PROVIDER2);
@@ -352,7 +353,7 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
 
         NetworkController.DispatchCommand cmd = controller.nextDispatchable();
         assertNotNull(cmd);
-        controller.recordDispatched(cmd.orderId(), 16L); // only shipped half
+        controller.recordDispatched(cmd.orderId(), 16L); // only accepted half
 
         // Order should remain with reduced amount
         // Re-register supply (simulate provider scanning after dispatch)
@@ -394,6 +395,7 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
         NetworkController.DispatchCommand cmd = controller.nextDispatchable();
         assertNotNull(cmd);
         controller.recordDispatched(cmd.orderId(), 32L);
+        controller.notifyItemExtraction(PROVIDER1, cmd.orderId(), REQUESTER, diamond(), 32L);
 
         controller.notifyDelivery(orderId, REQUESTER, diamond(), 32L);
 
@@ -408,6 +410,7 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
         NetworkController.DispatchCommand cmd = controller.nextDispatchable();
         assertNotNull(cmd);
         controller.recordDispatched(cmd.orderId(), 32L);
+        controller.notifyItemExtraction(PROVIDER1, cmd.orderId(), REQUESTER, diamond(), 32L);
 
         UUID replacementOrderId = controller.notifyDeliveryFailed(orderId, REQUESTER, diamond(), 32L);
 
@@ -452,6 +455,7 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
         NetworkController.DispatchCommand cmd = controller.nextDispatchable();
         assertNotNull(cmd);
         controller.recordDispatched(cmd.orderId(), 32L);
+        controller.notifyItemExtraction(PROVIDER1, cmd.orderId(), REQUESTER, diamond(), 32L);
 
         controller.notifyDelivery(orderId, REQUESTER, diamond(), 12L);
         UUID replacementOrderId = controller.notifyDeliveryFailed(orderId, REQUESTER, diamond(), 20L);
@@ -468,6 +472,7 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
         assertEquals(20L, retry.amount());
 
         controller.recordDispatched(retry.orderId(), 20L);
+        controller.notifyItemExtraction(PROVIDER1, retry.orderId(), REQUESTER, diamond(), 20L);
         controller.notifyDelivery(retry.orderId(), REQUESTER, diamond(), 20L);
 
         assertEquals(0L, controller.getOrderedAmountFor(REQUESTER, diamond()),
@@ -483,6 +488,7 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
         NetworkController.DispatchCommand cmd = controller.nextDispatchable();
         assertNotNull(cmd);
         controller.recordDispatched(cmd.orderId(), amount);
+        controller.notifyItemExtraction(PROVIDER1, cmd.orderId(), REQUESTER, diamond(), amount);
         return orderId;
     }
 
@@ -557,8 +563,25 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
     // ===== reservation accounting =====
 
     @Test
-    void testNotifyDeliveryFailed_returnsTheReservationToTheProvider() {
-        // The provider still physically holds the stock — a failed delivery must not leave it
+    void testProviderRescanAfterPhysicalExtractionDoesNotStayFullyReserved() {
+        controller.registerSupply(PROVIDER1, Map.of(diamond(), 64L), 1);
+        controller.placeOrder(diamond(), 32L, REQUESTER);
+
+        NetworkController.DispatchCommand cmd = controller.nextDispatchable();
+        assertNotNull(cmd);
+        controller.recordDispatched(cmd.orderId(), 32L);
+
+        // The provider has physically extracted the reserved 32 and scans the 32 still in the chest.
+        controller.notifyItemExtraction(PROVIDER1, cmd.orderId(), REQUESTER, diamond(), 32L);
+        controller.registerSupply(PROVIDER1, Map.of(diamond(), 32L), 1);
+
+        assertEquals(32L, controller.getAvailableAmount(diamond()),
+                "Extracted stock must not keep counting as an unextracted provider reservation");
+    }
+
+    @Test
+    void testNotifyItemExtractionFailed_returnsTheReservationToTheProvider() {
+        // The provider still physically holds the stock — failed extraction must not leave it
         // advertised as spoken for.
         controller.registerSupply(PROVIDER1, Map.of(diamond(), 32L), 1);
         UUID orderId = controller.placeOrder(diamond(), 32L, REQUESTER);
@@ -566,33 +589,79 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
         NetworkController.DispatchCommand cmd = controller.nextDispatchable();
         assertNotNull(cmd);
         controller.recordDispatched(cmd.orderId(), 32L);
-        controller.notifyDeliveryFailed(orderId, REQUESTER, diamond(), 32L);
+        controller.notifyItemExtractionFailed(PROVIDER1, orderId, REQUESTER, diamond(), 32L);
 
         controller.registerSupply(PROVIDER1, Map.of(diamond(), 32L), 1);
 
         NetworkController.DispatchCommand retry = controller.nextDispatchable();
-        assertNotNull(retry, "A failed delivery must not permanently reserve the provider's stock");
+        assertNotNull(retry, "Failed extraction must not permanently reserve the provider's stock");
         assertEquals(32L, retry.amount());
     }
 
     @Test
-    void testNotifyDelivery_releasesOnlyTheAmountDelivered() {
-        controller.registerSupply(PROVIDER1, Map.of(diamond(), 32L), 1);
+    void testNotifyItemExtractionFailed_afterPartialExtractionRetriesOnlyTheUnextractedRemainder() {
+        controller.registerSupply(PROVIDER1, Map.of(diamond(), 64L), 1);
         UUID orderId = controller.placeOrder(diamond(), 32L, REQUESTER);
 
         NetworkController.DispatchCommand cmd = controller.nextDispatchable();
         assertNotNull(cmd);
         controller.recordDispatched(cmd.orderId(), 32L);
-        controller.notifyDelivery(orderId, REQUESTER, diamond(), 12L);
+        controller.notifyItemExtraction(PROVIDER1, cmd.orderId(), REQUESTER, diamond(), 12L);
 
-        // 20 of the 32 are still in flight, so only 12 of the provider's stock is free again.
-        controller.registerSupply(PROVIDER1, Map.of(diamond(), 32L), 1);
+        UUID replacement = controller.notifyItemExtractionFailed(PROVIDER1, orderId, REQUESTER, diamond(), 20L);
+
+        assertNotNull(replacement);
+        assertEquals(32L, controller.getOrderedAmountFor(REQUESTER, diamond()),
+                "the extracted 12 stay pending while the unextracted 20 are reordered");
+        controller.registerSupply(PROVIDER1, Map.of(diamond(), 52L), 1);
+
+        NetworkController.DispatchCommand retry = controller.nextDispatchable();
+        assertNotNull(retry);
+        assertEquals(replacement, retry.orderId());
+        assertEquals(20L, retry.amount(),
+                "only stock that never physically left the provider needs replacement");
+    }
+
+    @Test
+    void testNotifyItemExtraction_releasesOnlyTheExtractedAmount() {
+        controller.registerSupply(PROVIDER1, Map.of(diamond(), 64L), 1);
+        UUID orderId = controller.placeOrder(diamond(), 32L, REQUESTER);
+
+        NetworkController.DispatchCommand cmd = controller.nextDispatchable();
+        assertNotNull(cmd);
+        controller.recordDispatched(cmd.orderId(), 32L);
+        controller.notifyItemExtraction(PROVIDER1, cmd.orderId(), REQUESTER, diamond(), 12L);
+
+        // 12 have physically left; the other 20 of the reservation are still unextracted.
+        controller.registerSupply(PROVIDER1, Map.of(diamond(), 52L), 1);
         controller.placeOrder(diamond(), 32L, REQUESTER2);
 
         NetworkController.DispatchCommand second = controller.nextDispatchable();
         assertNotNull(second);
-        assertEquals(12L, second.amount(),
-                "A partial delivery must release only what arrived, not the whole reservation");
+        assertEquals(32L, second.amount(),
+                "Only the physically extracted part of a reservation stops holding provider stock");
+
+        controller.cancelOrder(second.orderId());
+        controller.notifyDelivery(orderId, REQUESTER, diamond(), 12L);
+        controller.registerSupply(PROVIDER1, Map.of(diamond(), 52L), 1);
+        assertEquals(32L, controller.getAvailableAmount(diamond()),
+                "Delivery accounting must not consume or release unextracted provider stock");
+    }
+
+    @Test
+    void testNotifyDelivery_cannotResolveStockThatHasNotBeenExtracted() {
+        controller.registerSupply(PROVIDER1, Map.of(diamond(), 64L), 1);
+        UUID orderId = controller.placeOrder(diamond(), 32L, REQUESTER);
+
+        NetworkController.DispatchCommand cmd = controller.nextDispatchable();
+        assertNotNull(cmd);
+        controller.recordDispatched(cmd.orderId(), 32L);
+        controller.notifyItemExtraction(PROVIDER1, cmd.orderId(), REQUESTER, diamond(), 12L);
+
+        controller.notifyDelivery(orderId, REQUESTER, diamond(), 32L);
+
+        assertEquals(20L, controller.getOrderedAmountFor(REQUESTER, diamond()),
+                "A delivery acknowledgement must stop at the physically extracted amount");
     }
 
     @Test
@@ -668,6 +737,7 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
         NetworkController.DispatchCommand command = controller.nextDispatchable();
         assertNotNull(command);
         controller.recordDispatched(orderId, command.amount());
+        controller.notifyItemExtraction(PROVIDER1, orderId, REQUESTER, diamond(), 8L);
 
         controller.invalidateOrdersForForbiddenSource(REQUESTER, SUPPLIED_INVENTORY);
 
@@ -675,7 +745,7 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
         assertEquals(32L, controller.getOrderedAmountFor(REQUESTER, diamond()),
                 "the provider may already have extracted part of the accepted dispatch");
 
-        controller.notifyQueuedDispatchInvalidated(orderId, REQUESTER, diamond(), 24L);
+        controller.notifyQueuedDispatchInvalidated(PROVIDER1, orderId, REQUESTER, diamond(), 24L);
 
         assertEquals(8L, controller.getOrderedAmountFor(REQUESTER, diamond()),
                 "only the eight already extracted items remain pending");
@@ -695,6 +765,7 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
         NetworkController.DispatchCommand command = controller.nextDispatchable();
         assertNotNull(command);
         controller.recordDispatched(orderId, command.amount());
+        controller.notifyItemExtraction(PROVIDER1, orderId, REQUESTER, diamond(), 32L);
         controller.invalidateOrdersForForbiddenSource(REQUESTER, SUPPLIED_INVENTORY);
 
         UUID retry = controller.notifyDeliveryFailed(orderId, REQUESTER, diamond(), 32L);
@@ -1148,6 +1219,7 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
         assertNotNull(first);
         assertEquals(16L, first.amount());
         controller.recordDispatched(first.orderId(), 16L);
+        controller.notifyItemExtraction(PROVIDER1, first.orderId(), REQUESTER, diamond(), 16L);
         controller.notifyDelivery(first.orderId(), REQUESTER, diamond(), 16L);
 
         controller.registerSupply(

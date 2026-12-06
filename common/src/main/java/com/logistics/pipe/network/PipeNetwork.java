@@ -223,8 +223,21 @@ public class PipeNetwork implements ILogisticsNetwork {
     }
 
     @Override
-    public void notifyQueuedDispatchInvalidated(UUID orderId, BlockPos requester, IItemKey item, long unextractedAmount) {
-        controller.notifyQueuedDispatchInvalidated(orderId, requester, item, unextractedAmount);
+    public void notifyQueuedDispatchInvalidated(BlockPos provider, UUID orderId, BlockPos requester, IItemKey item, long unextractedAmount) {
+        controller.notifyQueuedDispatchInvalidated(provider, orderId, requester, item, unextractedAmount);
+    }
+
+    @Override
+    public void notifyItemExtraction(BlockPos provider, UUID deliveryId, BlockPos requester, IItemKey item, long amount) {
+        controller.notifyItemExtraction(provider, deliveryId, requester, item, amount);
+    }
+
+    @Override
+    @Nullable
+    public UUID notifyItemExtractionFailed(BlockPos provider, UUID deliveryId, BlockPos requester, IItemKey item, long amount) {
+        UUID replacementOrderId = controller.notifyItemExtractionFailed(provider, deliveryId, requester, item, amount);
+        jobCoordinator.onDeliveryFailed(deliveryId, replacementOrderId);
+        return replacementOrderId;
     }
 
     @Override
