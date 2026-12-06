@@ -4,9 +4,10 @@ import com.logistics.core.lib.storage.IItemKey;
 import net.minecraft.core.BlockPos;
 
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Predicate;
 
@@ -28,7 +29,7 @@ import java.util.function.Predicate;
 public class ReservationManager {
 
     // Primary index: reservationId → reservation
-    private final Map<ReservationId, ItemReservation> byId = new HashMap<>();
+    private final Map<ReservationId, ItemReservation> byId = new LinkedHashMap<>();
 
     // ===== Reservation Lifecycle =====
 
@@ -45,9 +46,16 @@ public class ReservationManager {
      */
     public ReservationId reserve(UUID orderId, BlockPos provider, BlockPos requester,
                                  IItemKey item, long amount, boolean hard) {
+        return reserve(orderId, provider, requester, item, amount, hard, Set.of());
+    }
+
+    /** Create a reservation whose physical extraction must avoid particular source inventories. */
+    public ReservationId reserve(UUID orderId, BlockPos provider, BlockPos requester,
+                                 IItemKey item, long amount, boolean hard,
+                                 Set<BlockPos> forbiddenSourceInventories) {
         ReservationId id = ReservationId.random();
         byId.put(id, new ItemReservation(id, orderId, provider, requester, item, amount, hard,
-                AllocationState.RESERVED));
+                AllocationState.RESERVED, forbiddenSourceInventories));
         return id;
     }
 
@@ -168,6 +176,25 @@ public class ReservationManager {
             }
         }
         return Math.max(0L, raw - reserved);
+    }
+
+    /** Whether an order still has any active provider-stock reservation. */
+    public boolean hasActiveReservationForOrder(UUID orderId) {
+        for (ItemReservation res : byId.values()) {
+            if (res.orderId.equals(orderId) && res.state.isActive()) return true;
+        }
+        return false;
+    }
+
+    /** Active reservations for one provider/item in creation order. */
+    public List<ItemReservation> getActiveReservations(BlockPos provider, IItemKey item) {
+        List<ItemReservation> result = new ArrayList<>();
+        for (ItemReservation res : byId.values()) {
+            if (res.provider.equals(provider) && res.item.equals(item) && res.state.isActive()) {
+                result.add(res);
+            }
+        }
+        return result;
     }
 
     // ===== Query =====

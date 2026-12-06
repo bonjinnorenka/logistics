@@ -167,7 +167,7 @@ public class PipeNetwork implements ILogisticsNetwork {
             BlockPos pos,
             Map<IItemKey, Long> items,
             int priority,
-            Map<IItemKey, Set<BlockPos>> sourceInventories) {
+            Map<IItemKey, Map<BlockPos, Long>> sourceInventories) {
         controller.registerSupply(pos, items, priority, sourceInventories);
     }
 
@@ -205,6 +205,11 @@ public class PipeNetwork implements ILogisticsNetwork {
     @Override
     public void cancelOrder(UUID orderId) {
         controller.cancelOrder(orderId);
+    }
+
+    @Override
+    public boolean hasActiveItemReservation(UUID deliveryId) {
+        return controller.hasActiveReservation(deliveryId);
     }
 
     @Override
@@ -414,7 +419,8 @@ public class PipeNetwork implements ILogisticsNetwork {
                     cmd.provider(), cmd.requester(), cmd.amount(), cmd.item().toStack(1).getItem());
             try {
                 CommandResult result = executor.execute(new NetworkCommand.ExtractCommand(
-                        cmd.provider(), cmd.requester(), cmd.item(), cmd.amount(), cmd.orderId()));
+                        cmd.provider(), cmd.requester(), cmd.item(), cmd.amount(), cmd.orderId(),
+                                cmd.forbiddenSourceInventories()));
                 if (result.isSuccess()) {
                     NetDbg.out("[Network {}] Shipped: {} | {} items",
                             getNetworkIdShort(id), cmd.orderId().toString().substring(0, 8),
