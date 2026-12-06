@@ -96,6 +96,13 @@ public class NetworkIntegrationGameTest {
         NetworkIntegrationGameTestBody.testProviderDeliversItemToRequester(context);
     }
 
+
+    /** Extracted provider stock must be reusable before the prior delivery physically arrives. */
+    @GameTest(maxTicks = 600)
+    public void testProviderAcceptsNextOrderBeforePriorDeliveryCompletes(GameTestHelper context) {
+        NetworkIntegrationGameTestBody.testProviderAcceptsNextOrderBeforePriorDeliveryCompletes(context);
+    }
+
     /**
      * A Provider set to "Leave First Slot" must not drain the slot it promises to leave.
      *

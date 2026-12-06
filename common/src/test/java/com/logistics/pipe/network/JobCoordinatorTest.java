@@ -137,7 +137,8 @@ class JobCoordinatorTest extends MinecraftTestEnvironment {
 
         NetworkController.DispatchCommand cmd = controller.nextDispatchable();
         assertNotNull(cmd);
-        controller.recordDispatched(cmd.orderId(), 16);
+        controller.recordDispatched(cmd, 16);
+        controller.notifyItemExtraction(PROVIDER, cmd.orderId(), DESTINATION, diamond(), 16);
 
         UUID replacementOrderId = controller.notifyDeliveryFailed(cmd.orderId(), DESTINATION, diamond(), 16);
         coordinator.onDeliveryFailed(cmd.orderId(), replacementOrderId);
@@ -161,7 +162,8 @@ class JobCoordinatorTest extends MinecraftTestEnvironment {
 
         NetworkController.DispatchCommand cmd = controller.nextDispatchable();
         assertNotNull(cmd);
-        controller.recordDispatched(cmd.orderId(), 32);
+        controller.recordDispatched(cmd, 32);
+        controller.notifyItemExtraction(PROVIDER, cmd.orderId(), DESTINATION, diamond(), 32);
 
         controller.notifyDelivery(cmd.orderId(), DESTINATION, diamond(), 12);
         coordinator.onDelivery(DESTINATION, diamond(), 12);
@@ -187,7 +189,8 @@ class JobCoordinatorTest extends MinecraftTestEnvironment {
 
         NetworkController.DispatchCommand cmd = controller.nextDispatchable();
         assertNotNull(cmd);
-        controller.recordDispatched(cmd.orderId(), 16);
+        controller.recordDispatched(cmd, 16);
+        controller.notifyItemExtraction(PROVIDER, cmd.orderId(), DESTINATION, diamond(), 16);
         UUID replacementOrderId = controller.notifyDeliveryFailed(cmd.orderId(), DESTINATION, diamond(), 16);
         coordinator.onDeliveryFailed(cmd.orderId(), replacementOrderId);
         assertEquals(JobState.ACTIVE, job.state());
@@ -393,7 +396,8 @@ class JobCoordinatorTest extends MinecraftTestEnvironment {
         // Dispatch the order (removes it from queue) and then remove supply
         NetworkController.DispatchCommand cmd = controller.nextDispatchable();
         assertNotNull(cmd);
-        controller.recordDispatched(cmd.orderId(), 16);
+        controller.recordDispatched(cmd, 16);
+        controller.notifyItemExtraction(PROVIDER, cmd.orderId(), DESTINATION, diamond(), 16);
         controller.removeSupply(PROVIDER);
 
         // Tick 100 times — reconciliation should skip this job (order already dispatched)

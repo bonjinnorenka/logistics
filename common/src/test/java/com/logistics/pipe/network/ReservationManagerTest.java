@@ -121,12 +121,12 @@ class ReservationManagerTest extends MinecraftTestEnvironment {
     // ===== Transition =====
 
     @Test
-    void testTransition_toInTransit_stillActive() {
+    void testTransition_toInTransit_stopsHoldingProviderStock() {
         UUID orderId = UUID.randomUUID();
         ReservationId rid = manager.reserve(orderId, PROVIDER, REQUESTER, diamond(), 10, true);
         manager.transition(rid, AllocationState.IN_TRANSIT);
-        // IN_TRANSIT is still active → still counted against effective available
-        assertEquals(54, manager.effectiveAvailable(PROVIDER, diamond(), 64));
+        assertEquals(64, manager.effectiveAvailable(PROVIDER, diamond(), 64),
+                "physically extracted stock no longer counts against the provider");
     }
 
     @Test
@@ -134,8 +134,46 @@ class ReservationManagerTest extends MinecraftTestEnvironment {
         UUID orderId = UUID.randomUUID();
         manager.reserve(orderId, PROVIDER, REQUESTER, diamond(), 10, true);
         manager.transitionByOrder(orderId, AllocationState.IN_TRANSIT);
-        // Should still be counted (IN_TRANSIT is active)
-        assertEquals(54, manager.effectiveAvailable(PROVIDER, diamond(), 64));
+        assertEquals(64, manager.effectiveAvailable(PROVIDER, diamond(), 64));
+    }
+
+    @Test
+    void testMarkExtracted_splitsUnextractedStockFromInTransitAccounting() {
+        UUID orderId = UUID.randomUUID();
+        manager.reserve(orderId, PROVIDER, REQUESTER, diamond(), 10, true);
+
+        assertEquals(4, manager.markExtracted(PROVIDER, orderId, diamond(), 4));
+
+        ItemReservation reservation = manager.getReservations(PROVIDER).get(0);
+        assertEquals(AllocationState.EXTRACTING, reservation.state());
+        assertEquals(4, reservation.inTransitAmount);
+        assertEquals(6, reservation.unextractedAmount());
+        assertEquals(58, manager.effectiveAvailable(PROVIDER, diamond(), 64),
+                "only the unextracted remainder still holds provider stock");
+
+        manager.releaseInFlight(orderId, diamond(), 4);
+
+        assertEquals(6, reservation.amount);
+        assertEquals(0, reservation.inTransitAmount);
+        assertEquals(6, reservation.unextractedAmount());
+        assertEquals(58, manager.effectiveAvailable(PROVIDER, diamond(), 64),
+                "delivery of the extracted portion must not release the unextracted remainder");
+
+        assertEquals(6, manager.releaseUnextracted(PROVIDER, orderId, diamond(), 6));
+        assertTrue(manager.getReservations(PROVIDER).isEmpty());
+    }
+
+    @Test
+    void testReleaseUnextracted_beforeExtractionKeepsReservationActive() {
+        UUID orderId = UUID.randomUUID();
+        manager.reserve(orderId, PROVIDER, REQUESTER, diamond(), 10, true);
+
+        assertEquals(4, manager.releaseUnextracted(PROVIDER, orderId, diamond(), 4));
+
+        ItemReservation reservation = manager.getReservations(PROVIDER).get(0);
+        assertEquals(AllocationState.RESERVED, reservation.state());
+        assertEquals(6, reservation.unextractedAmount());
+        assertEquals(58, manager.effectiveAvailable(PROVIDER, diamond(), 64));
     }
 
     // ===== Invalidate =====
@@ -211,15 +249,18 @@ class ReservationManagerTest extends MinecraftTestEnvironment {
     }
 
     @Test
-    void testReleaseInFlight_keepsTheRemainderCommitted() {
+    void testReleaseInFlight_keepsTheRemainderInTransit() {
         UUID orderId = UUID.randomUUID();
         ReservationId rid = manager.reserve(orderId, PROVIDER, REQUESTER, diamond(), 10, true);
         manager.transition(rid, AllocationState.IN_TRANSIT);
 
         manager.releaseInFlight(orderId, diamond(), 4);
 
-        assertEquals(58, manager.effectiveAvailable(PROVIDER, diamond(), 64),
-                "Only the delivered portion is freed; the rest is still in flight");
+        ItemReservation reservation = manager.getReservations(PROVIDER).get(0);
+        assertEquals(6, reservation.amount);
+        assertEquals(6, reservation.inTransitAmount);
+        assertEquals(64, manager.effectiveAvailable(PROVIDER, diamond(), 64),
+                "in-flight stock no longer holds the provider inventory either way");
     }
 
     @Test
@@ -231,8 +272,10 @@ class ReservationManagerTest extends MinecraftTestEnvironment {
 
         manager.releaseInFlight(mine, diamond(), 10);
 
-        assertEquals(54, manager.effectiveAvailable(PROVIDER, diamond(), 64),
+        ItemReservation reservation = manager.getReservations(PROVIDER).get(0);
+        assertEquals(10, reservation.amount,
                 "Two orders to the same requester must not resolve each other's reservations");
+        assertEquals(10, reservation.inTransitAmount);
     }
 
     @Test

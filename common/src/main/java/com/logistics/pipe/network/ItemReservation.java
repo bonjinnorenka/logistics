@@ -11,7 +11,9 @@ import java.util.UUID;
  * of {@code item} for a specific order. State transitions are managed by {@link ReservationManager}.
  *
  * <p>Mutable: state changes over the lifecycle, and amount shrinks as parts of the shipment
- * are acknowledged. Not a record.
+ * are acknowledged. {@code amount} is the unresolved total; {@code inTransitAmount} is the
+ * physically extracted part of it. The remainder is the unextracted stock still held against
+ * the provider. Not a record.
  */
 public final class ItemReservation {
     public final ReservationId id;
@@ -20,6 +22,7 @@ public final class ItemReservation {
     public final BlockPos requester;
     public final IItemKey item;
     public long amount;
+    public long inTransitAmount;
     public final boolean hard;
     public final Set<BlockPos> forbiddenSourceInventories;
     AllocationState state;
@@ -47,6 +50,11 @@ public final class ItemReservation {
 
     public AllocationState state() {
         return state;
+    }
+
+    /** The portion not yet physically extracted, which still counts against provider stock. */
+    public long unextractedAmount() {
+        return amount - inTransitAmount;
     }
 
     @Override

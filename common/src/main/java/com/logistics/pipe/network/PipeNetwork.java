@@ -223,8 +223,21 @@ public class PipeNetwork implements ILogisticsNetwork {
     }
 
     @Override
-    public void notifyQueuedDispatchInvalidated(UUID orderId, BlockPos requester, IItemKey item, long unextractedAmount) {
-        controller.notifyQueuedDispatchInvalidated(orderId, requester, item, unextractedAmount);
+    public void notifyQueuedDispatchInvalidated(BlockPos provider, UUID orderId, BlockPos requester, IItemKey item, long unextractedAmount) {
+        controller.notifyQueuedDispatchInvalidated(provider, orderId, requester, item, unextractedAmount);
+    }
+
+    @Override
+    public void notifyItemExtraction(BlockPos provider, UUID deliveryId, BlockPos requester, IItemKey item, long amount) {
+        controller.notifyItemExtraction(provider, deliveryId, requester, item, amount);
+    }
+
+    @Override
+    @Nullable
+    public UUID notifyItemExtractionFailed(BlockPos provider, UUID deliveryId, BlockPos requester, IItemKey item, long amount) {
+        UUID replacementOrderId = controller.notifyItemExtractionFailed(provider, deliveryId, requester, item, amount);
+        jobCoordinator.onDeliveryFailed(deliveryId, replacementOrderId);
+        return replacementOrderId;
     }
 
     @Override
@@ -326,8 +339,8 @@ public class PipeNetwork implements ILogisticsNetwork {
             notifyFluidDelivery(deliveryId, requester, data.fluid(), itemCount * data.amountMb());
             return;
         }
-        controller.notifyDelivery(deliveryId, requester, item, amount);
-        jobCoordinator.onDelivery(requester, item, amount);
+        long resolved = controller.notifyDelivery(deliveryId, requester, item, amount);
+        if (resolved > 0) jobCoordinator.onDelivery(requester, item, resolved);
     }
 
     @Override
@@ -445,20 +458,22 @@ public class PipeNetwork implements ILogisticsNetwork {
                     NetDbg.out("[Network {}] Shipped: {} | {} items",
                             getNetworkIdShort(id), cmd.orderId().toString().substring(0, 8),
                             result.itemsHandled());
-                    controller.recordDispatched(cmd.orderId(), result.itemsHandled());
+                    controller.recordDispatched(cmd, result.itemsHandled());
                 } else if (result.isDeferred()) {
                     // Provider temporarily unavailable (e.g. crafter buffer full): skip this
                     // provider for the rest of this tick but leave supply in the table so the
-                    // item remains visible in the network UI. Nothing shipped, so the reservation
-                    // tryDispatch took has to go back before the order is retried.
-                    controller.releaseReservations(cmd.orderId());
+                    // item remains visible in the network UI. Nothing shipped, so only this
+                    // attempt's reservation goes back; accepted dispatches for the same order stay intact.
+                    controller.releaseDispatchReservation(cmd);
                     controller.deferProvider(cmd.provider());
                 } else {
+                    controller.releaseDispatchReservation(cmd);
                     controller.markSupplyUnavailable(cmd.provider());
                 }
             } catch (Exception e) {
                 LogisticsMod.LOGGER.error("[Network {}] Dispatch failed for order {}: {}",
                         getNetworkIdShort(id), cmd.orderId(), e.getMessage(), e);
+                controller.releaseDispatchReservation(cmd);
                 controller.markSupplyUnavailable(cmd.provider());
             }
         }
