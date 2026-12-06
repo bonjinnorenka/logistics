@@ -39,6 +39,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.LongSupplier;
 
 /**
@@ -173,6 +174,8 @@ public class SupplierModule implements Module, TickingModule, RoutingModule {
 
         Direction supplierDir = getSupplierDirection(ctx);
         if (supplierDir == null) return;
+        BlockPos suppliedInventory = ctx.pos().relative(supplierDir);
+        Set<BlockPos> forbiddenSourceInventories = Set.of(suppliedInventory);
 
         List<SupplyConfig> configs = getSupplyConfigs(ctx);
         if (configs.isEmpty()) return;
@@ -216,10 +219,11 @@ public class SupplierModule implements Module, TickingModule, RoutingModule {
             long reserved = reservedThisCycle;
             long toRequest = requestAmount(modeConfig, config.amount(), currentAmount, pendingAmount,
                     () -> Math.max(0, getAvailableSpace(ctx, supplierDir, stack) - reserved),
-                    () -> network.getAvailableAmount(stack));
+                    () -> network.getAvailableAmount(stack, ctx.pos(), forbiddenSourceInventories));
 
             if (toRequest > 0) {
-                network.placeOrder(ItemStorageLookup.of(stack), toRequest, ctx.pos(), modeConfig.fulfillmentMode());
+                network.placeOrder(ItemStorageLookup.of(stack), toRequest, ctx.pos(), modeConfig.fulfillmentMode(),
+                        forbiddenSourceInventories);
                 reservedThisCycle += toRequest;
             }
         }

@@ -163,8 +163,23 @@ public class PipeNetwork implements ILogisticsNetwork {
     }
 
     @Override
+    public void registerSupply(
+            BlockPos pos,
+            Map<IItemKey, Long> items,
+            int priority,
+            Map<IItemKey, Set<BlockPos>> sourceInventories) {
+        controller.registerSupply(pos, items, priority, sourceInventories);
+    }
+
+    @Override
     public long getAvailableAmount(ItemStack stack) {
         return controller.getAvailableAmount(ItemStorageLookup.of(stack));
+    }
+
+    @Override
+    public long getAvailableAmount(
+            ItemStack stack, BlockPos requester, Set<BlockPos> forbiddenSourceInventories) {
+        return controller.getAvailableAmount(ItemStorageLookup.of(stack), requester, forbiddenSourceInventories);
     }
 
     @Override
@@ -175,6 +190,16 @@ public class PipeNetwork implements ILogisticsNetwork {
     @Override
     public UUID placeOrder(IItemKey item, long amount, BlockPos requester, FulfillmentMode fulfillmentMode) {
         return controller.placeOrder(item, amount, requester, fulfillmentMode);
+    }
+
+    @Override
+    public UUID placeOrder(
+            IItemKey item,
+            long amount,
+            BlockPos requester,
+            FulfillmentMode fulfillmentMode,
+            Set<BlockPos> forbiddenSourceInventories) {
+        return controller.placeOrder(item, amount, requester, fulfillmentMode, forbiddenSourceInventories);
     }
 
     @Override
