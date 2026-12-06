@@ -38,12 +38,34 @@ public interface ILogisticsNetwork {
     void registerSupply(BlockPos pos, Map<IItemKey, Long> items, int priority);
 
     /**
+     * Register supply together with the inventory positions each item was scanned from.
+     * Implementations may use this provenance to keep replenishment orders from sourcing the
+     * inventory they are trying to stock. The default preserves the legacy provenance-free behavior.
+     */
+    default void registerSupply(
+            BlockPos pos,
+            Map<IItemKey, Long> items,
+            int priority,
+            Map<IItemKey, Map<BlockPos, Long>> sourceInventories) {
+        registerSupply(pos, items, priority);
+    }
+
+    /**
      * Get the total available amount of an item across all providers.
      *
      * @param stack Item to query
      * @return Total available amount (Long.MAX_VALUE if any crafter can produce it)
      */
     long getAvailableAmount(ItemStack stack);
+
+    /**
+     * Get available supply visible to an order that must not use particular source inventories.
+     * The default preserves the legacy provenance-free behavior.
+     */
+    default long getAvailableAmount(
+            ItemStack stack, BlockPos requester, Set<BlockPos> forbiddenSourceInventories) {
+        return getAvailableAmount(stack);
+    }
 
     /**
      * Get all available items across all providers.
@@ -68,6 +90,20 @@ public interface ILogisticsNetwork {
     UUID placeOrder(IItemKey item, long amount, BlockPos requester, FulfillmentMode fulfillmentMode);
 
     /**
+     * Place a standing order whose real-stock fulfillment must not come from the given inventory
+     * positions. Dynamic producers remain eligible. The default preserves the legacy behavior for
+     * implementations that do not track source provenance.
+     */
+    default UUID placeOrder(
+            IItemKey item,
+            long amount,
+            BlockPos requester,
+            FulfillmentMode fulfillmentMode,
+            Set<BlockPos> forbiddenSourceInventories) {
+        return placeOrder(item, amount, requester, fulfillmentMode);
+    }
+
+    /**
      * Place a standing order with default {@link FulfillmentMode#PARTIAL} fulfillment.
      *
      * @param item      {@link IItemKey} identifying the item to request
@@ -85,6 +121,40 @@ public interface ILogisticsNetwork {
      * @param orderId order to cancel
      */
     void cancelOrder(UUID orderId);
+
+    /**
+     * Cancel all queued and in-flight item orders belonging to one requester. Used when the
+     * requester's delivery constraints change and already accepted dispatch work is no longer valid.
+     * The default preserves legacy implementations without requester-scoped cancellation.
+     */
+    default void cancelOrdersFor(BlockPos requester) {}
+
+    /**
+     * Invalidate only orders for {@code requester} that carry {@code forbiddenSourceInventory} in
+     * their order-time forbidden-source set. Used when a Supplier's destination inventory changes;
+     * unrestricted orders and orders for other requesters are unaffected.
+     */
+    default void invalidateOrdersForForbiddenSource(BlockPos requester, BlockPos forbiddenSourceInventory) {}
+
+    /** Whether remaining queued dispatch work for this order was explicitly invalidated. */
+    default boolean isItemOrderExplicitlyInvalidated(UUID orderId) {
+        return false;
+    }
+
+    /**
+     * Settle the unextracted remainder of an explicitly invalidated queued dispatch. Implementations
+     * keep any already extracted in-flight portion pending until it is delivered or lost.
+     */
+    default void notifyQueuedDispatchInvalidated(UUID orderId, BlockPos requester, IItemKey item, long unextractedAmount) {}
+
+    /**
+     * Whether provider stock is still reserved for a tracked item delivery. Providers use this
+     * to avoid subtracting the same queued dispatch from both their scan and the network's
+     * reservation accounting. The default preserves legacy implementations without reservations.
+     */
+    default boolean hasActiveItemReservation(UUID deliveryId) {
+        return false;
+    }
 
     /**
      * Register a fulfillment-check callback for a dynamic provider (crafter, machine, etc.).

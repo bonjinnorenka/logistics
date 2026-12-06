@@ -14,8 +14,10 @@ import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -36,6 +38,8 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
     private static final BlockPos CRAFTER_POS3 = new BlockPos(22, 0, 0);
     private static final BlockPos REQUESTER = new BlockPos(5, 0, 0);
     private static final BlockPos REQUESTER2 = new BlockPos(6, 0, 0);
+    private static final BlockPos SUPPLIED_INVENTORY = new BlockPos(5, 1, 0);
+    private static final BlockPos UPSTREAM_INVENTORY = new BlockPos(0, 1, 0);
 
     @BeforeEach
     void setUp() {
@@ -48,6 +52,14 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
 
     private IItemKey emerald() {
         return new TestItemKey(Items.EMERALD);
+    }
+
+    /** Mixed-source provenance in the Provider's physical scan/extraction order: cache, then upstream. */
+    private static Map<BlockPos, Long> mixedSources32() {
+        Map<BlockPos, Long> sources = new LinkedHashMap<>();
+        sources.put(SUPPLIED_INVENTORY, 32L);
+        sources.put(UPSTREAM_INVENTORY, 32L);
+        return sources;
     }
 
     private IItemKey oakLog() {
@@ -137,6 +149,152 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
         assertNotNull(cmd2);
         assertEquals(PROVIDER2, cmd2.provider(), "Should dispatch remainder from crafter");
         assertEquals(11L, cmd2.amount(), "Should dispatch exactly the remaining amount");
+    }
+
+    @Test
+    void testDispatch_skipsProviderAtRequesterPosition() {
+        controller.registerSupply(REQUESTER, Map.of(diamond(), 64L), 1);
+        controller.registerSupply(PROVIDER1, Map.of(diamond(), 64L), 1);
+
+        controller.placeOrder(diamond(), 16L, REQUESTER, FulfillmentMode.PARTIAL, Set.of(SUPPLIED_INVENTORY));
+
+        NetworkController.DispatchCommand cmd = controller.nextDispatchable();
+        assertNotNull(cmd);
+        assertEquals(PROVIDER1, cmd.provider(),
+                "A Supplier must not replenish its inventory through a Provider in the same pipe");
+    }
+
+    @Test
+    void testDispatch_samePositionProviderCanUseUpstreamInventory() {
+        controller.registerSupply(
+                REQUESTER,
+                Map.of(diamond(), 64L),
+                1,
+                Map.of(diamond(), Map.of(UPSTREAM_INVENTORY, 64L)));
+
+        controller.placeOrder(diamond(), 16L, REQUESTER, FulfillmentMode.PARTIAL, Set.of(SUPPLIED_INVENTORY));
+
+        NetworkController.DispatchCommand cmd = controller.nextDispatchable();
+        assertNotNull(cmd);
+        assertEquals(REQUESTER, cmd.provider(),
+                "A multi-inventory chassis Provider may serve upstream stock that did not come from the cache");
+    }
+
+    @Test
+    void testDispatch_requesterOnlyProviderCannotDispatch() {
+        controller.registerSupply(REQUESTER, Map.of(diamond(), 64L), 1);
+
+        controller.placeOrder(diamond(), 16L, REQUESTER, FulfillmentMode.PARTIAL, Set.of(SUPPLIED_INVENTORY));
+
+        assertNull(controller.nextDispatchable(),
+                "With no external source, a requester must not circulate stock through its own Provider");
+    }
+
+    @Test
+    void testDispatch_skipsSeparateProviderScanningSuppliedInventory() {
+        controller.registerSupply(
+                PROVIDER1,
+                Map.of(diamond(), 64L),
+                1,
+                Map.of(diamond(), Map.of(SUPPLIED_INVENTORY, 64L)));
+        controller.registerSupply(
+                PROVIDER2,
+                Map.of(diamond(), 64L),
+                1,
+                Map.of(diamond(), Map.of(UPSTREAM_INVENTORY, 64L)));
+
+        controller.placeOrder(diamond(), 16L, REQUESTER, FulfillmentMode.PARTIAL, Set.of(SUPPLIED_INVENTORY));
+
+        NetworkController.DispatchCommand cmd = controller.nextDispatchable();
+        assertNotNull(cmd);
+        assertEquals(PROVIDER2, cmd.provider(),
+                "A separate Provider exposing the stocked inventory must not replenish that same inventory");
+    }
+
+    @Test
+    void testDispatch_unrelatedRequesterCanUseSuppliedInventoryProvider() {
+        controller.registerSupply(
+                PROVIDER1,
+                Map.of(diamond(), 64L),
+                1,
+                Map.of(diamond(), Map.of(SUPPLIED_INVENTORY, 64L)));
+
+        controller.placeOrder(diamond(), 16L, REQUESTER2, FulfillmentMode.PARTIAL, Set.of(new BlockPos(6, 1, 0)));
+
+        NetworkController.DispatchCommand cmd = controller.nextDispatchable();
+        assertNotNull(cmd);
+        assertEquals(PROVIDER1, cmd.provider(),
+                "The cache Provider must remain available to unrelated requesters");
+    }
+
+    @Test
+    void testDispatch_crafterRemainsEligibleWhenRealStockIsForbidden() {
+        controller.registerSupply(
+                PROVIDER1,
+                Map.of(diamond(), 64L),
+                1,
+                Map.of(diamond(), Map.of(SUPPLIED_INVENTORY, 64L)));
+        controller.registerSupply(CRAFTER_POS, Map.of(diamond(), 0L), 5);
+        controller.registerProviderCheck(CRAFTER_POS, (amount, checker) -> List.of());
+
+        controller.placeOrder(diamond(), 16L, REQUESTER, FulfillmentMode.PARTIAL, Set.of(SUPPLIED_INVENTORY));
+
+        NetworkController.DispatchCommand cmd = controller.nextDispatchable();
+        assertNotNull(cmd);
+        assertEquals(CRAFTER_POS, cmd.provider(),
+                "A crafter produces new stock instead of circulating the supplied inventory");
+    }
+
+    @Test
+    void testAvailableAmount_excludesForbiddenSourceInventory() {
+        controller.registerSupply(
+                PROVIDER1,
+                Map.of(diamond(), 64L),
+                1,
+                Map.of(diamond(), Map.of(SUPPLIED_INVENTORY, 64L)));
+        controller.registerSupply(
+                PROVIDER2,
+                Map.of(diamond(), 10L),
+                1,
+                Map.of(diamond(), Map.of(UPSTREAM_INVENTORY, 64L)));
+
+        assertEquals(10L, controller.getAvailableAmount(diamond(), REQUESTER, Set.of(SUPPLIED_INVENTORY)));
+    }
+
+    @Test
+    void testFailedDeliveryRetryPreservesForbiddenSourceExclusion() {
+        controller.registerSupply(
+                PROVIDER1,
+                Map.of(diamond(), 64L),
+                1,
+                Map.of(diamond(), Map.of(SUPPLIED_INVENTORY, 64L)));
+        controller.registerSupply(
+                PROVIDER2,
+                Map.of(diamond(), 16L),
+                1,
+                Map.of(diamond(), Map.of(UPSTREAM_INVENTORY, 64L)));
+        controller.placeOrder(diamond(), 16L, REQUESTER, FulfillmentMode.PARTIAL, Set.of(SUPPLIED_INVENTORY));
+
+        NetworkController.DispatchCommand cmd = controller.nextDispatchable();
+        assertNotNull(cmd);
+        assertEquals(PROVIDER2, cmd.provider());
+        controller.recordDispatched(cmd.orderId(), 16L);
+        assertNotNull(controller.notifyDeliveryFailed(cmd.orderId(), REQUESTER, diamond(), 16L));
+
+        controller.removeSupply(PROVIDER2);
+
+        assertNull(controller.nextDispatchable(),
+                "A retried Supplier order must not fall back to the inventory it is replenishing");
+
+        controller.registerSupply(
+                PROVIDER2,
+                Map.of(diamond(), 16L),
+                1,
+                Map.of(diamond(), Map.of(UPSTREAM_INVENTORY, 16L)));
+        NetworkController.DispatchCommand retry = controller.nextDispatchable();
+        assertNotNull(retry);
+        assertEquals(Set.of(SUPPLIED_INVENTORY), retry.forbiddenSourceInventories(),
+                "The replacement retry order must keep the original order-time exclusion");
     }
 
     // ===== Supply Reservation =====
@@ -489,6 +647,78 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
         assertNull(controller.nextDispatchable());
     }
 
+
+    @Test
+    void testInvalidateOrdersForForbiddenSourceLeavesUnrestrictedOrdersForSameRequester() {
+        controller.placeOrder(diamond(), 16L, REQUESTER, FulfillmentMode.PARTIAL, Set.of(SUPPLIED_INVENTORY));
+        controller.placeOrder(diamond(), 8L, REQUESTER);
+        controller.placeOrder(emerald(), 4L, REQUESTER, FulfillmentMode.PARTIAL, Set.of(UPSTREAM_INVENTORY));
+
+        controller.invalidateOrdersForForbiddenSource(REQUESTER, SUPPLIED_INVENTORY);
+
+        assertEquals(8L, controller.getOrderedAmountFor(REQUESTER, diamond()));
+        assertEquals(4L, controller.getOrderedAmountFor(REQUESTER, emerald()));
+    }
+
+    @Test
+    void testInvalidatedQueuedDispatchKeepsPhysicallyExtractedAmountPending() {
+        controller.registerSupply(PROVIDER1, Map.of(diamond(), 64L), 1);
+        UUID orderId = controller.placeOrder(
+                diamond(), 32L, REQUESTER, FulfillmentMode.PARTIAL, Set.of(SUPPLIED_INVENTORY));
+        NetworkController.DispatchCommand command = controller.nextDispatchable();
+        assertNotNull(command);
+        controller.recordDispatched(orderId, command.amount());
+
+        controller.invalidateOrdersForForbiddenSource(REQUESTER, SUPPLIED_INVENTORY);
+
+        assertTrue(controller.isOrderExplicitlyInvalidated(orderId));
+        assertEquals(32L, controller.getOrderedAmountFor(REQUESTER, diamond()),
+                "the provider may already have extracted part of the accepted dispatch");
+
+        controller.notifyQueuedDispatchInvalidated(orderId, REQUESTER, diamond(), 24L);
+
+        assertEquals(8L, controller.getOrderedAmountFor(REQUESTER, diamond()),
+                "only the eight already extracted items remain pending");
+        assertTrue(controller.isOrderExplicitlyInvalidated(orderId));
+
+        controller.notifyDelivery(orderId, REQUESTER, diamond(), 8L);
+
+        assertEquals(0L, controller.getOrderedAmountFor(REQUESTER, diamond()));
+        assertFalse(controller.isOrderExplicitlyInvalidated(orderId));
+    }
+
+    @Test
+    void testInvalidatedDeliveryFailureDoesNotRetryWithStaleForbiddenSource() {
+        controller.registerSupply(PROVIDER1, Map.of(diamond(), 64L), 1);
+        UUID orderId = controller.placeOrder(
+                diamond(), 32L, REQUESTER, FulfillmentMode.PARTIAL, Set.of(SUPPLIED_INVENTORY));
+        NetworkController.DispatchCommand command = controller.nextDispatchable();
+        assertNotNull(command);
+        controller.recordDispatched(orderId, command.amount());
+        controller.invalidateOrdersForForbiddenSource(REQUESTER, SUPPLIED_INVENTORY);
+
+        UUID retry = controller.notifyDeliveryFailed(orderId, REQUESTER, diamond(), 32L);
+
+        assertNull(retry);
+        assertFalse(controller.isOrderExplicitlyInvalidated(orderId));
+        assertNull(controller.nextDispatchable());
+    }
+
+    @Test
+    void testCancelOrdersForMakesDispatchedOrderInactive() {
+        controller.registerSupply(PROVIDER1, Map.of(diamond(), 64L), 1);
+        UUID orderId = controller.placeOrder(diamond(), 16L, REQUESTER);
+        NetworkController.DispatchCommand command = controller.nextDispatchable();
+        assertNotNull(command);
+        controller.recordDispatched(orderId, command.amount());
+        assertTrue(controller.hasActiveOrder(orderId));
+
+        controller.cancelOrdersFor(REQUESTER);
+
+        assertFalse(controller.hasActiveOrder(orderId));
+        assertFalse(controller.hasActiveReservation(orderId));
+    }
+
     @Test
     void testCancelOrdersFor_doesNotAffectOtherRequesters() {
         controller.registerSupply(PROVIDER1, Map.of(diamond(), 64L), 1);
@@ -808,4 +1038,152 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
         assertTrue(capturedMissing.stream().anyMatch(v -> v.matches(new ItemStack(Items.OAK_LOG))),
                 "Missing item should be the root ingredient (oak log), got: " + capturedMissing);
     }
+    @Test
+    void testDispatch_mixedSourceProviderUsesOnlyAllowedQuantity() {
+        controller.registerSupply(
+                PROVIDER1,
+                Map.of(diamond(), 64L),
+                1,
+                Map.of(diamond(), mixedSources32()));
+
+        assertEquals(32L, controller.getAvailableAmount(diamond(), REQUESTER, Set.of(SUPPLIED_INVENTORY)));
+
+        controller.placeOrder(diamond(), 40L, REQUESTER, FulfillmentMode.PARTIAL, Set.of(SUPPLIED_INVENTORY));
+        NetworkController.DispatchCommand cmd = controller.nextDispatchable();
+        assertNotNull(cmd);
+        assertEquals(32L, cmd.amount(), "only the upstream half of a mixed-source Provider is eligible");
+        assertEquals(Set.of(SUPPLIED_INVENTORY), cmd.forbiddenSourceInventories(),
+                "the order-time exclusion must propagate into the dispatch command");
+
+        controller.recordDispatched(cmd.orderId(), 32L);
+        assertNull(controller.nextDispatchable(),
+                "the reserved upstream half must not be allocated again to the remaining order");
+    }
+
+    @Test
+    void testFULL_usesOnlyEligibleMixedSourceQuantity() {
+        controller.registerSupply(
+                PROVIDER1,
+                Map.of(diamond(), 64L),
+                1,
+                Map.of(diamond(), mixedSources32()));
+
+        controller.placeOrder(diamond(), 33L, REQUESTER, FulfillmentMode.FULL, Set.of(SUPPLIED_INVENTORY));
+        assertNull(controller.nextDispatchable(), "forbidden cache stock must not count toward a FULL order");
+    }
+
+    @Test
+    void testFULL_dispatchesWhenEligibleMixedSourceQuantityExactlyCoversOrder() {
+        controller.registerSupply(
+                PROVIDER1,
+                Map.of(diamond(), 64L),
+                1,
+                Map.of(diamond(), mixedSources32()));
+
+        controller.placeOrder(diamond(), 32L, REQUESTER, FulfillmentMode.FULL, Set.of(SUPPLIED_INVENTORY));
+        NetworkController.DispatchCommand cmd = controller.nextDispatchable();
+        assertNotNull(cmd);
+        assertEquals(32L, cmd.amount());
+    }
+
+    @Test
+    void testMixedSourceReservationsCannotDoubleAllocateAcrossOrders() {
+        controller.registerSupply(
+                PROVIDER1,
+                Map.of(diamond(), 64L),
+                1,
+                Map.of(diamond(), mixedSources32()));
+
+        controller.placeOrder(diamond(), 32L, REQUESTER, FulfillmentMode.PARTIAL, Set.of(SUPPLIED_INVENTORY));
+        NetworkController.DispatchCommand first = controller.nextDispatchable();
+        assertNotNull(first);
+        controller.recordDispatched(first.orderId(), 32L);
+
+        controller.placeOrder(diamond(), 32L, REQUESTER2, FulfillmentMode.PARTIAL);
+        NetworkController.DispatchCommand second = controller.nextDispatchable();
+        assertNotNull(second, "an unrestricted order may use stock forbidden only to the Supplier order");
+        assertEquals(32L, second.amount());
+        assertEquals(Set.of(), second.forbiddenSourceInventories(), "normal orders must not gain Supplier constraints");
+        controller.recordDispatched(second.orderId(), 32L);
+
+        controller.placeOrder(diamond(), 1L, new BlockPos(30, 1, 0), FulfillmentMode.PARTIAL);
+        assertNull(controller.nextDispatchable(), "all 64 mixed-source items are already reserved");
+    }
+
+    @Test
+    void testUnrestrictedReservationUsesCacheFirstAndLeavesUpstreamForSupplier() {
+        controller.registerSupply(
+                PROVIDER1,
+                Map.of(diamond(), 64L),
+                1,
+                Map.of(diamond(), mixedSources32()));
+
+        controller.placeOrder(diamond(), 32L, REQUESTER2, FulfillmentMode.PARTIAL);
+        NetworkController.DispatchCommand unrestricted = controller.nextDispatchable();
+        assertNotNull(unrestricted);
+        assertEquals(Set.of(), unrestricted.forbiddenSourceInventories());
+        controller.recordDispatched(unrestricted.orderId(), 32L);
+
+        controller.placeOrder(diamond(), 32L, REQUESTER, FulfillmentMode.PARTIAL, Set.of(SUPPLIED_INVENTORY));
+        NetworkController.DispatchCommand supplier = controller.nextDispatchable();
+        assertNotNull(supplier,
+                "the unrestricted reservation must consume cache stock first, leaving upstream stock eligible");
+        assertEquals(32L, supplier.amount());
+
+        controller.recordDispatched(supplier.orderId(), 32L);
+        controller.placeOrder(diamond(), 1L, new BlockPos(30, 1, 0), FulfillmentMode.PARTIAL);
+        assertNull(controller.nextDispatchable(), "both source inventories are now fully reserved");
+    }
+
+    @Test
+    void testPartialFulfillmentKeepsForbiddenSourcesOnRemainingOrder() {
+        controller.registerSupply(
+                PROVIDER1,
+                Map.of(diamond(), 16L),
+                1,
+                Map.of(diamond(), Map.of(UPSTREAM_INVENTORY, 16L)));
+
+        controller.placeOrder(diamond(), 32L, REQUESTER, FulfillmentMode.PARTIAL, Set.of(SUPPLIED_INVENTORY));
+        NetworkController.DispatchCommand first = controller.nextDispatchable();
+        assertNotNull(first);
+        assertEquals(16L, first.amount());
+        controller.recordDispatched(first.orderId(), 16L);
+        controller.notifyDelivery(first.orderId(), REQUESTER, diamond(), 16L);
+
+        controller.registerSupply(
+                PROVIDER1,
+                Map.of(diamond(), 16L),
+                1,
+                Map.of(diamond(), Map.of(UPSTREAM_INVENTORY, 16L)));
+        NetworkController.DispatchCommand remainder = controller.nextDispatchable();
+        assertNotNull(remainder);
+        assertEquals(16L, remainder.amount());
+        assertEquals(Set.of(SUPPLIED_INVENTORY), remainder.forbiddenSourceInventories(),
+                "the undispatched remainder must keep the order-time exclusion");
+    }
+
+    @Test
+    void testIngredientValidationUsesOnlyEligibleMixedSourceQuantity() {
+        controller.registerSupply(
+                PROVIDER1,
+                Map.of(diamond(), 64L),
+                1,
+                Map.of(diamond(), mixedSources32()));
+
+        assertFalse(controller.getMissingIngredients(diamond(), 33L, REQUESTER, Set.of(SUPPLIED_INVENTORY)).isEmpty(),
+                "forbidden stock must not count toward ingredient validation");
+    }
+
+    @Test
+    void testIngredientValidationDispatchesWhenEligibleMixedSourceQuantityExactlyCoversOrder() {
+        controller.registerSupply(
+                PROVIDER1,
+                Map.of(diamond(), 64L),
+                1,
+                Map.of(diamond(), mixedSources32()));
+
+        assertTrue(controller.getMissingIngredients(diamond(), 32L, REQUESTER, Set.of(SUPPLIED_INVENTORY)).isEmpty(),
+                "the allowed upstream quantity alone must satisfy ingredient validation");
+    }
+
 }

@@ -163,8 +163,23 @@ public class PipeNetwork implements ILogisticsNetwork {
     }
 
     @Override
+    public void registerSupply(
+            BlockPos pos,
+            Map<IItemKey, Long> items,
+            int priority,
+            Map<IItemKey, Map<BlockPos, Long>> sourceInventories) {
+        controller.registerSupply(pos, items, priority, sourceInventories);
+    }
+
+    @Override
     public long getAvailableAmount(ItemStack stack) {
         return controller.getAvailableAmount(ItemStorageLookup.of(stack));
+    }
+
+    @Override
+    public long getAvailableAmount(
+            ItemStack stack, BlockPos requester, Set<BlockPos> forbiddenSourceInventories) {
+        return controller.getAvailableAmount(ItemStorageLookup.of(stack), requester, forbiddenSourceInventories);
     }
 
     @Override
@@ -178,8 +193,43 @@ public class PipeNetwork implements ILogisticsNetwork {
     }
 
     @Override
+    public UUID placeOrder(
+            IItemKey item,
+            long amount,
+            BlockPos requester,
+            FulfillmentMode fulfillmentMode,
+            Set<BlockPos> forbiddenSourceInventories) {
+        return controller.placeOrder(item, amount, requester, fulfillmentMode, forbiddenSourceInventories);
+    }
+
+    @Override
     public void cancelOrder(UUID orderId) {
         controller.cancelOrder(orderId);
+    }
+
+    @Override
+    public void cancelOrdersFor(BlockPos requester) {
+        controller.cancelOrdersFor(requester);
+    }
+
+    @Override
+    public void invalidateOrdersForForbiddenSource(BlockPos requester, BlockPos forbiddenSourceInventory) {
+        controller.invalidateOrdersForForbiddenSource(requester, forbiddenSourceInventory);
+    }
+
+    @Override
+    public boolean isItemOrderExplicitlyInvalidated(UUID orderId) {
+        return controller.isOrderExplicitlyInvalidated(orderId);
+    }
+
+    @Override
+    public void notifyQueuedDispatchInvalidated(UUID orderId, BlockPos requester, IItemKey item, long unextractedAmount) {
+        controller.notifyQueuedDispatchInvalidated(orderId, requester, item, unextractedAmount);
+    }
+
+    @Override
+    public boolean hasActiveItemReservation(UUID deliveryId) {
+        return controller.hasActiveReservation(deliveryId);
     }
 
     @Override
@@ -389,7 +439,8 @@ public class PipeNetwork implements ILogisticsNetwork {
                     cmd.provider(), cmd.requester(), cmd.amount(), cmd.item().toStack(1).getItem());
             try {
                 CommandResult result = executor.execute(new NetworkCommand.ExtractCommand(
-                        cmd.provider(), cmd.requester(), cmd.item(), cmd.amount(), cmd.orderId()));
+                        cmd.provider(), cmd.requester(), cmd.item(), cmd.amount(), cmd.orderId(),
+                                cmd.forbiddenSourceInventories()));
                 if (result.isSuccess()) {
                     NetDbg.out("[Network {}] Shipped: {} | {} items",
                             getNetworkIdShort(id), cmd.orderId().toString().substring(0, 8),

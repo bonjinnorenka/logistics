@@ -17,6 +17,7 @@ import com.logistics.core.lib.pipe.TravelingItem;
 import com.logistics.core.lib.storage.IItemKey;
 import com.logistics.pipe.block.entity.PipeBlockEntity;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -221,11 +222,17 @@ public class ItemPipe extends Pipe {
      *         or 0 if no module could fulfill
      */
     public long dispatch(PipeContext ctx, BlockPos requester, IItemKey item, long amount, UUID deliveryId) {
+        return dispatch(ctx, requester, item, amount, deliveryId, Set.of());
+    }
+
+    /** Dispatch with source inventories the order must not use. */
+    public long dispatch(PipeContext ctx, BlockPos requester, IItemKey item, long amount, UUID deliveryId,
+            Set<BlockPos> forbiddenSourceInventories) {
         if (ctx.world().isClientSide()) return 0;
         for (Module module : getModules(ctx)) {
             if (module instanceof DispatchableModule dispatchable) {
-                long dispatched = dispatchable.onDispatch(ctx, requester, item, amount, deliveryId);
-                if (dispatched != 0) return dispatched; // propagate both success (>0) and deferred (<0)
+                long dispatched = dispatchable.onDispatch(ctx, requester, item, amount, deliveryId, forbiddenSourceInventories);
+                if (dispatched != 0) return dispatched;
             }
         }
         return 0;

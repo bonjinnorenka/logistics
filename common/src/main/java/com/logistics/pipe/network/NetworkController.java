@@ -36,15 +36,17 @@ public class NetworkController implements PlanningView {
         final BlockPos pos;
         long available;
         final int priority;
+        final Map<BlockPos, Long> sourceInventoryAmounts;
 
-        SupplyEntry(BlockPos pos, long available, int priority) {
+        SupplyEntry(BlockPos pos, long available, int priority, Map<BlockPos, Long> sourceInventoryAmounts) {
             this.pos = pos;
             this.available = available;
             this.priority = priority;
+            this.sourceInventoryAmounts = Collections.unmodifiableMap(new LinkedHashMap<>(sourceInventoryAmounts));
         }
 
         SupplyEntry copy() {
-            return new SupplyEntry(pos, available, priority);
+            return new SupplyEntry(pos, available, priority, sourceInventoryAmounts);
         }
     }
 
@@ -52,7 +54,16 @@ public class NetworkController implements PlanningView {
      * Command returned by {@link #nextDispatchable()} describing what the network wants dispatched.
      */
     public record DispatchCommand(
-            UUID orderId, BlockPos provider, BlockPos requester, IItemKey item, long amount) {}
+            UUID orderId,
+            BlockPos provider,
+            BlockPos requester,
+            IItemKey item,
+            long amount,
+            Set<BlockPos> forbiddenSourceInventories) {
+        public DispatchCommand {
+            forbiddenSourceInventories = forbiddenSourceInventories == null ? Set.of() : Set.copyOf(forbiddenSourceInventories);
+        }
+    }
 
     /**
      * Listener notified when an order is cancelled because its ingredient chain cannot be
@@ -97,6 +108,12 @@ public class NetworkController implements PlanningView {
 
     // Crafter buffer snapshots registered by CraftingModule each scan cycle
     private final Map<BlockPos, CrafterSnapshot> crafterSnapshots = new HashMap<>();
+
+    // Orders whose remaining queued dispatch must not extract because their delivery constraints
+    // were explicitly invalidated. In-transit bookkeeping stays until the physically extracted
+    // portion resolves, so this set is the difference between explicit invalidation and an
+    // unknown delivery id after a network rebuild.
+    private final Set<UUID> explicitlyInvalidatedOrders = new HashSet<>();
 
     // Providers skipped this tick because they returned a deferred result (e.g. buffer full).
     // Cleared at the start of each network tick via clearDeferredProviders().
@@ -146,6 +163,19 @@ public class NetworkController implements PlanningView {
      * @param priority dispatch priority (lower = preferred; 1 = real stock, 5 = crafter)
      */
     public void registerSupply(BlockPos pos, Map<IItemKey, Long> items, int priority) {
+        registerSupply(pos, items, priority, Map.of());
+    }
+
+    /**
+     * Register supply with the inventory positions each item was scanned from. The provenance is
+     * per item rather than per provider so a multi-inventory provider remains eligible for items
+     * that did not come from an order's forbidden inventory.
+     */
+    public void registerSupply(
+            BlockPos pos,
+            Map<IItemKey, Long> items,
+            int priority,
+            Map<IItemKey, Map<BlockPos, Long>> sourceInventories) {
         // Remove all existing entries for this position
         for (List<SupplyEntry> entries : supplyTable.values()) {
             entries.removeIf(e -> e.pos.equals(pos));
@@ -156,7 +186,11 @@ public class NetworkController implements PlanningView {
         for (Map.Entry<IItemKey, Long> entry : items.entrySet()) {
             if (entry.getValue() < 0) continue;
             List<SupplyEntry> list = supplyTable.computeIfAbsent(entry.getKey(), k -> new ArrayList<>());
-            list.add(new SupplyEntry(pos, entry.getValue(), priority));
+            list.add(new SupplyEntry(
+                    pos,
+                    entry.getValue(),
+                    priority,
+                    sourceInventories.getOrDefault(entry.getKey(), Map.of())));
             list.sort(BASE_ORDER);
         }
     }
@@ -179,9 +213,23 @@ public class NetworkController implements PlanningView {
      * @return UUID of the new order (store for later cancellation)
      */
     public UUID placeOrder(IItemKey item, long amount, BlockPos requester, FulfillmentMode fulfillmentMode) {
+        return placeOrder(item, amount, requester, fulfillmentMode, Set.of());
+    }
+
+    /**
+     * Place a standing order that real-stock providers must not fill from {@code forbiddenSourceInventories}.
+     * Dynamic providers (crafters/processes) remain eligible: they produce the ordered item rather
+     * than circulating stock already present in the destination inventory.
+     */
+    public UUID placeOrder(
+            IItemKey item,
+            long amount,
+            BlockPos requester,
+            FulfillmentMode fulfillmentMode,
+            Set<BlockPos> forbiddenSourceInventories) {
         if (amount <= 0) throw new IllegalArgumentException("Order amount must be positive, got: " + amount);
         UUID id = UUID.randomUUID();
-        orderQueue.put(id, new Order(id, item, amount, requester, fulfillmentMode));
+        orderQueue.put(id, new Order(id, item, amount, requester, fulfillmentMode, forbiddenSourceInventories));
         orderedForRequester
                 .computeIfAbsent(requester, k -> new HashMap<>())
                 .merge(item, amount, Long::sum);
@@ -232,6 +280,66 @@ public class NetworkController implements PlanningView {
             return false;
         });
         orderedForRequester.remove(requester);
+    }
+
+    /**
+     * Invalidate only orders that were placed with {@code forbiddenSourceInventory} in their
+     * forbidden-source set. Undispatched portions are cancelled immediately. Amounts already
+     * accepted by a provider stay in the in-transit books until the provider reports how much of
+     * its physical queue was still unextracted, because some of the accepted amount may already
+     * be traveling and must continue to count as pending.
+     */
+    public void invalidateOrdersForForbiddenSource(BlockPos requester, BlockPos forbiddenSourceInventory) {
+        orderQueue.entrySet().removeIf(e -> {
+            Order order = e.getValue();
+            if (!usesForbiddenSource(order, requester, forbiddenSourceInventory)) return false;
+            decrementOrdered(order.requester(), order.item(), order.amount());
+            return true;
+        });
+
+        for (Order order : inTransitOrders.values()) {
+            if (usesForbiddenSource(order, requester, forbiddenSourceInventory)) {
+                explicitlyInvalidatedOrders.add(order.id());
+            }
+        }
+    }
+
+    private static boolean usesForbiddenSource(Order order, BlockPos requester, BlockPos forbiddenSourceInventory) {
+        return order.requester().equals(requester)
+                && order.forbiddenSourceInventories().contains(forbiddenSourceInventory);
+    }
+
+    /** Whether this order's remaining queued dispatch was explicitly invalidated. */
+    public boolean isOrderExplicitlyInvalidated(UUID orderId) {
+        return explicitlyInvalidatedOrders.contains(orderId);
+    }
+
+    /**
+     * Settle the unextracted portion of an explicitly invalidated provider queue entry. The rest of
+     * the in-transit amount is already physically extracted, so it remains pending until delivery or
+     * delivery failure resolves it.
+     */
+    public void notifyQueuedDispatchInvalidated(UUID orderId, BlockPos requester, IItemKey item, long unextractedAmount) {
+        if (!explicitlyInvalidatedOrders.contains(orderId) || unextractedAmount <= 0) return;
+        Order tracked = inTransitOrders.get(orderId);
+        if (tracked == null || !tracked.requester().equals(requester) || !tracked.item().equals(item)) {
+            LogisticsMod.LOGGER.warn(
+                    "Rejected invalidated-queue acknowledgement for delivery {} (requester={}, item={}, amount={})",
+                    orderId, requester, item.toStack(1).getItem(), unextractedAmount);
+            return;
+        }
+
+        long resolved = Math.min(unextractedAmount, tracked.amount());
+        releaseInTransit(orderId, resolved);
+        decrementOrdered(tracked.requester(), tracked.item(), resolved);
+        reservationManager.releaseInFlight(orderId, tracked.item(), resolved);
+        clearInvalidationIfResolved(orderId);
+    }
+
+    private void clearInvalidationIfResolved(UUID orderId) {
+        if (!orderQueue.containsKey(orderId) && !inTransitOrders.containsKey(orderId)) {
+            explicitlyInvalidatedOrders.remove(orderId);
+        }
     }
 
     // ===== Dispatch =====
@@ -304,6 +412,7 @@ public class NetworkController implements PlanningView {
         // behind it — including the crafter, which always sorts last.
         for (SupplyEntry supply : orderedFor(order.requester(), entries)) {
             if (deferredProviders.contains(supply.pos)) continue;
+            if (supply.available > 0 && eligibleAmount(order, supply) == 0) continue;
 
             DispatchCommand cmd = tryDispatchFrom(orderIt, order, entries, supply);
             if (cmd != null) return cmd;
@@ -331,6 +440,91 @@ public class NetworkController implements PlanningView {
         return ordered;
     }
 
+    private static long eligibleAmount(Order order, SupplyEntry supply) {
+        return eligibleAmount(
+                order.requester(), order.forbiddenSourceInventories(), supply.pos, supply.available,
+                supply.sourceInventoryAmounts);
+    }
+
+    /**
+     * Real stock forbidden by an order excludes only the quantity scanned from the forbidden
+     * inventories, not unrelated stock the same provider exposes. The position equality fallback
+     * covers older/zero-provenance registrations; dynamic providers ({@code available == 0}) are
+     * producers, not stock sources, and stay eligible.
+     */
+    private static long eligibleAmount(
+            BlockPos requester,
+            Set<BlockPos> forbiddenSourceInventories,
+            BlockPos provider,
+            long available,
+            Map<BlockPos, Long> sourceInventoryAmounts) {
+        if (available == 0 || forbiddenSourceInventories.isEmpty()) return available;
+        if (sourceInventoryAmounts.isEmpty()) return provider.equals(requester) ? 0 : available;
+        long forbidden = 0;
+        for (Map.Entry<BlockPos, Long> source : sourceInventoryAmounts.entrySet()) {
+            if (forbiddenSourceInventories.contains(source.getKey())) forbidden += source.getValue();
+        }
+        return Math.max(0, available - forbidden);
+    }
+
+    private long eligibleAfterReservations(Order order, SupplyEntry supply) {
+        return eligibleAfterReservations(
+                order.requester(), order.forbiddenSourceInventories(), order.item(), supply);
+    }
+
+    /**
+     * Eligible stock after replaying active reservations against the same source-inventory order
+     * the Provider scans and extracts. Reservation order matters: an unrestricted order may consume
+     * cache stock first, while a Supplier order skips that cache and consumes upstream stock first.
+     */
+    private long eligibleAfterReservations(
+            BlockPos requester, Set<BlockPos> forbiddenSourceInventories, IItemKey item, SupplyEntry supply) {
+        long rawEligible = eligibleAmount(
+                requester, forbiddenSourceInventories, supply.pos, supply.available, supply.sourceInventoryAmounts);
+        if (rawEligible == 0) return 0;
+        List<ItemReservation> reservations = reservationManager.getActiveReservations(supply.pos, item);
+        if (reservations.isEmpty()) return rawEligible;
+
+        if (supply.sourceInventoryAmounts.isEmpty()) {
+            long reserved = 0;
+            for (ItemReservation reservation : reservations) reserved += reservation.amount;
+            return Math.max(0, rawEligible - reserved);
+        }
+
+        Map<BlockPos, Long> remainingBySource = new LinkedHashMap<>(supply.sourceInventoryAmounts);
+        long attributedTotal = 0;
+        for (long amount : remainingBySource.values()) attributedTotal += amount;
+        long unallocatedReserved = 0;
+
+        for (ItemReservation reservation : reservations) {
+            long left = reservation.amount;
+            for (var it = remainingBySource.entrySet().iterator(); it.hasNext() && left > 0; ) {
+                Map.Entry<BlockPos, Long> source = it.next();
+                if (reservation.forbiddenSourceInventories.contains(source.getKey())) continue;
+                long take = Math.min(left, source.getValue());
+                if (take <= 0) continue;
+                left -= take;
+                if (take == source.getValue()) it.remove();
+                else source.setValue(source.getValue() - take);
+            }
+            unallocatedReserved += left;
+        }
+
+        long eligibleRemaining = 0;
+        for (Map.Entry<BlockPos, Long> source : remainingBySource.entrySet()) {
+            if (!forbiddenSourceInventories.contains(source.getKey())) eligibleRemaining += source.getValue();
+        }
+
+        // Provenance-free surplus is legacy stock: allocate reservation leftovers against it, and
+        // keep the same-position safe fallback used by eligibleAmount.
+        long unattributed = Math.max(0, supply.available - attributedTotal);
+        long unattributedRemaining = Math.max(0, unattributed - unallocatedReserved);
+        if (!supply.pos.equals(requester) || forbiddenSourceInventories.isEmpty()) {
+            eligibleRemaining += unattributedRemaining;
+        }
+        return Math.min(rawEligible, eligibleRemaining);
+    }
+
     /**
      * Attempt a dispatch from one supply entry. Returns {@code null} when this entry cannot serve
      * the order, leaving the caller free to try the next one.
@@ -341,17 +535,19 @@ public class NetworkController implements PlanningView {
             SupplyEntry supply) {
         if (supply.available == 0) {
             // On-demand supply (crafter): validate ingredient chain before dispatching
-            List<IItemKey> missing = getMissingIngredients(order.item(), order.amount());
+            List<IItemKey> missing = getMissingIngredients(
+                    order.item(), order.amount(), order.requester(), order.forbiddenSourceInventories());
             if (!missing.isEmpty()) {
                 cancelAndNotify(orderIt, order, missing);
                 return null;
             }
             return new DispatchCommand(
-                    order.id(), supply.pos, order.requester(), order.item(), order.amount());
+                    order.id(), supply.pos, order.requester(), order.item(), order.amount(),
+                    order.forbiddenSourceInventories());
         }
 
         // Real stock: compute effective availability (raw minus active reservations)
-        long effective = reservationManager.effectiveAvailable(supply.pos, order.item(), supply.available);
+        long effective = eligibleAfterReservations(order, supply);
 
         // Fully reserved by other in-flight orders; the caller moves on to the next entry.
         if (effective == 0) return null;
@@ -359,13 +555,14 @@ public class NetworkController implements PlanningView {
         if (effective >= order.amount()) {
             // Full fill from real stock: create a hard reservation
             reservationManager.reserve(order.id(), supply.pos, order.requester(),
-                    order.item(), order.amount(), true);
-            if (effective - order.amount() == 0) {
+                    order.item(), order.amount(), true, order.forbiddenSourceInventories());
+            if (reservationManager.effectiveAvailable(supply.pos, order.item(), supply.available) == 0) {
                 entries.remove(supply);
                 if (entries.isEmpty()) supplyTable.remove(order.item());
             }
             return new DispatchCommand(
-                    order.id(), supply.pos, order.requester(), order.item(), order.amount());
+                    order.id(), supply.pos, order.requester(), order.item(), order.amount(),
+                    order.forbiddenSourceInventories());
         }
 
         // Partial fill from real stock — pre-check only when a crafter also covers this item
@@ -378,9 +575,11 @@ public class NetworkController implements PlanningView {
         // the order. !crafterExists alone was too narrow: it would stall when stock is split
         // across multiple providers even though their combined total is sufficient.
         if (order.fulfillmentMode() == FulfillmentMode.FULL
-                && getAvailableAmount(order.item()) < order.amount()) return null;
+                && getAvailableAmount(order.item(), order.requester(), order.forbiddenSourceInventories())
+                        < order.amount()) return null;
         if (crafterExists) {
-            List<IItemKey> missing = getMissingIngredients(order.item(), order.amount());
+            List<IItemKey> missing = getMissingIngredients(
+                    order.item(), order.amount(), order.requester(), order.forbiddenSourceInventories());
             if (!missing.isEmpty()) {
                 cancelAndNotify(orderIt, order, missing);
                 return null;
@@ -389,11 +588,14 @@ public class NetworkController implements PlanningView {
 
         // Pre-check passed (or no crafter covers this item): dispatch partial stock now
         reservationManager.reserve(order.id(), supply.pos, order.requester(),
-                order.item(), effective, true);
-        entries.remove(supply);
-        if (entries.isEmpty()) supplyTable.remove(order.item());
+                order.item(), effective, true, order.forbiddenSourceInventories());
+        if (reservationManager.effectiveAvailable(supply.pos, order.item(), supply.available) == 0) {
+            entries.remove(supply);
+            if (entries.isEmpty()) supplyTable.remove(order.item());
+        }
         return new DispatchCommand(
-                order.id(), supply.pos, order.requester(), order.item(), effective);
+                order.id(), supply.pos, order.requester(), order.item(), effective,
+                order.forbiddenSourceInventories());
     }
 
     /**
@@ -428,7 +630,7 @@ public class NetworkController implements PlanningView {
             orderQueue.remove(order.id());
         } else {
             orderQueue.put(order.id(), new Order(order.id(), order.item(), order.amount() - amount,
-                    order.requester(), order.fulfillmentMode()));
+                    order.requester(), order.fulfillmentMode(), order.forbiddenSourceInventories()));
         }
     }
 
@@ -517,6 +719,7 @@ public class NetworkController implements PlanningView {
         if (resolved == null) return;
         NetDbg.out("Delivery notified: {} received {}x {}",
                 requester, resolved.amount(), item.toStack(1).getItem());
+        clearInvalidationIfResolved(orderId);
     }
 
     /**
@@ -532,7 +735,12 @@ public class NetworkController implements PlanningView {
 
         NetDbg.out("Delivery failed: {} lost {}x {}",
                 resolved.requester(), resolved.amount(), resolved.item().toStack(1).getItem());
-        return placeOrder(resolved.item(), resolved.amount(), resolved.requester(), resolved.fulfillmentMode());
+        if (explicitlyInvalidatedOrders.contains(orderId)) {
+            clearInvalidationIfResolved(orderId);
+            return null;
+        }
+        return placeOrder(resolved.item(), resolved.amount(), resolved.requester(), resolved.fulfillmentMode(),
+                resolved.forbiddenSourceInventories());
     }
 
     /**
@@ -597,9 +805,19 @@ public class NetworkController implements PlanningView {
      * ingredient(s). Creates a fresh shared-reservation context for the whole validation tree.
      */
     public List<IItemKey> getMissingIngredients(IItemKey item, long amount) {
+        return getMissingIngredients(item, amount, null, Set.of());
+    }
+
+    /**
+     * Dry-run check for an order whose root item must not come from forbidden source inventories.
+     * The exclusion is intentionally root-only: ingredients of a different type already inside the
+     * destination inventory may legitimately be transformed into the requested stock.
+     */
+    public List<IItemKey> getMissingIngredients(
+            IItemKey item, long amount, @Nullable BlockPos requester, Set<BlockPos> forbiddenSourceInventories) {
         Map<IItemKey, Long> claimed = new HashMap<>();
         Set<IItemKey> visited = new HashSet<>();
-        return collectMissing(item, amount, claimed, visited);
+        return collectMissing(item, amount, claimed, visited, requester, forbiddenSourceInventories, true);
     }
 
     /**
@@ -614,7 +832,8 @@ public class NetworkController implements PlanningView {
      */
     private List<IItemKey> collectMissing(
             IItemKey item, long amount,
-            Map<IItemKey, Long> claimed, Set<IItemKey> visited) {
+            Map<IItemKey, Long> claimed, Set<IItemKey> visited,
+            @Nullable BlockPos rootRequester, Set<BlockPos> rootForbiddenSources, boolean excludeRootStock) {
         if (!visited.add(item)) return List.of(); // cycle guard: optimistically assume satisfiable
 
         try {
@@ -623,7 +842,13 @@ public class NetworkController implements PlanningView {
             List<SupplyEntry> entries = supplyTable.get(item);
             if (entries != null) {
                 for (SupplyEntry e : entries) {
-                    if (e.available > 0) realStock += e.available;
+                    if (e.available <= 0) continue;
+                    if (excludeRootStock
+                            && rootRequester != null
+                            && eligibleAmount(rootRequester, rootForbiddenSources, e.pos, e.available, e.sourceInventoryAmounts) == 0) {
+                        continue;
+                    }
+                    realStock += eligibleAfterReservations(rootRequester, rootForbiddenSources, item, e);
                 }
             }
 
@@ -656,7 +881,7 @@ public class NetworkController implements PlanningView {
                         return List.of(item);
                     }
                     IngredientChecker checker = (ing, amt) ->
-                            collectMissing(ItemStorageLookup.of(ing), amt, claimed, visited);
+                            collectMissing(ItemStorageLookup.of(ing), amt, claimed, visited, null, Set.of(), false);
                     List<IItemKey> missing = check.getMissing(remaining, checker);
                     if (missing.isEmpty()) return List.of();
                     return missing; // return first failure; only one provider is tried
@@ -685,6 +910,16 @@ public class NetworkController implements PlanningView {
     /** {@code true} if the order is still pending in the queue (not yet fully dispatched). */
     public boolean hasOrder(UUID orderId) {
         return orderQueue.containsKey(orderId);
+    }
+
+    /** {@code true} while the order is either queued or has dispatched items in flight. */
+    public boolean hasActiveOrder(UUID orderId) {
+        return orderQueue.containsKey(orderId) || inTransitOrders.containsKey(orderId);
+    }
+
+    /** {@code true} while provider stock is still reserved for this order/delivery id. */
+    public boolean hasActiveReservation(UUID orderId) {
+        return reservationManager.hasActiveReservationForOrder(orderId);
     }
 
     // ===== PlanningView =====
@@ -741,12 +976,25 @@ public class NetworkController implements PlanningView {
      * since the item can always be crafted. Otherwise returns the sum of real-stock amounts.
      */
     public long getAvailableAmount(IItemKey item) {
+        return getAvailableAmount(item, null, Set.of());
+    }
+
+    /**
+     * Total supply visible to an order that forbids particular source inventories. Dynamic
+     * providers still make the amount effectively unlimited because they produce new items.
+     */
+    public long getAvailableAmount(
+            IItemKey item, @Nullable BlockPos requester, Set<BlockPos> forbiddenSourceInventories) {
         List<SupplyEntry> entries = supplyTable.get(item);
         if (entries == null || entries.isEmpty()) return 0L;
         long total = 0;
         for (SupplyEntry e : entries) {
             if (e.available == 0) return Long.MAX_VALUE; // crafter: on-demand, effectively unlimited
-            total += e.available;
+            if (requester != null
+                    && eligibleAmount(requester, forbiddenSourceInventories, e.pos, e.available, e.sourceInventoryAmounts) == 0) {
+                continue;
+            }
+            total += eligibleAfterReservations(requester, forbiddenSourceInventories, item, e);
         }
         return total;
     }
@@ -801,6 +1049,9 @@ public class NetworkController implements PlanningView {
         // Merge provider checks
         providerChecks.putAll(other.providerChecks);
 
+        // Merge explicit invalidations
+        explicitlyInvalidatedOrders.addAll(other.explicitlyInvalidatedOrders);
+
         // Merge reservations
         reservationManager.merge(other.reservationManager);
 
@@ -837,13 +1088,15 @@ public class NetworkController implements PlanningView {
         if (shipped <= 0) return;
         inTransitOrders.merge(
                 order.id(),
-                new Order(order.id(), order.item(), shipped, order.requester(), order.fulfillmentMode()),
+                new Order(order.id(), order.item(), shipped, order.requester(), order.fulfillmentMode(),
+                        order.forbiddenSourceInventories()),
                 (existing, added) -> new Order(
                         existing.id(),
                         existing.item(),
                         existing.amount() + added.amount(),
                         existing.requester(),
-                        existing.fulfillmentMode()));
+                        existing.fulfillmentMode(),
+                        existing.forbiddenSourceInventories()));
     }
 
     @Nullable
@@ -861,7 +1114,9 @@ public class NetworkController implements PlanningView {
                 tracked.item(),
                 tracked.amount() - amount,
                 tracked.requester(),
-                tracked.fulfillmentMode()));
-        return new Order(tracked.id(), tracked.item(), amount, tracked.requester(), tracked.fulfillmentMode());
+                tracked.fulfillmentMode(),
+                tracked.forbiddenSourceInventories()));
+        return new Order(tracked.id(), tracked.item(), amount, tracked.requester(), tracked.fulfillmentMode(),
+                tracked.forbiddenSourceInventories());
     }
 }

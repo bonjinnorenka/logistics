@@ -39,6 +39,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.LongSupplier;
 
 /**
@@ -91,14 +92,24 @@ public class SupplierModule implements Module, TickingModule, RoutingModule {
     @Override
     public void onConnectionsChanged(PipeContext ctx, List<Direction> options) {
         List<Direction> inventoryFaces = ctx.getInventoryConnections();
-        if (inventoryFaces.isEmpty()) {
-            setSupplierDirection(ctx, null);
-            return;
+        Direction current = getSupplierDirection(ctx);
+        Direction next = inventoryFaces.isEmpty()
+                ? null
+                : (current != null && inventoryFaces.contains(current) ? current : inventoryFaces.getFirst());
+
+        if (current != null && current != next) {
+            // Orders carry the old inventory as their forbidden source. If the destination changed,
+            // leaving those orders alive would let the old dispatch queue extract the new target and
+            // send it straight back into itself. Invalidate just those constrained orders; the next
+            // supply cycle re-orders with the new target's exclusion.
+            ILogisticsNetwork network = ctx.world() == null ? null : NetworkRegistry.getNetwork(ctx.world(), ctx.pos());
+            if (network != null) {
+                network.invalidateOrdersForForbiddenSource(ctx.pos(), ctx.pos().relative(current));
+            }
         }
 
-        Direction current = getSupplierDirection(ctx);
-        if (current == null || !inventoryFaces.contains(current)) {
-            setSupplierDirection(ctx, inventoryFaces.getFirst());
+        if (current != next) {
+            setSupplierDirection(ctx, next);
         }
     }
 
@@ -173,6 +184,8 @@ public class SupplierModule implements Module, TickingModule, RoutingModule {
 
         Direction supplierDir = getSupplierDirection(ctx);
         if (supplierDir == null) return;
+        BlockPos suppliedInventory = ctx.pos().relative(supplierDir);
+        Set<BlockPos> forbiddenSourceInventories = Set.of(suppliedInventory);
 
         List<SupplyConfig> configs = getSupplyConfigs(ctx);
         if (configs.isEmpty()) return;
@@ -216,10 +229,11 @@ public class SupplierModule implements Module, TickingModule, RoutingModule {
             long reserved = reservedThisCycle;
             long toRequest = requestAmount(modeConfig, config.amount(), currentAmount, pendingAmount,
                     () -> Math.max(0, getAvailableSpace(ctx, supplierDir, stack) - reserved),
-                    () -> network.getAvailableAmount(stack));
+                    () -> network.getAvailableAmount(stack, ctx.pos(), forbiddenSourceInventories));
 
             if (toRequest > 0) {
-                network.placeOrder(ItemStorageLookup.of(stack), toRequest, ctx.pos(), modeConfig.fulfillmentMode());
+                network.placeOrder(ItemStorageLookup.of(stack), toRequest, ctx.pos(), modeConfig.fulfillmentMode(),
+                        forbiddenSourceInventories);
                 reservedThisCycle += toRequest;
             }
         }

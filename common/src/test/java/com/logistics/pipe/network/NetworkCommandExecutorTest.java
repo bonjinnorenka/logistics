@@ -7,6 +7,7 @@ import com.logistics.test.MinecraftTestEnvironment;
 import com.logistics.test.TestItemKey;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
@@ -76,7 +77,8 @@ class NetworkCommandExecutorTest extends MinecraftTestEnvironment {
                 new BlockPos(4, 5, 6),
                 new TestItemKey(Items.DIAMOND),
                 amount,
-                new UUID(7L, 8L));
+                new UUID(7L, 8L),
+                Set.of());
     }
 
     @Test
