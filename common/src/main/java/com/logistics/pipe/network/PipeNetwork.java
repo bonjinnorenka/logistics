@@ -213,8 +213,18 @@ public class PipeNetwork implements ILogisticsNetwork {
     }
 
     @Override
-    public boolean hasActiveItemOrder(UUID orderId) {
-        return controller.hasActiveOrder(orderId);
+    public void invalidateOrdersForForbiddenSource(BlockPos requester, BlockPos forbiddenSourceInventory) {
+        controller.invalidateOrdersForForbiddenSource(requester, forbiddenSourceInventory);
+    }
+
+    @Override
+    public boolean isItemOrderExplicitlyInvalidated(UUID orderId) {
+        return controller.isOrderExplicitlyInvalidated(orderId);
+    }
+
+    @Override
+    public void notifyQueuedDispatchInvalidated(UUID orderId, BlockPos requester, IItemKey item, long unextractedAmount) {
+        controller.notifyQueuedDispatchInvalidated(orderId, requester, item, unextractedAmount);
     }
 
     @Override

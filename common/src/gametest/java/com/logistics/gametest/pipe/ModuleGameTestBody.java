@@ -17,6 +17,7 @@ import com.logistics.pipe.modules.SinkModule;
 import com.logistics.pipe.modules.SupplierModule;
 import com.logistics.pipe.ui.ChassisInventory;
 import com.logistics.core.lib.pipe.TravelingItem;
+import com.logistics.core.lib.storage.ItemStorageLookup;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.component.DataComponents;
@@ -34,6 +35,7 @@ import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.phys.AABB;
 
 import java.util.List;
+import java.util.UUID;
 
 /**
  * Shared pipe module GameTest bodies, compiled directly into both loaders' {@code gametest} source
@@ -868,24 +870,29 @@ public class ModuleGameTestBody {
     // Destination-change regression layout. Supplier starts with inventory A on WEST while inventory
     // B is already present on SOUTH. The Provider scans A on NORTH, upstream on WEST, and B on EAST;
     // Direction order makes upstream the first non-forbidden source before B.
-    private static final BlockPos RETARGET_A = new BlockPos(1, 1, 0);
-    private static final BlockPos RETARGET_SUPPLIER = new BlockPos(2, 1, 0);
+    // Provider scans directions in Direction order. B is west of the Provider and upstream is east,
+    // so a stale order would extract the new target B before the upstream cache — a guaranteed
+    // pre-fix failure instead of an arrangement that accidentally passes because upstream comes first.
+    private static final BlockPos RETARGET_A = new BlockPos(1, 1, 2);
+    private static final BlockPos RETARGET_SUPPLIER = new BlockPos(2, 1, 2);
     private static final BlockPos RETARGET_B = new BlockPos(2, 1, 1);
-    private static final BlockPos RETARGET_PROVIDER = new BlockPos(1, 1, 1);
-    private static final BlockPos RETARGET_UPSTREAM = new BlockPos(0, 1, 1);
-    private static final BlockPos RETARGET_LINK_1 = new BlockPos(1, 2, 1);
+    private static final BlockPos RETARGET_PROVIDER = new BlockPos(3, 1, 1);
+    private static final BlockPos RETARGET_UPSTREAM = new BlockPos(4, 1, 1);
+    private static final BlockPos RETARGET_LINK_1 = new BlockPos(3, 2, 1);
     private static final BlockPos RETARGET_LINK_2 = new BlockPos(2, 2, 1);
-    private static final BlockPos RETARGET_LINK_3 = new BlockPos(2, 2, 0);
+    private static final BlockPos RETARGET_LINK_3 = new BlockPos(2, 2, 2);
 
     /**
      * Regression for changing the Supplier destination while an accepted order is still only in the
-     * Provider's dispatch queue. A is the original target and forbidden source; B is already connected
-     * but inactive. Removing A retargets the Supplier to B before the first physical extraction. The
-     * stale queue must be canceled rather than extracting B and delivering it back to B.
+     * Provider's dispatch queue. A is the original target and forbidden source. Replacing A with B
+     * retargets the Supplier before the first physical extraction. The
+     * stale queue must be invalidated rather than extracting B and delivering it back to B.
      */
     public static void testSupplierDestinationChangeCancelsStaleDispatchQueue(GameTestHelper context) {
         context.setBlock(RETARGET_A, Blocks.CHEST);
-        context.setBlock(RETARGET_B, Blocks.CHEST);
+        // B is placed only when the retarget happens. Placing it from the start would make the
+        // Supplier's deterministic direction choice target B immediately, so removing A would not
+        // be a destination change and the regression test would not exercise the stale order.
         context.setBlock(RETARGET_UPSTREAM, Blocks.CHEST);
         context.setBlock(RETARGET_PROVIDER, LogisticsPipe.BLOCK.PROVIDER_LOGISTICS_PIPE);
         context.setBlock(RETARGET_SUPPLIER, LogisticsPipe.BLOCK.SUPPLIER_LOGISTICS_PIPE);
@@ -895,8 +902,6 @@ public class ModuleGameTestBody {
         placeChargedPowerJunction(context, RETARGET_LINK_3.east());
 
         context.getBlockEntity(RETARGET_A, ChestBlockEntity.class)
-                .setItem(0, new ItemStack(Items.DIAMOND, 32));
-        context.getBlockEntity(RETARGET_B, ChestBlockEntity.class)
                 .setItem(0, new ItemStack(Items.DIAMOND, 32));
         context.getBlockEntity(RETARGET_UPSTREAM, ChestBlockEntity.class)
                 .setItem(0, new ItemStack(Items.DIAMOND, 32));
@@ -916,6 +921,9 @@ public class ModuleGameTestBody {
         });
 
         boolean[] retargeted = {false};
+        UUID[] staleDelivery = new UUID[1];
+        ProviderModule[] providerRef = new ProviderModule[1];
+        PipeBlockEntity[] providerPipeRef = new PipeBlockEntity[1];
         // The Supplier's first check is tick 20 and the network queues the dispatch immediately.
         // Retarget at tick 22, before the Provider's next 6-tick extraction cycle at tick 24.
         context.runAfterDelay(22, () -> {
@@ -929,15 +937,36 @@ public class ModuleGameTestBody {
                 context.fail("Provider pipe does not compose a ProviderModule");
                 return;
             }
-            if (loadProviderQueueForTest(provider, providerPipe.createContext()).isEmpty()) {
+            ProviderDispatchQueue queued = loadProviderQueueForTest(provider, providerPipe.createContext());
+            ProviderDispatchQueue.Entry head = queued.peekHead();
+            if (head == null) {
                 context.fail("test setup did not leave the accepted order in the provider dispatch queue");
                 return;
             }
+            staleDelivery[0] = head.deliveryId();
+            providerRef[0] = provider;
+            providerPipeRef[0] = providerPipe;
 
             ChestBlockEntity oldTarget = context.getBlockEntity(RETARGET_A, ChestBlockEntity.class);
             oldTarget.clearContent();
             context.setBlock(RETARGET_A, Blocks.AIR);
+            context.setBlock(RETARGET_B, Blocks.CHEST);
+            context.getBlockEntity(RETARGET_B, ChestBlockEntity.class)
+                    .setItem(0, new ItemStack(Items.DIAMOND, 32));
             retargeted[0] = true;
+        });
+
+        context.runAfterDelay(26, () -> {
+            if (providerRef[0] == null || staleDelivery[0] == null) return;
+            ProviderDispatchQueue queue = loadProviderQueueForTest(providerRef[0], providerPipeRef[0].createContext());
+            PipeNetwork network = NetworkRegistry.getNetwork(context.getLevel(), context.absolutePos(RETARGET_SUPPLIER));
+            boolean invalidated = network != null && network.isItemOrderExplicitlyInvalidated(staleDelivery[0]);
+            for (ProviderDispatchQueue.Entry entry : queue.entries()) {
+                if (staleDelivery[0].equals(entry.deliveryId())) {
+                    context.fail("stale delivery " + staleDelivery[0] + " was not explicitly invalidated"
+                            + " (invalidated=" + invalidated + ", remaining=" + entry.remaining() + ")");
+                }
+            }
         });
 
         context.onEachTick(() -> {
@@ -966,6 +995,54 @@ public class ModuleGameTestBody {
             long pending = network.getOrderedAmountFor(context.absolutePos(RETARGET_SUPPLIER), new ItemStack(Items.DIAMOND));
             if (pending != 0) {
                 throw context.assertionException("supplier still has " + pending + " diamonds pending after re-order");
+            }
+        });
+    }
+
+    // Unknown-delivery queue persistence layout: one provider reading a chest, linked to the network.
+    private static final BlockPos UNKNOWN_PROVIDER = new BlockPos(1, 1, 1);
+    private static final BlockPos UNKNOWN_CHEST = new BlockPos(0, 1, 1);
+    private static final BlockPos UNKNOWN_LINK = new BlockPos(1, 1, 0);
+
+    /**
+     * Simulates the post-restart state without restarting the server: the queue entry exists in the
+     * Provider's persistent queue, but the in-memory NetworkController has never seen its delivery id.
+     * Unknown ids are not explicit invalidations and must keep the pre-existing queued-dispatch behavior.
+     */
+    public static void testUnknownQueuedDeliveryIdIsNotDiscarded(GameTestHelper context) {
+        context.setBlock(UNKNOWN_CHEST, Blocks.CHEST);
+        context.setBlock(UNKNOWN_PROVIDER, LogisticsPipe.BLOCK.PROVIDER_LOGISTICS_PIPE);
+        context.setBlock(UNKNOWN_LINK, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        placeChargedPowerJunction(context, UNKNOWN_LINK.above());
+        context.getBlockEntity(UNKNOWN_CHEST, ChestBlockEntity.class)
+                .setItem(0, new ItemStack(Items.DIAMOND, 64));
+
+        context.runAfterDelay(5, () -> {
+            PipeBlockEntity providerPipe = context.getBlockEntity(UNKNOWN_PROVIDER, PipeBlockEntity.class);
+            if (!(providerPipe.getBlockState().getBlock() instanceof PipeBlock pipeBlock)) {
+                context.fail("Provider pipe missing at " + UNKNOWN_PROVIDER);
+                return;
+            }
+            ProviderModule provider = pipeBlock.getPipe().getModule(ProviderModule.class, providerPipe);
+            if (provider == null) {
+                context.fail("Provider pipe does not compose a ProviderModule");
+                return;
+            }
+            long accepted = provider.onDispatch(
+                    providerPipe.createContext(),
+                    context.absolutePos(UNKNOWN_LINK),
+                    ItemStorageLookup.of(new ItemStack(Items.DIAMOND)),
+                    16,
+                    UUID.randomUUID());
+            if (accepted != 16) {
+                context.fail("provider accepted only " + accepted + " of the unknown-delivery test dispatch");
+            }
+        });
+
+        context.succeedWhen(() -> {
+            long remaining = countInChest(context, UNKNOWN_CHEST, Items.DIAMOND);
+            if (remaining >= 64) {
+                throw context.assertionException("waiting for unknown queued delivery to extract");
             }
         });
     }

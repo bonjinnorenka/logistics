@@ -196,4 +196,10 @@ public class ModuleGameTest {
         ModuleGameTestBody.testSupplierDestinationChangeCancelsStaleDispatchQueue(context);
     }
 
+    /** A persisted queue entry unknown to the rebuilt network is not an explicit cancellation. */
+    @GameTest(maxTicks = 80)
+    public void testUnknownQueuedDeliveryIdIsNotDiscarded(GameTestHelper context) {
+        ModuleGameTestBody.testUnknownQueuedDeliveryIdIsNotDiscarded(context);
+    }
+
 }
