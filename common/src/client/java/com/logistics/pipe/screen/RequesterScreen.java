@@ -145,9 +145,9 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         centerX = Math.max(x + 100, centerX);
 
         addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.sort." + sort.name().toLowerCase(Locale.ROOT)),
-                        b -> cycleSort()).bounds(centerX + 25, bottomY + 18, 66, 16).build());
+                        b -> cycleSort()).bounds(centerX + 25, bottomY + 21, 66, 15).build());
         addRenderableWidget(Button.builder(Component.literal(ascending ? "↑" : "↓"), b -> { ascending = !ascending; init(minecraft, width, height); })
-                .bounds(centerX + 95, bottomY + 18, 20, 16).build());
+                .bounds(centerX + 95, bottomY + 21, 20, 15).build());
 
         int amountY = bottomY + 42;
         addStepButton(centerX, amountY, "--", -64, 20);
@@ -270,8 +270,13 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
 
     private void previewSelected() {
         if (selected == null) return;
+        previewNonce = sessionSeed + random.nextLong();
+        previewRequestedAt = System.currentTimeMillis();
+        previewTarget = selectedStack.copy();
+        previewAmount = amount();
+        preview = null;
         ClientNetworking.send(new RequestCraftPreviewPacket(
-                getMenu().containerId, getMenu().getPipePos(), selectedStack, amount(), random.nextLong()));
+                getMenu().containerId, getMenu().getPipePos(), selectedStack, amount(), previewNonce));
         setMode(Mode.PREVIEW);
     }
 
@@ -509,11 +514,11 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
             }
             String stock = RequesterAmounts.formatStock(entry.stock());
             int stockWidth = font.width(stock);
-            if (stockWidth <= 19) {
-                graphics.drawString(font, stock, x + 19 - stockWidth, y + 11,
+            if (stockWidth <= 16) {
+                graphics.drawString(font, stock, x + 18 - stockWidth, y + 11,
                         entry.stock() > 0 ? 0xFFFFFF : 0x777777, true);
             } else {
-                float scale = 19.0f / stockWidth;
+                float scale = 16.0f / stockWidth;
                 graphics.pose().translate(x + 19, y + 18, 0);
                 graphics.pose().scale(scale, scale, 1.0f);
                 graphics.drawString(font, stock, -stockWidth, -8,
@@ -642,12 +647,12 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         int infoX = leftPos + Math.max(102, (imageWidth - 150) / 2) + 25;
         int infoWidth = Math.min(125, leftPos + imageWidth - 128 - infoX - 8);
         String name = selectedStack.isEmpty() ? tr("gui.logistics.requester.no_selection") : selectedStack.getHoverName().getString();
-        graphics.drawString(font, font.plainSubstrByWidth(name, Math.max(40, infoWidth)), infoX, bottomY + 3, 0x333333, false);
+        graphics.drawString(font, font.plainSubstrByWidth(name, Math.max(40, infoWidth)), infoX, bottomY + 1, 0x333333, false);
         RequesterItemEntry selectedEntry = selected == null ? null : getMenu().syncState().get(selected);
         String stock = selectedEntry == null ? "-" : String.format("%,d", selectedEntry.stock());
         String recipe = selectedEntry != null && selectedEntry.craftable()
                 ? tr("gui.logistics.requester.recipe_registered") : tr("gui.logistics.requester.recipe_not_registered");
-        graphics.drawString(font, font.plainSubstrByWidth(stock + " / " + recipe, Math.max(40, infoWidth)), infoX, bottomY + 13, 0x555555, false);
+        graphics.drawString(font, font.plainSubstrByWidth(stock + " / " + recipe, Math.max(40, infoWidth)), infoX, bottomY + 10, 0x555555, false);
 
     }
 
