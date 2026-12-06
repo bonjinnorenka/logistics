@@ -130,18 +130,27 @@ public interface ILogisticsNetwork {
     default void cancelOrdersFor(BlockPos requester) {}
 
     /**
-     * Whether an item order is still queued or in flight. Providers use this to reject queued
-     * dispatch work retained after the requester canceled the order.
+     * Invalidate only orders for {@code requester} that carry {@code forbiddenSourceInventory} in
+     * their order-time forbidden-source set. Used when a Supplier's destination inventory changes;
+     * unrestricted orders and orders for other requesters are unaffected.
      */
-    default boolean hasActiveItemOrder(UUID orderId) {
+    default void invalidateOrdersForForbiddenSource(BlockPos requester, BlockPos forbiddenSourceInventory) {}
+
+    /** Whether remaining queued dispatch work for this order was explicitly invalidated. */
+    default boolean isItemOrderExplicitlyInvalidated(UUID orderId) {
         return false;
     }
 
     /**
+     * Settle the unextracted remainder of an explicitly invalidated queued dispatch. Implementations
+     * keep any already extracted in-flight portion pending until it is delivered or lost.
+     */
+    default void notifyQueuedDispatchInvalidated(UUID orderId, BlockPos requester, IItemKey item, long unextractedAmount) {}
+
+    /**
      * Whether provider stock is still reserved for a tracked item delivery. Providers use this
      * to avoid subtracting the same queued dispatch from both their scan and the network's
-     * reservation accounting, and to recognize canceled queued dispatches. The default preserves
-     * legacy implementations without reservations.
+     * reservation accounting. The default preserves legacy implementations without reservations.
      */
     default boolean hasActiveItemReservation(UUID deliveryId) {
         return false;

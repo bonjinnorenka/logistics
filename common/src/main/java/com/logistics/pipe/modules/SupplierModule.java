@@ -100,11 +100,11 @@ public class SupplierModule implements Module, TickingModule, RoutingModule {
         if (current != null && current != next) {
             // Orders carry the old inventory as their forbidden source. If the destination changed,
             // leaving those orders alive would let the old dispatch queue extract the new target and
-            // send it straight back into itself. Cancel them; the next supply cycle re-orders with
-            // the new target's exclusion.
+            // send it straight back into itself. Invalidate just those constrained orders; the next
+            // supply cycle re-orders with the new target's exclusion.
             ILogisticsNetwork network = ctx.world() == null ? null : NetworkRegistry.getNetwork(ctx.world(), ctx.pos());
             if (network != null) {
-                network.cancelOrdersFor(ctx.pos());
+                network.invalidateOrdersForForbiddenSource(ctx.pos(), ctx.pos().relative(current));
             }
         }
 
