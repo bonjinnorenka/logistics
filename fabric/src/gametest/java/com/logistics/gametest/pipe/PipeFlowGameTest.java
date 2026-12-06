@@ -1,6 +1,9 @@
 package com.logistics.gametest.pipe;
 
 import com.logistics.LogisticsPipe;
+import com.logistics.pipe.block.PipeBlock;
+import com.logistics.pipe.block.entity.PipeBlockEntity;
+import com.logistics.pipe.modules.SinkModule;
 import net.fabricmc.fabric.api.transfer.v1.item.ItemStorage;
 import net.fabricmc.fabric.api.transfer.v1.item.ItemVariant;
 import net.fabricmc.fabric.api.transfer.v1.storage.Storage;
@@ -175,5 +178,169 @@ public class PipeFlowGameTest {
     }
 
 
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 100)
+    public void testBasicPipeExternalDirectInsertWithoutSimulation(GameTestHelper context) {
+        PipeFlowGameTestBody.testBasicPipeExternalDirectInsertWithoutSimulation(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 40)
+    public void testBasicPipeExternalDirectInsertRejectsMissingOrFullDestination(GameTestHelper context) {
+        PipeFlowGameTestBody.testBasicPipeExternalDirectInsertRejectsMissingOrFullDestination(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 120)
+    public void testBasicPipeExternalInsertPartialDestinationRoom(GameTestHelper context) {
+        PipeFlowGameTestBody.testBasicPipeExternalInsertPartialDestinationRoom(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 120)
+    public void testBasicPipeExternalMultipleInputsConserveItems(GameTestHelper context) {
+        PipeFlowGameTestBody.testBasicPipeExternalMultipleInputsConserveItems(context);
+    }
+
+    private static PipeBlockEntity prepareTransactionalBasicPipe(GameTestHelper context, BlockPos pipePos, BlockPos destPos) {
+        context.setBlock(destPos, Blocks.CHEST);
+        context.setBlock(pipePos, LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+        context.setBlock(pipePos.above(), Blocks.CHEST);
+        context.setBlock(pipePos.north(), Blocks.CHEST);
+        context.setBlock(pipePos.south(), Blocks.CHEST);
+        PipeBlockEntity pipe = (PipeBlockEntity) context.getBlockEntity(pipePos);
+        PipeBlock pipeBlock = (PipeBlock) pipe.getBlockState().getBlock();
+        SinkModule sink = pipeBlock.getPipe().getModule(SinkModule.class, pipe);
+        sink.setDefaultRoute(pipe.createContext(), true);
+        PipeFlowTestSupport.forceSinkDirection(pipe, Direction.EAST);
+        return pipe;
+    }
+
+    private static int transitCount(PipeBlockEntity pipe) {
+        return pipe.getTravelingItems().stream().mapToInt(item -> item.getStack().getCount()).sum();
+    }
+
+    // loader-only: exercises Fabric Transaction reservations across distinct directional capabilities.
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 60)
+    public void testFabricCapabilitiesAcrossDirectionsSharePipeCapacity(GameTestHelper context) {
+        BlockPos pipePos = new BlockPos(0, 1, 0);
+        PipeBlockEntity pipe = prepareTransactionalBasicPipe(context, pipePos, new BlockPos(1, 1, 0));
+
+        context.runAfterDelay(2, () -> {
+            Storage<ItemVariant> up = ItemStorage.SIDED.find(context.getLevel(), context.absolutePos(pipePos), Direction.UP);
+            Storage<ItemVariant> north = ItemStorage.SIDED.find(context.getLevel(), context.absolutePos(pipePos), Direction.NORTH);
+            Storage<ItemVariant> south = ItemStorage.SIDED.find(context.getLevel(), context.absolutePos(pipePos), Direction.SOUTH);
+            if (up == null || north == null || south == null) {
+                context.fail("Every connected direction should expose a Fabric capability");
+                return;
+            }
+            try (Transaction tx = Transaction.openOuter()) {
+                long accepted = up.insert(ItemVariant.of(Items.DIAMOND), 128, tx)
+                        + north.insert(ItemVariant.of(Items.DIAMOND), 128, tx)
+                        + south.insert(ItemVariant.of(Items.DIAMOND), 128, tx);
+                if (accepted != 320) {
+                    context.fail("Directional capabilities should share one 320-item capacity pool, got " + accepted);
+                    return;
+                }
+                tx.commit();
+            }
+            if (transitCount(pipe) != 320) {
+                context.fail("Committed directional inserts should create exactly 320 transiting items");
+                return;
+            }
+            context.succeed();
+        });
+    }
+
+    // loader-only: exercises two separately looked-up Fabric capabilities for the same pipe face.
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 60)
+    public void testFabricRepeatedCapabilityLookupSharesPipeCapacity(GameTestHelper context) {
+        BlockPos pipePos = new BlockPos(0, 1, 0);
+        PipeBlockEntity pipe = prepareTransactionalBasicPipe(context, pipePos, new BlockPos(1, 1, 0));
+
+        context.runAfterDelay(2, () -> {
+            Storage<ItemVariant> first = ItemStorage.SIDED.find(context.getLevel(), context.absolutePos(pipePos), Direction.UP);
+            Storage<ItemVariant> second = ItemStorage.SIDED.find(context.getLevel(), context.absolutePos(pipePos), Direction.UP);
+            if (first == null || second == null) {
+                context.fail("Connected top face should expose a Fabric capability");
+                return;
+            }
+            try (Transaction tx = Transaction.openOuter()) {
+                long firstAccepted = first.insert(ItemVariant.of(Items.DIAMOND), 200, tx);
+                long secondAccepted = second.insert(ItemVariant.of(Items.DIAMOND), 200, tx);
+                if (firstAccepted != 200 || secondAccepted != 120) {
+                    context.fail("Repeated capabilities should split 320 capacity as 200+120, got "
+                            + firstAccepted + "+" + secondAccepted);
+                    return;
+                }
+                tx.commit();
+            }
+            if (transitCount(pipe) != 320) {
+                context.fail("Repeated capability commits should create exactly 320 transiting items");
+                return;
+            }
+            context.succeed();
+        });
+    }
+
+    // loader-only: verifies Fabric outer and nested transaction commit/abort semantics for pipe reservations.
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 60)
+    public void testFabricNestedPipeTransactionsCommitAndAbort(GameTestHelper context) {
+        BlockPos pipePos = new BlockPos(0, 1, 0);
+        PipeBlockEntity pipe = prepareTransactionalBasicPipe(context, pipePos, new BlockPos(1, 1, 0));
+
+        context.runAfterDelay(2, () -> {
+            Storage<ItemVariant> storage = ItemStorage.SIDED.find(context.getLevel(), context.absolutePos(pipePos), Direction.UP);
+            if (storage == null) {
+                context.fail("Connected top face should expose a Fabric capability");
+                return;
+            }
+            try (Transaction aborted = Transaction.openOuter()) {
+                if (storage.insert(ItemVariant.of(Items.DIAMOND), 64, aborted) != 64) {
+                    context.fail("Outer transaction should stage 64 diamonds before abort");
+                    return;
+                }
+            }
+            if (transitCount(pipe) != 0) {
+                context.fail("Aborted outer transaction mutated the pipe");
+                return;
+            }
+
+            try (Transaction outer = Transaction.openOuter()) {
+                if (storage.insert(ItemVariant.of(Items.DIAMOND), 128, outer) != 128) {
+                    context.fail("Outer transaction should stage 128 diamonds");
+                    return;
+                }
+                try (Transaction nested = Transaction.openNested(outer)) {
+                    if (storage.insert(ItemVariant.of(Items.DIAMOND), 128, nested) != 128) {
+                        context.fail("Nested transaction should stage 128 diamonds");
+                        return;
+                    }
+                    nested.commit();
+                }
+                try (Transaction nestedAbort = Transaction.openNested(outer)) {
+                    if (storage.insert(ItemVariant.of(Items.DIAMOND), 64, nestedAbort) != 64) {
+                        context.fail("Nested abort transaction should initially stage 64 diamonds");
+                        return;
+                    }
+                }
+                outer.commit();
+            }
+            if (transitCount(pipe) != 256) {
+                context.fail("Committed outer+nested work should create 256 items, got " + transitCount(pipe));
+                return;
+            }
+
+            try (Transaction probe = Transaction.openOuter()) {
+                if (storage.insert(ItemVariant.of(Items.DIAMOND), 1, probe) != 1) {
+                    context.fail("Aborted reservations should have been released back to the pipe");
+                    return;
+                }
+                probe.commit();
+            }
+            if (transitCount(pipe) != 257) {
+                context.fail("Final probe should add one transiting item");
+                return;
+            }
+            context.succeed();
+        });
+    }
 
 }

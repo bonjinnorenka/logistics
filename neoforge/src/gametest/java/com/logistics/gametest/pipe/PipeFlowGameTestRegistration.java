@@ -145,4 +145,71 @@ public final class PipeFlowGameTestRegistration {
         PipeFlowGameTestBody.testBasicPipeExternalStorageTracksConnectionChanges(context);
     }
 
+    @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 100)
+    public static void testBasicPipeExternalDirectInsertWithoutSimulation(GameTestHelper context) {
+        PipeFlowGameTestBody.testBasicPipeExternalDirectInsertWithoutSimulation(context);
+    }
+
+    @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 40)
+    public static void testBasicPipeExternalDirectInsertRejectsMissingOrFullDestination(GameTestHelper context) {
+        PipeFlowGameTestBody.testBasicPipeExternalDirectInsertRejectsMissingOrFullDestination(context);
+    }
+
+    @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 120)
+    public static void testBasicPipeExternalInsertPartialDestinationRoom(GameTestHelper context) {
+        PipeFlowGameTestBody.testBasicPipeExternalInsertPartialDestinationRoom(context);
+    }
+
+    @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 120)
+    public static void testBasicPipeExternalMultipleInputsConserveItems(GameTestHelper context) {
+        PipeFlowGameTestBody.testBasicPipeExternalMultipleInputsConserveItems(context);
+    }
+
+    // loader-only: verifies NeoForge's IItemHandler path when a caller performs a real insert directly,
+    // without the simulate-first sequence used by some transfer implementations.
+    @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 100)
+    public static void testNeoForgeDirectInsertWithoutSimulation(GameTestHelper context) {
+        net.minecraft.core.BlockPos pipePos = new net.minecraft.core.BlockPos(0, 1, 0);
+        net.minecraft.core.BlockPos destPos = new net.minecraft.core.BlockPos(1, 1, 0);
+        context.setBlock(destPos, net.minecraft.world.level.block.Blocks.CHEST);
+        context.setBlock(pipePos, com.logistics.LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+        context.setBlock(pipePos.above(), net.minecraft.world.level.block.Blocks.CHEST);
+        com.logistics.pipe.block.entity.PipeBlockEntity pipe = (com.logistics.pipe.block.entity.PipeBlockEntity) context.getBlockEntity(pipePos);
+        com.logistics.pipe.block.PipeBlock pipeBlock = (com.logistics.pipe.block.PipeBlock) pipe.getBlockState().getBlock();
+        com.logistics.pipe.modules.SinkModule sink = pipeBlock.getPipe().getModule(com.logistics.pipe.modules.SinkModule.class, pipe);
+        sink.setDefaultRoute(pipe.createContext(), true);
+        PipeFlowTestSupport.forceSinkDirection(pipe, net.minecraft.core.Direction.EAST);
+
+        context.runAfterDelay(2, () -> {
+            net.neoforged.neoforge.items.IItemHandler handler = context.getLevel().getCapability(
+                    net.neoforged.neoforge.capabilities.Capabilities.ItemHandler.BLOCK,
+                    context.absolutePos(pipePos),
+                    net.minecraft.core.Direction.UP);
+            if (handler == null) {
+                context.fail("NeoForge item handler should be exposed on the connected top face");
+                return;
+            }
+            net.minecraft.world.item.ItemStack remainder = handler.insertItem(
+                    0, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.DIAMOND, 8), false);
+            if (!remainder.isEmpty()) {
+                context.fail("Direct NeoForge insertion should accept all 8 diamonds");
+                return;
+            }
+            int transit = pipe.getTravelingItems().stream().mapToInt(item -> item.getStack().getCount()).sum();
+            if (transit != 8) {
+                context.fail("Direct NeoForge insertion should place exactly 8 diamonds in transit");
+            }
+        });
+
+        context.succeedWhen(() -> {
+            net.minecraft.world.level.block.entity.ChestBlockEntity chest = (net.minecraft.world.level.block.entity.ChestBlockEntity) context.getBlockEntity(destPos);
+            int count = 0;
+            for (int slot = 0; slot < chest.getContainerSize(); slot++) {
+                net.minecraft.world.item.ItemStack stack = chest.getItem(slot);
+                if (stack.is(net.minecraft.world.item.Items.DIAMOND)) count += stack.getCount();
+            }
+            context.assertTrue(count == 8, "Expected 8 routed diamonds in destination chest");
+        });
+    }
+
 }

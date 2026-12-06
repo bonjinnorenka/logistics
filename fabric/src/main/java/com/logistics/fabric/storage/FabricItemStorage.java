@@ -3,6 +3,7 @@ package com.logistics.fabric.storage;
 import com.logistics.core.lib.storage.IItemKey;
 import com.logistics.core.lib.storage.IItemStorage;
 import com.logistics.core.lib.storage.IItemView;
+import com.logistics.pipe.block.entity.PipeItemStorage;
 import net.fabricmc.fabric.api.transfer.v1.item.ItemVariant;
 import net.fabricmc.fabric.api.transfer.v1.storage.SlottedStorage;
 import net.fabricmc.fabric.api.transfer.v1.storage.Storage;
@@ -12,9 +13,12 @@ import net.fabricmc.fabric.api.transfer.v1.transaction.TransactionContext;
 import net.fabricmc.fabric.api.transfer.v1.transaction.base.SnapshotParticipant;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
+import java.util.WeakHashMap;
+import java.lang.ref.WeakReference;
 
 /**
  * Fabric adapter: wraps a Fabric {@link Storage}{@code <ItemVariant>} as an {@link IItemStorage}.
@@ -72,7 +76,11 @@ public sealed class FabricItemStorage implements IItemStorage permits SlottedFab
      */
     @Nullable
     public static Storage<ItemVariant> asFabric(@Nullable IItemStorage storage) {
-        return storage == null ? null : new StagedStorage(storage);
+        if (storage == null) return null;
+        if (storage instanceof PipeItemStorage pipeStorage) {
+            return new PipeStorage(pipeStorage);
+        }
+        return new StagedStorage(storage);
     }
 
     // ==================== IItemStorage implementation ====================
@@ -174,8 +182,19 @@ public sealed class FabricItemStorage implements IItemStorage permits SlottedFab
         protected void onFinalCommit() {
             for (var e : pendingDeltas.entrySet()) {
                 long delta = e.getValue();
-                if (delta > 0) storage.insert(e.getKey(), delta, false);
-                else if (delta < 0) storage.extract(e.getKey(), -delta, false);
+                if (delta > 0) {
+                    long inserted = storage.insert(e.getKey(), delta, false);
+                    if (inserted != delta) {
+                        throw new IllegalStateException("staged item insertion lost items: expected " + delta
+                                + " but inserted " + inserted);
+                    }
+                } else if (delta < 0) {
+                    long extracted = storage.extract(e.getKey(), -delta, false);
+                    if (extracted != -delta) {
+                        throw new IllegalStateException("staged item extraction mismatch: expected " + (-delta)
+                                + " but extracted " + extracted);
+                    }
+                }
             }
             pendingDeltas = new HashMap<>();
         }
@@ -216,6 +235,126 @@ public sealed class FabricItemStorage implements IItemStorage permits SlottedFab
         @Override
         public Iterator<StorageView<ItemVariant>> iterator() {
             return new StagedStorageIterator(storage.contents().iterator(), this);
+        }
+    }
+
+
+    /**
+     * Transactional Fabric view of a pipe. All capability instances for one pipe share a single
+     * coordinator keyed by the pipe's capacity identity, so simultaneous inserts reserve one shared
+     * capacity pool instead of each wrapper optimistically promising the same free space.
+     */
+    private static final class PipeStorage implements Storage<ItemVariant> {
+        private final PipeItemStorage storage;
+        private final PipeInsertionCoordinator coordinator;
+
+        PipeStorage(PipeItemStorage storage) {
+            this.storage = storage;
+            this.coordinator = PipeInsertionCoordinator.forStorage(storage);
+        }
+
+        @Override
+        public long insert(ItemVariant resource, long maxAmount, TransactionContext transaction) {
+            return coordinator.insert(storage, new FabricItemKey(resource), maxAmount, transaction);
+        }
+
+        @Override
+        public long extract(ItemVariant resource, long maxAmount, TransactionContext transaction) {
+            return 0;
+        }
+
+        @Override
+        public Iterator<StorageView<ItemVariant>> iterator() {
+            return Collections.emptyIterator();
+        }
+    }
+
+    private record PendingInsertion(PipeItemStorage storage, IItemKey item) {}
+
+    /**
+     * Shared pipe reservation state. Reservations are applied to the pipe immediately so unrelated
+     * insertion paths cannot consume space promised to an open transaction; nested aborts release
+     * the difference, and final commit consumes each reservation before creating traveling items.
+     */
+    private static final class PipeInsertionCoordinator extends SnapshotParticipant<Map<PendingInsertion, Long>> {
+        private static final Map<Object, PipeInsertionCoordinator> COORDINATORS = new WeakHashMap<>();
+
+        private final WeakReference<PipeItemStorage> reservationHandle;
+        private Map<PendingInsertion, Long> pending = new HashMap<>();
+
+        private PipeInsertionCoordinator(PipeItemStorage reservationHandle) {
+            this.reservationHandle = new WeakReference<>(reservationHandle);
+        }
+
+        private PipeItemStorage reservationHandle() {
+            PipeItemStorage storage = reservationHandle.get();
+            if (storage == null) {
+                throw new IllegalStateException("pipe transaction coordinator outlived its pipe storage");
+            }
+            return storage;
+        }
+
+        static synchronized PipeInsertionCoordinator forStorage(PipeItemStorage storage) {
+            return COORDINATORS.computeIfAbsent(storage.capacityIdentity(), key -> new PipeInsertionCoordinator(storage));
+        }
+
+        long insert(PipeItemStorage storage, IItemKey key, long maxAmount, TransactionContext transaction) {
+            if (maxAmount <= 0) return 0;
+            updateSnapshots(transaction);
+
+            // Validate against the live pipe. Reservations are included in the pipe's remaining
+            // capacity, which is what makes independently looked-up capabilities consistent.
+            long accepted = storage.insert(key, maxAmount, true);
+            if (accepted <= 0) return 0;
+
+            long reserved = storage.reserveItems(accepted);
+            if (reserved <= 0) return 0;
+            if (reserved < accepted) {
+                accepted = reserved;
+            }
+            pending.merge(new PendingInsertion(storage, key), accepted, Long::sum);
+            return accepted;
+        }
+
+        @Override
+        protected Map<PendingInsertion, Long> createSnapshot() {
+            return new HashMap<>(pending);
+        }
+
+        @Override
+        protected void readSnapshot(Map<PendingInsertion, Long> snapshot) {
+            long currentTotal = total(pending);
+            long snapshotTotal = total(snapshot);
+            if (snapshotTotal > currentTotal) {
+                throw new IllegalStateException("pipe transaction snapshot exceeds live reservations");
+            }
+            if (currentTotal > snapshotTotal) {
+                reservationHandle().releaseItems(currentTotal - snapshotTotal);
+            }
+            pending = new HashMap<>(snapshot);
+        }
+
+        @Override
+        protected void onFinalCommit() {
+            for (var entry : pending.entrySet()) {
+                long amount = entry.getValue();
+                PipeItemStorage storage = entry.getKey().storage();
+                // Consuming the reservation keeps total occupied+reserved capacity unchanged while
+                // the traveling item is created. Destination probing intentionally does not run here;
+                // it happened when the reservation was created and transactions cannot be opened in
+                // outer-close callbacks.
+                storage.releaseItems(amount);
+                long inserted = storage.insertReserved(entry.getKey().item(), amount);
+                if (inserted != amount) {
+                    throw new IllegalStateException("reserved pipe insertion lost items: expected " + amount
+                            + " but inserted " + inserted);
+                }
+            }
+            pending = new HashMap<>();
+        }
+
+        private static long total(Map<PendingInsertion, Long> values) {
+            return values.values().stream().mapToLong(Long::longValue).sum();
         }
     }
 

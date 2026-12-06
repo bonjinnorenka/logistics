@@ -47,25 +47,35 @@ public class PipeItemStorage implements IItemStorage {
      */
     @Override
     public long insert(IItemKey item, long maxAmount, boolean simulate) {
+        return insertInternal(item, maxAmount, simulate, true);
+    }
+
+    /**
+     * Insert items whose capacity and destination were already validated by a loader transaction.
+     * This must only be used while consuming a reservation made through {@link #reserveItems(long)}.
+     */
+    public long insertReserved(IItemKey item, long maxAmount) {
+        return insertInternal(item, maxAmount, false, false);
+    }
+
+    private long insertInternal(IItemKey item, long maxAmount, boolean simulate, boolean validateDestination) {
         if (maxAmount <= 0) return 0;
 
         ItemStack previewStack = item.toStack(1);
         long accepted = pipe.getInsertableAmount(maxAmount, fromDirection, previewStack);
         if (accepted <= 0) return 0;
 
-        // External ingress is accepted only while the network has a sink that can hold the
-        // accepted amount. This makes a missing or full destination backpressure the source
-        // instead of accepting cargo and dropping it inside the pipe network.
-        ItemStack acceptedStack = item.toStack((int) Math.min(accepted, Integer.MAX_VALUE));
-        // Destination room is part of the insertion simulation. Real insertion still rechecks
-        // pipe capacity above, but must not probe destination inventories again: on Fabric that
-        // commit runs from a transaction close callback, where opening even a nested simulation
-        // transaction is illegal.
-        if (simulate && !pipe.canRouteExternalInput(acceptedStack)) return 0;
+        // Only Basic's explicit external-input path uses destination backpressure. Other existing
+        // capability users, notably Crafting Module autocrafter input, keep their previous rules.
+        if (validateDestination && pipe.usesExternalInputBackpressure()) {
+            accepted = Math.min(accepted, pipe.getExternalInputRoutableAmount(previewStack, accepted));
+            if (accepted <= 0) return 0;
+        }
 
         if (!simulate) {
             // Keep every traveling stack within vanilla's serializable stack-size range. Pipe
             // capacity intentionally spans several traveling items rather than one oversized stack.
+            ItemStack acceptedStack = item.toStack((int) Math.min(accepted, Integer.MAX_VALUE));
             int remaining = (int) Math.min(accepted, Integer.MAX_VALUE);
             while (remaining > 0) {
                 int chunk = Math.min(remaining, acceptedStack.getMaxStackSize());
@@ -75,6 +85,21 @@ public class PipeItemStorage implements IItemStorage {
         }
 
         return accepted;
+    }
+
+    /** Identity of the shared capacity pool backing this storage (the pipe block entity). */
+    public Object capacityIdentity() {
+        return pipe;
+    }
+
+    /** Reserve shared pipe capacity for a transaction. */
+    public long reserveItems(long amount) {
+        return pipe.reserveExternalItems(amount);
+    }
+
+    /** Release or consume shared pipe capacity previously reserved for a transaction. */
+    public void releaseItems(long amount) {
+        pipe.releaseExternalItems(amount);
     }
 
     /**
