@@ -211,12 +211,9 @@ public class PipeBlockEntityRenderer implements BlockEntityRenderer<PipeBlockEnt
         // Fixed-speed interpolation: progress is advanced by whole server ticks, while the
         // partial render tick fills only the visual fraction between those authoritative positions.
         float interpolatedSpeed = Math.min(fixedSpeed, TravelingItem.SERVER_EXIT_THRESHOLD);
-        boolean insertionPhase = interpolatedSpeed >= TravelingItem.SERVER_EXIT_THRESHOLD
-                && entity.getLevel() != null
-                && item.getInsertedAtGameTime() == entity.getLevel().getGameTime();
-        float interpolatedProgress = item.getProgress()
-                + (insertionPhase ? 0.0f : interpolatedSpeed * partialTick);
-        interpolatedProgress = Math.min(interpolatedProgress, TravelingItem.SERVER_EXIT_THRESHOLD);
+        float interpolatedProgress = Math.min(
+                item.getProgress() + (interpolatedSpeed * partialTick),
+                TravelingItem.SERVER_EXIT_THRESHOLD);
         float travelOffset = interpolatedProgress - 0.5f;
 
         Direction dir = item.getDirection();
