@@ -647,6 +647,63 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
         assertNull(controller.nextDispatchable());
     }
 
+
+    @Test
+    void testInvalidateOrdersForForbiddenSourceLeavesUnrestrictedOrdersForSameRequester() {
+        controller.placeOrder(diamond(), 16L, REQUESTER, FulfillmentMode.PARTIAL, Set.of(SUPPLIED_INVENTORY));
+        controller.placeOrder(diamond(), 8L, REQUESTER);
+        controller.placeOrder(emerald(), 4L, REQUESTER, FulfillmentMode.PARTIAL, Set.of(UPSTREAM_INVENTORY));
+
+        controller.invalidateOrdersForForbiddenSource(REQUESTER, SUPPLIED_INVENTORY);
+
+        assertEquals(8L, controller.getOrderedAmountFor(REQUESTER, diamond()));
+        assertEquals(4L, controller.getOrderedAmountFor(REQUESTER, emerald()));
+    }
+
+    @Test
+    void testInvalidatedQueuedDispatchKeepsPhysicallyExtractedAmountPending() {
+        controller.registerSupply(PROVIDER1, Map.of(diamond(), 64L), 1);
+        UUID orderId = controller.placeOrder(
+                diamond(), 32L, REQUESTER, FulfillmentMode.PARTIAL, Set.of(SUPPLIED_INVENTORY));
+        NetworkController.DispatchCommand command = controller.nextDispatchable();
+        assertNotNull(command);
+        controller.recordDispatched(orderId, command.amount());
+
+        controller.invalidateOrdersForForbiddenSource(REQUESTER, SUPPLIED_INVENTORY);
+
+        assertTrue(controller.isOrderExplicitlyInvalidated(orderId));
+        assertEquals(32L, controller.getOrderedAmountFor(REQUESTER, diamond()),
+                "the provider may already have extracted part of the accepted dispatch");
+
+        controller.notifyQueuedDispatchInvalidated(orderId, REQUESTER, diamond(), 24L);
+
+        assertEquals(8L, controller.getOrderedAmountFor(REQUESTER, diamond()),
+                "only the eight already extracted items remain pending");
+        assertTrue(controller.isOrderExplicitlyInvalidated(orderId));
+
+        controller.notifyDelivery(orderId, REQUESTER, diamond(), 8L);
+
+        assertEquals(0L, controller.getOrderedAmountFor(REQUESTER, diamond()));
+        assertFalse(controller.isOrderExplicitlyInvalidated(orderId));
+    }
+
+    @Test
+    void testInvalidatedDeliveryFailureDoesNotRetryWithStaleForbiddenSource() {
+        controller.registerSupply(PROVIDER1, Map.of(diamond(), 64L), 1);
+        UUID orderId = controller.placeOrder(
+                diamond(), 32L, REQUESTER, FulfillmentMode.PARTIAL, Set.of(SUPPLIED_INVENTORY));
+        NetworkController.DispatchCommand command = controller.nextDispatchable();
+        assertNotNull(command);
+        controller.recordDispatched(orderId, command.amount());
+        controller.invalidateOrdersForForbiddenSource(REQUESTER, SUPPLIED_INVENTORY);
+
+        UUID retry = controller.notifyDeliveryFailed(orderId, REQUESTER, diamond(), 32L);
+
+        assertNull(retry);
+        assertFalse(controller.isOrderExplicitlyInvalidated(orderId));
+        assertNull(controller.nextDispatchable());
+    }
+
     @Test
     void testCancelOrdersForMakesDispatchedOrderInactive() {
         controller.registerSupply(PROVIDER1, Map.of(diamond(), 64L), 1);

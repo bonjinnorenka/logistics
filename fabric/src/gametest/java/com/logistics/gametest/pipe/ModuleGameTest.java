@@ -179,15 +179,21 @@ public class ModuleGameTest {
         ModuleGameTestBody.testChassisDropsModulesOnNonPlayerBreak(context);
     }
     /** Supplier replenishment must use upstream stock, never the inventory being stocked. */
-    @GameTest(maxTicks = 320)
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 320)
     public void testSupplierDoesNotReplenishFromItsOwnInventory(GameTestHelper context) {
         ModuleGameTestBody.testSupplierDoesNotReplenishFromItsOwnInventory(context);
     }
 
     /** Changing the Supplier target must cancel dispatch work accepted under the old target. */
-    @GameTest(maxTicks = 320)
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 320)
     public void testSupplierDestinationChangeCancelsStaleDispatchQueue(GameTestHelper context) {
         ModuleGameTestBody.testSupplierDestinationChangeCancelsStaleDispatchQueue(context);
+    }
+
+    /** A persisted queue entry unknown to the rebuilt network is not an explicit cancellation. */
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 80)
+    public void testUnknownQueuedDeliveryIdIsNotDiscarded(GameTestHelper context) {
+        ModuleGameTestBody.testUnknownQueuedDeliveryIdIsNotDiscarded(context);
     }
 
 }

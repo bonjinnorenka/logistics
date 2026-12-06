@@ -187,4 +187,22 @@ public final class ModuleGameTestRegistration {
     public static void testChassisDropsModulesOnNonPlayerBreak(GameTestHelper context) {
         ModuleGameTestBody.testChassisDropsModulesOnNonPlayerBreak(context);
     }
+
+    /** Supplier orders must not be fulfilled from the inventory they replenish. */
+    @GameTest(template = "empty", batch = "module", timeoutTicks = 320)
+    public static void testSupplierDoesNotReplenishFromItsOwnInventory(GameTestHelper context) {
+        ModuleGameTestBody.testSupplierDoesNotReplenishFromItsOwnInventory(context);
+    }
+
+    /** Changing the Supplier target must cancel dispatch work accepted under the old target. */
+    @GameTest(template = "empty", batch = "module", timeoutTicks = 320)
+    public static void testSupplierDestinationChangeCancelsStaleDispatchQueue(GameTestHelper context) {
+        ModuleGameTestBody.testSupplierDestinationChangeCancelsStaleDispatchQueue(context);
+    }
+
+    /** A persisted queue entry unknown to the rebuilt network is not an explicit cancellation. */
+    @GameTest(template = "empty", batch = "module", timeoutTicks = 80)
+    public static void testUnknownQueuedDeliveryIdIsNotDiscarded(GameTestHelper context) {
+        ModuleGameTestBody.testUnknownQueuedDeliveryIdIsNotDiscarded(context);
+    }
 }
