@@ -157,5 +157,6 @@
   "gui.logistics.requester.preset_hint": "プリセット",
   "gui.logistics.requester.save": "保存",
   "gui.logistics.requester.title": "アイテムを注文",
-  "gui.logistics.requester.preview_unknown": "%s × %s — 不明。注文時に再判定"
+  "gui.logistics.requester.preview_unknown": "%s × %s — 不明。注文時に再判定",
+  "gui.logistics.requester.batch_too_large": "カートが%s行を超えています"
 }

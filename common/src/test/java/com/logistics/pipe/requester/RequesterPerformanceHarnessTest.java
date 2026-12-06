@@ -104,7 +104,14 @@ class RequesterPerformanceHarnessTest extends MinecraftTestEnvironment {
                 start = System.nanoTime();
                 ArrayList<Map.Entry<IItemKey, com.logistics.core.lib.network.SupplyCapability>> sorted =
                         new ArrayList<>(capabilityMap.entrySet());
-                sorted.sort((a, b) -> a.getKey().toString().compareTo(b.getKey().toString()));
+                sorted.sort((a, b) -> {
+                    var as = a.getKey().toStack(1);
+                    var bs = b.getKey().toStack(1);
+                    int byItem = net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(as.getItem())
+                            .compareTo(net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(bs.getItem()));
+                    if (byItem != 0) return byItem;
+                    return Integer.compare(as.getComponentsPatch().hashCode(), bs.getComponentsPatch().hashCode());
+                });
                 bestSort = Math.min(bestSort, System.nanoTime() - start);
                 start = System.nanoTime();
                 controller.snapshotOrders(64, false);

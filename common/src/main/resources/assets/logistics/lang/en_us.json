@@ -732,5 +732,6 @@
   "gui.logistics.requester.preset_hint": "preset",
   "gui.logistics.requester.save": "Save",
   "gui.logistics.requester.title": "Request items",
-  "gui.logistics.requester.preview_unknown": "%s × %s — uncertain; verify at order time"
+  "gui.logistics.requester.preview_unknown": "%s × %s — uncertain; verify at order time",
+  "gui.logistics.requester.batch_too_large": "Batch exceeds %s lines"
 }

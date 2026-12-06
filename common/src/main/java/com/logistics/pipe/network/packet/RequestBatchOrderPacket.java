@@ -40,7 +40,7 @@ public record RequestBatchOrderPacket(int containerId, BlockPos pipePos, long no
                 BlockPos pos = buf.readBlockPos();
                 long nonce = buf.readVarLong();
                 int count = buf.readVarInt();
-                if (count > MAX_LINES) throw new io.netty.handler.codec.DecoderException("batch order too large: " + count);
+                if (count < 0 || count > MAX_LINES) throw new io.netty.handler.codec.DecoderException("invalid batch order line count: " + count);
                 List<Line> lines = new ArrayList<>(Math.min(count, MAX_LINES));
                 for (int i = 0; i < count; i++) lines.add(new Line(ItemStack.OPTIONAL_STREAM_CODEC.decode(buf), buf.readVarInt()));
                 return new RequestBatchOrderPacket(containerId, pos, nonce, lines);
@@ -68,7 +68,9 @@ public record RequestBatchOrderPacket(int containerId, BlockPos pipePos, long no
         List<RequesterOrderResultPacket.LineResult> results = new ArrayList<>();
         PipeModuleHelper.withModule(menu.pipeEntity(), RequesterModule.class, menu.targetModuleStateKey(), (ctx, module) -> {
             for (Line line : lines) {
-                OrderRequestResult result = module.requestItem(ctx, line.item(), line.amount());
+                OrderRequestResult result = line.amount() <= 0 || line.amount() > 576
+                        ? OrderRequestResult.simple(OrderRequestResult.Status.INVALID_AMOUNT)
+                        : module.requestItem(ctx, line.item(), line.amount());
                 results.add(RequesterPacketMapping.toLineResult(line.item(), line.amount(), result));
             }
         });
