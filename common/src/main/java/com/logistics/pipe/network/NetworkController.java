@@ -109,6 +109,12 @@ public class NetworkController implements PlanningView {
     // Crafter buffer snapshots registered by CraftingModule each scan cycle
     private final Map<BlockPos, CrafterSnapshot> crafterSnapshots = new HashMap<>();
 
+    // Orders whose remaining queued dispatch must not extract because their delivery constraints
+    // were explicitly invalidated. In-transit bookkeeping stays until the physically extracted
+    // portion resolves, so this set is the difference between explicit invalidation and an
+    // unknown delivery id after a network rebuild.
+    private final Set<UUID> explicitlyInvalidatedOrders = new HashSet<>();
+
     // Providers skipped this tick because they returned a deferred result (e.g. buffer full).
     // Cleared at the start of each network tick via clearDeferredProviders().
     private final Set<BlockPos> deferredProviders = new HashSet<>();
@@ -274,6 +280,66 @@ public class NetworkController implements PlanningView {
             return false;
         });
         orderedForRequester.remove(requester);
+    }
+
+    /**
+     * Invalidate only orders that were placed with {@code forbiddenSourceInventory} in their
+     * forbidden-source set. Undispatched portions are cancelled immediately. Amounts already
+     * accepted by a provider stay in the in-transit books until the provider reports how much of
+     * its physical queue was still unextracted, because some of the accepted amount may already
+     * be traveling and must continue to count as pending.
+     */
+    public void invalidateOrdersForForbiddenSource(BlockPos requester, BlockPos forbiddenSourceInventory) {
+        orderQueue.entrySet().removeIf(e -> {
+            Order order = e.getValue();
+            if (!usesForbiddenSource(order, requester, forbiddenSourceInventory)) return false;
+            decrementOrdered(order.requester(), order.item(), order.amount());
+            return true;
+        });
+
+        for (Order order : inTransitOrders.values()) {
+            if (usesForbiddenSource(order, requester, forbiddenSourceInventory)) {
+                explicitlyInvalidatedOrders.add(order.id());
+            }
+        }
+    }
+
+    private static boolean usesForbiddenSource(Order order, BlockPos requester, BlockPos forbiddenSourceInventory) {
+        return order.requester().equals(requester)
+                && order.forbiddenSourceInventories().contains(forbiddenSourceInventory);
+    }
+
+    /** Whether this order's remaining queued dispatch was explicitly invalidated. */
+    public boolean isOrderExplicitlyInvalidated(UUID orderId) {
+        return explicitlyInvalidatedOrders.contains(orderId);
+    }
+
+    /**
+     * Settle the unextracted portion of an explicitly invalidated provider queue entry. The rest of
+     * the in-transit amount is already physically extracted, so it remains pending until delivery or
+     * delivery failure resolves it.
+     */
+    public void notifyQueuedDispatchInvalidated(UUID orderId, BlockPos requester, IItemKey item, long unextractedAmount) {
+        if (!explicitlyInvalidatedOrders.contains(orderId) || unextractedAmount <= 0) return;
+        Order tracked = inTransitOrders.get(orderId);
+        if (tracked == null || !tracked.requester().equals(requester) || !tracked.item().equals(item)) {
+            LogisticsMod.LOGGER.warn(
+                    "Rejected invalidated-queue acknowledgement for delivery {} (requester={}, item={}, amount={})",
+                    orderId, requester, item.toStack(1).getItem(), unextractedAmount);
+            return;
+        }
+
+        long resolved = Math.min(unextractedAmount, tracked.amount());
+        releaseInTransit(orderId, resolved);
+        decrementOrdered(tracked.requester(), tracked.item(), resolved);
+        reservationManager.releaseInFlight(orderId, tracked.item(), resolved);
+        clearInvalidationIfResolved(orderId);
+    }
+
+    private void clearInvalidationIfResolved(UUID orderId) {
+        if (!orderQueue.containsKey(orderId) && !inTransitOrders.containsKey(orderId)) {
+            explicitlyInvalidatedOrders.remove(orderId);
+        }
     }
 
     // ===== Dispatch =====
@@ -653,6 +719,7 @@ public class NetworkController implements PlanningView {
         if (resolved == null) return;
         NetDbg.out("Delivery notified: {} received {}x {}",
                 requester, resolved.amount(), item.toStack(1).getItem());
+        clearInvalidationIfResolved(orderId);
     }
 
     /**
@@ -668,6 +735,10 @@ public class NetworkController implements PlanningView {
 
         NetDbg.out("Delivery failed: {} lost {}x {}",
                 resolved.requester(), resolved.amount(), resolved.item().toStack(1).getItem());
+        if (explicitlyInvalidatedOrders.contains(orderId)) {
+            clearInvalidationIfResolved(orderId);
+            return null;
+        }
         return placeOrder(resolved.item(), resolved.amount(), resolved.requester(), resolved.fulfillmentMode(),
                 resolved.forbiddenSourceInventories());
     }
@@ -977,6 +1048,9 @@ public class NetworkController implements PlanningView {
 
         // Merge provider checks
         providerChecks.putAll(other.providerChecks);
+
+        // Merge explicit invalidations
+        explicitlyInvalidatedOrders.addAll(other.explicitlyInvalidatedOrders);
 
         // Merge reservations
         reservationManager.merge(other.reservationManager);
