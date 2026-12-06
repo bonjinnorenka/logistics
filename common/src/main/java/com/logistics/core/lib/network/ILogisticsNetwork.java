@@ -38,12 +38,34 @@ public interface ILogisticsNetwork {
     void registerSupply(BlockPos pos, Map<IItemKey, Long> items, int priority);
 
     /**
+     * Register supply together with the inventory positions each item was scanned from.
+     * Implementations may use this provenance to keep replenishment orders from sourcing the
+     * inventory they are trying to stock. The default preserves the legacy provenance-free behavior.
+     */
+    default void registerSupply(
+            BlockPos pos,
+            Map<IItemKey, Long> items,
+            int priority,
+            Map<IItemKey, Set<BlockPos>> sourceInventories) {
+        registerSupply(pos, items, priority);
+    }
+
+    /**
      * Get the total available amount of an item across all providers.
      *
      * @param stack Item to query
      * @return Total available amount (Long.MAX_VALUE if any crafter can produce it)
      */
     long getAvailableAmount(ItemStack stack);
+
+    /**
+     * Get available supply visible to an order that must not use particular source inventories.
+     * The default preserves the legacy provenance-free behavior.
+     */
+    default long getAvailableAmount(
+            ItemStack stack, BlockPos requester, Set<BlockPos> forbiddenSourceInventories) {
+        return getAvailableAmount(stack);
+    }
 
     /**
      * Get all available items across all providers.
@@ -66,6 +88,20 @@ public interface ILogisticsNetwork {
      * @return UUID of the order (store for cancellation)
      */
     UUID placeOrder(IItemKey item, long amount, BlockPos requester, FulfillmentMode fulfillmentMode);
+
+    /**
+     * Place a standing order whose real-stock fulfillment must not come from the given inventory
+     * positions. Dynamic producers remain eligible. The default preserves the legacy behavior for
+     * implementations that do not track source provenance.
+     */
+    default UUID placeOrder(
+            IItemKey item,
+            long amount,
+            BlockPos requester,
+            FulfillmentMode fulfillmentMode,
+            Set<BlockPos> forbiddenSourceInventories) {
+        return placeOrder(item, amount, requester, fulfillmentMode);
+    }
 
     /**
      * Place a standing order with default {@link FulfillmentMode#PARTIAL} fulfillment.
