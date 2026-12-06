@@ -764,7 +764,11 @@ public class NetworkController implements PlanningView {
 
     /** Side-effect-free recursive craft preview over the live supply/crafter view. */
     public com.logistics.pipe.network.CraftPreviewPlanner.Result previewCraft(IItemKey item, long amount) {
-        return new com.logistics.pipe.network.CraftPreviewPlanner().preview(item, amount, this);
+        Map<IItemKey, Long> initialClaims = new HashMap<>();
+        for (Order order : orderQueue.values()) {
+            initialClaims.merge(order.item(), order.amount(), Long::sum);
+        }
+        return new com.logistics.pipe.network.CraftPreviewPlanner().preview(item, amount, this, initialClaims);
     }
 
     // ===== Crafter Snapshot Registration =====

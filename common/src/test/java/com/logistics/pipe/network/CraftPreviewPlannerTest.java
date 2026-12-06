@@ -90,8 +90,37 @@ class CraftPreviewPlannerTest extends MinecraftTestEnvironment {
         assertTrue(preview.uncertain());
     }
 
+    @Test
+    void queuedOrdersOccupyStockInBothPreviewAndOrderValidation() {
+        NetworkController controller = new NetworkController();
+        IItemKey plank = new TestItemKey(Items.OAK_PLANKS);
+        IItemKey log = new TestItemKey(Items.OAK_LOG);
+        controller.registerSupply(PROVIDER, Map.of(log, 1L), 1);
+        installCrafter(controller, plank, 4, List.of(new RecipeIngredient(log, 1)), CrafterBufferState.UNLIMITED);
+        controller.placeOrder(log, 1, new BlockPos(50, 0, 0));
+
+        assertValidationMatchesPreview(controller, plank, 4);
+        assertFalse(controller.previewCraft(plank, 4).canFulfill());
+    }
+
+    @Test
+    void multipleOrUnmodelledDynamicProvidersAreUncertainInsteadOfOverconfident() {
+        NetworkController controller = new NetworkController();
+        IItemKey plank = new TestItemKey(Items.OAK_PLANKS);
+        IItemKey log = new TestItemKey(Items.OAK_LOG);
+        controller.registerSupply(PROVIDER, Map.of(log, 8L), 1);
+        installCrafter(controller, plank, 4, List.of(new RecipeIngredient(log, 1)), CrafterBufferState.UNLIMITED);
+        installCrafter(controller, plank, 4, List.of(new RecipeIngredient(log, 1)), CrafterBufferState.UNLIMITED, new BlockPos(4, 0, 0));
+        assertTrue(controller.previewCraft(plank, 4).uncertain());
+
+        NetworkController unmodelled = new NetworkController();
+        unmodelled.registerSupply(PROVIDER, Map.of(log, 8L), 1);
+        unmodelled.registerSupply(CRAFTER, Map.of(plank, 0L), 5);
+        assertTrue(unmodelled.previewCraft(plank, 4).uncertain());
+    }
+
     private void assertValidationMatchesPreview(NetworkController controller, IItemKey item, long amount) {
-        boolean orderCanFulfill = controller.getMissingIngredients(item, amount).isEmpty();
+        boolean orderCanFulfill = controller.getMissingIngredientsAfterQueuedOrders(item, amount).isEmpty();
         CraftPreviewPlanner.Result preview = controller.previewCraft(item, amount);
         assertEquals(orderCanFulfill, preview.canFulfill(),
                 "preview/order mismatch for " + amount + " of " + item + ": " + preview.lines());

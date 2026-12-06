@@ -76,8 +76,8 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
 
     @Override
     protected void init() {
-        imageWidth = Math.min(width - 12, 500);
-        imageHeight = Math.min(height - 12, 500);
+        imageWidth = Math.min(width - 12, 432);
+        imageHeight = Math.min(height - 12, 346);
         super.init();
         rebuildLayout();
     }
@@ -98,13 +98,17 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         listY = y + 38;
         cols = Math.max(2, (imageWidth - 32) / CELL);
         int bottomHeight = 112;
-        rows = Math.max(1, (imageHeight - 38 - 24 - bottomHeight - 12) / CELL);
+        rows = Math.min(8, Math.max(1, (imageHeight - 38 - 24 - bottomHeight - 12) / CELL));
         contentBottom = listY + rows * CELL;
 
         addRenderableWidget(Button.builder(Component.literal("<"), b -> page(-1))
                 .bounds(x + imageWidth - 128, y + 7, 18, 16).build());
         addRenderableWidget(Button.builder(Component.literal(">"), b -> page(1))
                 .bounds(x + imageWidth - 28, y + 7, 18, 16).build());
+        if (mode != Mode.BROWSE) {
+            addRenderableWidget(Button.builder(Component.literal("←"), b -> setMode(Mode.BROWSE))
+                    .bounds(x + 8, y + 7, 20, 16).build());
+        }
 
         int searchY = contentBottom + 4;
         searchBox = new EditBox(font, listX, searchY, imageWidth - 32, 18,
@@ -198,6 +202,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
     private void setMode(Mode mode) {
         this.mode = mode;
         rowScroll = 0;
+        if (minecraft != null) init(minecraft, width, height);
     }
 
     private void cycleFilter() {
@@ -696,8 +701,9 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         String heading = tr("gui.logistics.requester.title");
         graphics.drawString(font, heading, (imageWidth - font.width(heading)) / 2 - 30, 11, 0x333333, false);
         int totalRows = Math.max(1, (visible.size() + cols - 1) / cols);
-        int page = Math.min(totalRows, scrollRow / Math.max(1, rows) + 1);
-        String pages = "Page " + page + " / " + totalRows;
+        int totalPages = Math.max(1, (totalRows + rows - 1) / rows);
+        int page = Math.min(totalPages, scrollRow / Math.max(1, rows) + 1);
+        String pages = "Page " + page + " / " + totalPages;
         graphics.drawString(font, pages, imageWidth - 106, 11, 0x333333, false);
     }
 }

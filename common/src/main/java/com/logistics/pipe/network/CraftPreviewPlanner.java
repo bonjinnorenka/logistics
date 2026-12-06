@@ -55,10 +55,15 @@ public final class CraftPreviewPlanner {
     }
 
     public Result preview(IItemKey target, long amount, PlanningView view) {
+        return preview(target, amount, view, Map.of());
+    }
+
+    /** Preview with stock already claimed by earlier queued orders. */
+    public Result preview(IItemKey target, long amount, PlanningView view, Map<IItemKey, Long> initialClaims) {
         if (amount <= 0) {
             return new Result(target, amount, 0, 0, false, false, false, false, false, List.of());
         }
-        Map<IItemKey, Long> claimed = new HashMap<>();
+        Map<IItemKey, Long> claimed = new HashMap<>(initialClaims);
         Map<IItemKey, MutableLine> lines = new LinkedHashMap<>();
         Set<IItemKey> path = new HashSet<>();
         boolean[] flags = new boolean[4]; // cycle, truncated, capacity, nodes-ok unused
@@ -70,7 +75,7 @@ public final class CraftPreviewPlanner {
             out.add(new Line(entry.getKey(), l.required, l.stockUsed, l.craftAmount, l.missing,
                     l.minDepth == Integer.MAX_VALUE ? 0 : l.minDepth, l.craftable));
         }
-        boolean uncertain = flags[0] || flags[1] || flags[2];
+        boolean uncertain = flags[0] || flags[1] || flags[2] || flags[3];
         return new Result(target, amount, stock, Math.max(0, amount - stock), ok,
                 flags[0], flags[1], flags[2], uncertain, List.copyOf(out));
     }
@@ -102,13 +107,20 @@ public final class CraftPreviewPlanner {
             List<PlanningView.SupplyPoint> supply = view.getSupply(item);
             long realStock = 0;
             CrafterSnapshot crafter = null;
+            int crafterCount = 0;
             for (PlanningView.SupplyPoint sp : supply) {
                 if (sp.available() > 0) realStock += sp.available();
-                if (sp.available() == 0 && crafter == null) {
+                if (sp.available() == 0) {
                     CrafterSnapshot snapshot = view.getCrafterSnapshot(sp.provider());
-                    if (snapshot != null && snapshot.output().equals(item)) crafter = snapshot;
+                    if (snapshot != null && snapshot.output().equals(item)) {
+                        if (crafter == null) crafter = snapshot;
+                        crafterCount++;
+                    } else {
+                        flags[3] = true; // dynamic provider outside the preview model (Process/Remote/etc.)
+                    }
                 }
             }
+            if (crafterCount > 1) flags[3] = true; // alternate crafter routing is not modelled exactly
             long alreadyClaimed = claimed.getOrDefault(item, 0L);
             long effective = Math.max(0L, realStock - alreadyClaimed);
             long use = Math.min(effective, needed);
