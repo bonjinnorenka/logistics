@@ -137,6 +137,7 @@ public class OrderMonitorScreen extends AbstractContainerScreen<OrderMonitorScre
     }
 
     private String stateKey(SyncOrderMonitorPacket.Row row) {
+        if ("unknown".equals(row.state())) return "gui.logistics.order_monitor.state.unknown";
         if (!row.missing().isEmpty()) return "gui.logistics.order_monitor.state.missing_ingredients";
         if (row.queued() > 0 && row.inTransit() > 0) return "gui.logistics.order_monitor.state.processing";
         if (row.inTransit() > 0) return "gui.logistics.order_monitor.state.in_transit";
