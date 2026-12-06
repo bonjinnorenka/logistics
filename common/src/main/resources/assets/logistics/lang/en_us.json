@@ -740,5 +740,22 @@
   "gui.logistics.requester.recipe_registered": "recipe registered",
   "gui.logistics.requester.recipe_not_registered": "no recipe",
   "gui.logistics.requester.preview_calculating": "Calculating preview…",
-  "gui.logistics.requester.preview_timeout": "Preview result unknown (timeout)"
+  "gui.logistics.requester.preview_timeout": "Preview result unknown (timeout)",
+  "gui.logistics.requester.page": "Page",
+  "gui.logistics.requester.amount_max": "max",
+  "gui.logistics.requester.missing": "missing",
+  "gui.logistics.requester.sort_direction_tooltip": "Toggle ascending/descending sort",
+  "gui.logistics.requester.item_mode_tooltip": "Amounts are counted in individual items",
+  "gui.logistics.requester.stack_mode_tooltip": "Amount buttons add whole stacks",
+  "gui.logistics.requester.order_status.accepted": "Accepted",
+  "gui.logistics.requester.order_status.insufficient_stock": "Insufficient stock",
+  "gui.logistics.requester.order_status.missing_ingredients": "Missing ingredients",
+  "gui.logistics.requester.order_status.no_supply": "No supply",
+  "gui.logistics.requester.order_status.insufficient_energy": "Insufficient energy",
+  "gui.logistics.requester.order_status.invalid_amount": "Invalid amount",
+  "gui.logistics.requester.order_status.invalid_requester": "Invalid requester",
+  "gui.logistics.requester.order_status.rate_limited": "Rate limited",
+  "gui.logistics.requester.order_status.duplicate_request": "Duplicate request",
+  "gui.logistics.requester.order_status.unknown_failure": "Unknown failure",
+  "gui.logistics.requester.order_status.unknown_result": "Result unknown"
 }

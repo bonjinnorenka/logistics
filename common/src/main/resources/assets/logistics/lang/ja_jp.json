@@ -165,5 +165,22 @@
   "gui.logistics.requester.recipe_registered": "レシピ登録あり",
   "gui.logistics.requester.recipe_not_registered": "レシピ未登録",
   "gui.logistics.requester.preview_calculating": "プレビュー計算中…",
-  "gui.logistics.requester.preview_timeout": "プレビュー結果不明（タイムアウト）"
+  "gui.logistics.requester.preview_timeout": "プレビュー結果不明（タイムアウト）",
+  "gui.logistics.requester.page": "ページ",
+  "gui.logistics.requester.amount_max": "最大",
+  "gui.logistics.requester.missing": "不足",
+  "gui.logistics.requester.sort_direction_tooltip": "昇順/降順を切り替え",
+  "gui.logistics.requester.item_mode_tooltip": "数量を1個単位で増減します",
+  "gui.logistics.requester.stack_mode_tooltip": "数量をスタック単位で増減します",
+  "gui.logistics.requester.order_status.accepted": "受理",
+  "gui.logistics.requester.order_status.insufficient_stock": "在庫不足",
+  "gui.logistics.requester.order_status.missing_ingredients": "材料不足",
+  "gui.logistics.requester.order_status.no_supply": "供給なし",
+  "gui.logistics.requester.order_status.insufficient_energy": "エネルギー不足",
+  "gui.logistics.requester.order_status.invalid_amount": "数量不正",
+  "gui.logistics.requester.order_status.invalid_requester": "注文元不正",
+  "gui.logistics.requester.order_status.rate_limited": "レート制限",
+  "gui.logistics.requester.order_status.duplicate_request": "重複注文",
+  "gui.logistics.requester.order_status.unknown_failure": "不明な失敗",
+  "gui.logistics.requester.order_status.unknown_result": "結果不明"
 }
