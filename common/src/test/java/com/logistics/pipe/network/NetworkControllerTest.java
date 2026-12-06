@@ -648,6 +648,21 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
     }
 
     @Test
+    void testCancelOrdersForMakesDispatchedOrderInactive() {
+        controller.registerSupply(PROVIDER1, Map.of(diamond(), 64L), 1);
+        UUID orderId = controller.placeOrder(diamond(), 16L, REQUESTER);
+        NetworkController.DispatchCommand command = controller.nextDispatchable();
+        assertNotNull(command);
+        controller.recordDispatched(orderId, command.amount());
+        assertTrue(controller.hasActiveOrder(orderId));
+
+        controller.cancelOrdersFor(REQUESTER);
+
+        assertFalse(controller.hasActiveOrder(orderId));
+        assertFalse(controller.hasActiveReservation(orderId));
+    }
+
+    @Test
     void testCancelOrdersFor_doesNotAffectOtherRequesters() {
         controller.registerSupply(PROVIDER1, Map.of(diamond(), 64L), 1);
         controller.placeOrder(diamond(), 16L, REQUESTER);
