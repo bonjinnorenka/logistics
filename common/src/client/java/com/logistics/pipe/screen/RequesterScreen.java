@@ -52,6 +52,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
     private int rowScroll;
     private boolean syncing = true;
     private String status = "";
+    private boolean lastResultAccepted;
     private long lastResultTime;
     private List<RequesterClientData.CartLine> cart = new ArrayList<>();
     private SyncOrderMonitorPacket orders;
@@ -125,6 +126,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         searchBox.setValue(previousSearch);
         searchBox.setTextColor(0xFFFFFF);
         searchBox.setTextColorUneditable(0xAAAAAA);
+        searchBox.setResponder(value -> refreshVisible(false));
         addRenderableWidget(searchBox);
 
         int bottomY = searchY + 24;
@@ -345,6 +347,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
 
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        refreshVisible(false);
         if (mode == Mode.BROWSE && mouseX >= listX && mouseX < listX + cols * CELL
                 && mouseY >= listY && mouseY < listY + rows * CELL) {
             int col = (int) (mouseX - listX) / CELL;
@@ -536,7 +539,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         graphics.drawString(font, pos, listX, listY - 10, 0x333333, false);
         if (System.currentTimeMillis() - lastResultTime < 10_000 && !status.isEmpty()) {
             graphics.drawString(font, status, listX + 74, listY - 10,
-                    status.startsWith("ACCEPTED") ? 0x126B22 : 0x8B1A1A, false);
+                    lastResultAccepted ? 0x126B22 : 0x8B1A1A, false);
         } else if (syncing) {
             graphics.drawString(font, Component.translatable("gui.logistics.requester.updating"), listX + 74, listY - 10, 0x555555, false);
         }
@@ -652,7 +655,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         int infoX = leftPos + centerInfoX;
         int infoWidth = centerInfoWidth;
         String name = selectedStack.isEmpty() ? tr("gui.logistics.requester.no_selection") : selectedStack.getHoverName().getString();
-        String clippedName = font.plainSubstrByWidth(name, infoWidth);
+        String clippedName = clipWithEllipsis(name, infoWidth);
         graphics.drawString(font, clippedName, infoX, bottomY + 2, 0x333333, false);
         if (!selectedStack.isEmpty()) {
             RequesterItemEntry selectedEntry = selected == null ? null : getMenu().syncState().get(selected);
@@ -664,6 +667,14 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
             }
         }
 
+    }
+
+    private String clipWithEllipsis(String text, int width) {
+        if (font.width(text) <= width) return text;
+        String ellipsis = "…";
+        int textWidth = width - font.width(ellipsis);
+        if (textWidth <= 0) return font.plainSubstrByWidth(text, width);
+        return font.plainSubstrByWidth(text, textWidth) + ellipsis;
     }
 
     private static String localizedOrderStatus(String status) {
@@ -730,16 +741,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         if (batch) {
             batchInFlight = false;
             batchOutcomeUnknown = false;
-            for (RequesterOrderResultPacket.LineResult result : packet.results()) {
-                if (!"ACCEPTED".equals(result.status())) continue;
-                for (RequesterClientData.CartLine sentLine : pendingBatchLines) {
-                    if (sentLine.amount() == result.amount()
-                            && RequesterItemIdentity.of(sentLine.item()).equals(RequesterItemIdentity.of(result.item()))) {
-                        cart.removeIf(line -> line == sentLine);
-                        break;
-                    }
-                }
-            }
+            cart = new ArrayList<>(RequesterOrderResults.removeAcceptedBatchLines(cart, pendingBatchLines, packet.results()));
             pendingBatchLines = List.of();
         }
         StringBuilder builder = new StringBuilder();
@@ -760,6 +762,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
             }
         }
         status = builder.toString();
+        lastResultAccepted = RequesterOrderResults.allAccepted(packet.results());
         lastResultTime = System.currentTimeMillis();
     }
 
