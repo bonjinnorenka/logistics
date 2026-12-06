@@ -123,9 +123,25 @@ public interface ILogisticsNetwork {
     void cancelOrder(UUID orderId);
 
     /**
+     * Cancel all queued and in-flight item orders belonging to one requester. Used when the
+     * requester's delivery constraints change and already accepted dispatch work is no longer valid.
+     * The default preserves legacy implementations without requester-scoped cancellation.
+     */
+    default void cancelOrdersFor(BlockPos requester) {}
+
+    /**
+     * Whether an item order is still queued or in flight. Providers use this to reject queued
+     * dispatch work retained after the requester canceled the order.
+     */
+    default boolean hasActiveItemOrder(UUID orderId) {
+        return false;
+    }
+
+    /**
      * Whether provider stock is still reserved for a tracked item delivery. Providers use this
      * to avoid subtracting the same queued dispatch from both their scan and the network's
-     * reservation accounting. The default preserves legacy implementations without reservations.
+     * reservation accounting, and to recognize canceled queued dispatches. The default preserves
+     * legacy implementations without reservations.
      */
     default boolean hasActiveItemReservation(UUID deliveryId) {
         return false;

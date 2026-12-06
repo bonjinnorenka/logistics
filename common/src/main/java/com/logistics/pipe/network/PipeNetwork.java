@@ -208,6 +208,16 @@ public class PipeNetwork implements ILogisticsNetwork {
     }
 
     @Override
+    public void cancelOrdersFor(BlockPos requester) {
+        controller.cancelOrdersFor(requester);
+    }
+
+    @Override
+    public boolean hasActiveItemOrder(UUID orderId) {
+        return controller.hasActiveOrder(orderId);
+    }
+
+    @Override
     public boolean hasActiveItemReservation(UUID deliveryId) {
         return controller.hasActiveReservation(deliveryId);
     }

@@ -10,6 +10,8 @@ import com.logistics.core.lib.pipe.PipeContext;
 import com.logistics.pipe.block.PipeBlock;
 import com.logistics.pipe.block.entity.PipeBlockEntity;
 import com.logistics.pipe.modules.ItemFilterModule;
+import com.logistics.pipe.modules.ProviderDispatchQueue;
+import com.logistics.pipe.modules.ProviderModule;
 import com.logistics.pipe.modules.MergerModule;
 import com.logistics.pipe.modules.SinkModule;
 import com.logistics.pipe.modules.SupplierModule;
@@ -772,6 +774,17 @@ public class ModuleGameTestBody {
     private static final BlockPos SUPPLIER = new BlockPos(1, 1, 0);
     private static final BlockPos SUPPLIER_LINK = new BlockPos(1, 1, 1);
 
+
+    private static ProviderDispatchQueue loadProviderQueueForTest(ProviderModule provider, PipeContext ctx) {
+        try {
+            var loadQueue = ProviderModule.class.getDeclaredMethod("loadQueue", PipeContext.class);
+            loadQueue.setAccessible(true);
+            return (ProviderDispatchQueue) loadQueue.invoke(provider, ctx);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError("could not inspect provider dispatch queue", e);
+        }
+    }
+
     private static long countInChest(GameTestHelper context, BlockPos pos, net.minecraft.world.item.Item item) {
         ChestBlockEntity chest = context.getBlockEntity(pos, ChestBlockEntity.class);
         long count = 0;
@@ -847,6 +860,112 @@ public class ModuleGameTestBody {
             long pending = network.getOrderedAmountFor(context.absolutePos(SUPPLIER), new ItemStack(Items.DIAMOND));
             if (pending != 0) {
                 throw context.assertionException("supplier still has " + pending + " diamonds pending after delivery");
+            }
+        });
+    }
+
+
+    // Destination-change regression layout. Supplier starts with inventory A on WEST while inventory
+    // B is already present on SOUTH. The Provider scans A on NORTH, upstream on WEST, and B on EAST;
+    // Direction order makes upstream the first non-forbidden source before B.
+    private static final BlockPos RETARGET_A = new BlockPos(1, 1, 0);
+    private static final BlockPos RETARGET_SUPPLIER = new BlockPos(2, 1, 0);
+    private static final BlockPos RETARGET_B = new BlockPos(2, 1, 1);
+    private static final BlockPos RETARGET_PROVIDER = new BlockPos(1, 1, 1);
+    private static final BlockPos RETARGET_UPSTREAM = new BlockPos(0, 1, 1);
+    private static final BlockPos RETARGET_LINK_1 = new BlockPos(1, 2, 1);
+    private static final BlockPos RETARGET_LINK_2 = new BlockPos(2, 2, 1);
+    private static final BlockPos RETARGET_LINK_3 = new BlockPos(2, 2, 0);
+
+    /**
+     * Regression for changing the Supplier destination while an accepted order is still only in the
+     * Provider's dispatch queue. A is the original target and forbidden source; B is already connected
+     * but inactive. Removing A retargets the Supplier to B before the first physical extraction. The
+     * stale queue must be canceled rather than extracting B and delivering it back to B.
+     */
+    public static void testSupplierDestinationChangeCancelsStaleDispatchQueue(GameTestHelper context) {
+        context.setBlock(RETARGET_A, Blocks.CHEST);
+        context.setBlock(RETARGET_B, Blocks.CHEST);
+        context.setBlock(RETARGET_UPSTREAM, Blocks.CHEST);
+        context.setBlock(RETARGET_PROVIDER, LogisticsPipe.BLOCK.PROVIDER_LOGISTICS_PIPE);
+        context.setBlock(RETARGET_SUPPLIER, LogisticsPipe.BLOCK.SUPPLIER_LOGISTICS_PIPE);
+        context.setBlock(RETARGET_LINK_1, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        context.setBlock(RETARGET_LINK_2, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        context.setBlock(RETARGET_LINK_3, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        placeChargedPowerJunction(context, RETARGET_LINK_3.east());
+
+        context.getBlockEntity(RETARGET_A, ChestBlockEntity.class)
+                .setItem(0, new ItemStack(Items.DIAMOND, 32));
+        context.getBlockEntity(RETARGET_B, ChestBlockEntity.class)
+                .setItem(0, new ItemStack(Items.DIAMOND, 32));
+        context.getBlockEntity(RETARGET_UPSTREAM, ChestBlockEntity.class)
+                .setItem(0, new ItemStack(Items.DIAMOND, 32));
+
+        context.runAfterDelay(5, () -> {
+            PipeBlockEntity supplierPipe = context.getBlockEntity(RETARGET_SUPPLIER, PipeBlockEntity.class);
+            if (!(supplierPipe.getBlockState().getBlock() instanceof PipeBlock pipeBlock)) {
+                context.fail("Supplier pipe missing at " + RETARGET_SUPPLIER);
+                return;
+            }
+            SupplierModule supplier = pipeBlock.getPipe().getModule(SupplierModule.class, supplierPipe);
+            if (supplier == null) {
+                context.fail("Supplier pipe does not compose a SupplierModule");
+                return;
+            }
+            supplier.setSupplyConfig(supplierPipe.createContext(), 0, "minecraft:diamond", 64);
+        });
+
+        boolean[] retargeted = {false};
+        // The Supplier's first check is tick 20 and the network queues the dispatch immediately.
+        // Retarget at tick 22, before the Provider's next 6-tick extraction cycle at tick 24.
+        context.runAfterDelay(22, () -> {
+            PipeBlockEntity providerPipe = context.getBlockEntity(RETARGET_PROVIDER, PipeBlockEntity.class);
+            if (!(providerPipe.getBlockState().getBlock() instanceof PipeBlock pipeBlock)) {
+                context.fail("Provider pipe missing at " + RETARGET_PROVIDER);
+                return;
+            }
+            ProviderModule provider = pipeBlock.getPipe().getModule(ProviderModule.class, providerPipe);
+            if (provider == null) {
+                context.fail("Provider pipe does not compose a ProviderModule");
+                return;
+            }
+            if (loadProviderQueueForTest(provider, providerPipe.createContext()).isEmpty()) {
+                context.fail("test setup did not leave the accepted order in the provider dispatch queue");
+                return;
+            }
+
+            ChestBlockEntity oldTarget = context.getBlockEntity(RETARGET_A, ChestBlockEntity.class);
+            oldTarget.clearContent();
+            context.setBlock(RETARGET_A, Blocks.AIR);
+            retargeted[0] = true;
+        });
+
+        context.onEachTick(() -> {
+            if (!retargeted[0]) return;
+            long bStock = countInChest(context, RETARGET_B, Items.DIAMOND);
+            if (bStock < 32) {
+                throw context.assertionException(
+                        "stale dispatch extracted " + (32 - bStock) + " diamonds from retargeted inventory B");
+            }
+        });
+
+        context.succeedWhen(() -> {
+            if (!retargeted[0]) {
+                throw context.assertionException("supplier was never retargeted");
+            }
+            long bStock = countInChest(context, RETARGET_B, Items.DIAMOND);
+            long upstream = countInChest(context, RETARGET_UPSTREAM, Items.DIAMOND);
+            if (bStock != 64 || upstream != 0) {
+                throw context.assertionException("waiting for upstream diamonds to be re-ordered into B; B="
+                        + bStock + ", upstream=" + upstream);
+            }
+            PipeNetwork network = NetworkRegistry.getNetwork(context.getLevel(), context.absolutePos(RETARGET_SUPPLIER));
+            if (network == null) {
+                throw context.assertionException("supplier network missing");
+            }
+            long pending = network.getOrderedAmountFor(context.absolutePos(RETARGET_SUPPLIER), new ItemStack(Items.DIAMOND));
+            if (pending != 0) {
+                throw context.assertionException("supplier still has " + pending + " diamonds pending after re-order");
             }
         });
     }
