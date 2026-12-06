@@ -4,15 +4,12 @@ import com.logistics.LogisticsConfigHost;
 import com.logistics.LogisticsMod;
 import com.logistics.LogisticsPipe;
 
-import com.logistics.pipe.ChassisPipe;
-import com.logistics.pipe.ItemPipe;
-import com.logistics.pipe.block.PipeBlock;
-import com.logistics.pipe.block.entity.PipeBlockEntity;
 import com.logistics.LogisticsPipe;
 import com.logistics.core.lib.network.ILogisticsNetwork;
 import com.logistics.core.lib.pipe.DispatchableModule;
 import com.logistics.core.lib.pipe.Module;
 import com.logistics.core.lib.pipe.TickingModule;
+import com.logistics.pipe.block.entity.PipeBlockEntity;
 import com.logistics.pipe.network.NetDbg;
 import com.logistics.core.lib.resource.ResourceId;
 import com.logistics.core.lib.compat.NbtCompat;
@@ -48,6 +45,7 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -107,6 +105,7 @@ public class ProviderModule implements Module, TickingModule, DispatchableModule
     private static final String DQ_AMOUNT = "amount";
     private static final String DQ_REQUESTER = "requester";
     private static final String DQ_DELIVERY_ID = "delivery_id";
+    private static final String DQ_FORBIDDEN = "forbidden_sources";
 
     private static final int SCAN_INTERVAL = 6;        // Scan every 6 ticks (~3x/second)
     public static final int MAX_FILTER_SLOTS = 9;
@@ -259,10 +258,16 @@ public class ProviderModule implements Module, TickingModule, DispatchableModule
      */
     @Override
     public long onDispatch(PipeContext ctx, BlockPos requester, IItemKey item, long amount, UUID deliveryId) {
+        return onDispatch(ctx, requester, item, amount, deliveryId, Set.of());
+    }
+
+    @Override
+    public long onDispatch(PipeContext ctx, BlockPos requester, IItemKey item, long amount, UUID deliveryId,
+            Set<BlockPos> forbiddenSourceInventories) {
         if (isFilteredOut(ctx, item.toStack(1))) return 0;
         if (ctx.getInventoryConnections().isEmpty()) return 0;
 
-        enqueueDispatch(ctx, item, amount, requester, deliveryId);
+        enqueueDispatch(ctx, item, amount, requester, deliveryId, forbiddenSourceInventories);
         NetDbg.out("[Provider @ {}] Queued dispatch: {}x {} → {} (delivery {})",
                 ctx.pos(), amount, item.toStack(1).getItem(), requester,
                 deliveryId == null ? "none" : deliveryId.toString().substring(0, 8));
@@ -270,7 +275,7 @@ public class ProviderModule implements Module, TickingModule, DispatchableModule
     }
 
     private void enqueueDispatch(PipeContext ctx, IItemKey item, long amount,
-            BlockPos requester, @Nullable UUID deliveryId) {
+            BlockPos requester, @Nullable UUID deliveryId, Set<BlockPos> forbiddenSourceInventories) {
         ProviderDispatchQueue queue = loadQueue(ctx);
         String itemId = BuiltInRegistries.ITEM.getKey(item.toStack(1).getItem()).toString();
         RegistryOps<Tag> ops = ctx.world().registryAccess().createSerializationContext(NbtOps.INSTANCE);
@@ -279,7 +284,7 @@ public class ProviderModule implements Module, TickingModule, DispatchableModule
                 .filter(t -> t instanceof CompoundTag)
                 .map(t -> (CompoundTag) t)
                 .orElse(null);
-        queue.enqueue(itemId, itemTag, amount, requester, deliveryId);
+        queue.enqueue(itemId, itemTag, amount, requester, deliveryId, forbiddenSourceInventories);
         saveQueue(ctx, queue);
     }
 
@@ -316,7 +321,7 @@ public class ProviderModule implements Module, TickingModule, DispatchableModule
             // Price the dispatch before committing to it: a simulated pass reports what a real
             // extraction would yield without touching the source, so an unpowered network stalls
             // with the items still in the machine instead of draining it a stack per cycle.
-            Set<BlockPos> requesterInventoryPositions = supplierInventoryPositionsAround(ctx, head.requester());
+            Set<BlockPos> requesterInventoryPositions = head.forbiddenSourceInventories();
             Extraction planned = extractFromNeighbors(ctx, item, toExtract, mode, true, requesterInventoryPositions);
             if (planned.amount() > 0 && !ctx.consumeEnergy(RF_PER_ITEM * planned.amount())) break;
 
@@ -466,7 +471,7 @@ public class ProviderModule implements Module, TickingModule, DispatchableModule
     // ===== Queue NBT serialisation =====
 
     /** Load the dispatch queue from NBT state. Returns an empty queue if nothing is stored. */
-    private ProviderDispatchQueue loadQueue(PipeContext ctx) {
+    ProviderDispatchQueue loadQueue(PipeContext ctx) {
         ProviderDispatchQueue queue = new ProviderDispatchQueue();
         ListTag tag = NbtCompat.getListOrEmpty(ctx.moduleState(this), DISPATCH_QUEUE);
         for (int i = 0; i < tag.size(); i++) {
@@ -484,7 +489,12 @@ public class ProviderModule implements Module, TickingModule, DispatchableModule
                 try { deliveryId = UUID.fromString(dlvStr); } catch (Exception ignored) {}
             }
             CompoundTag itemTag = entry.getCompound(DQ_ITEM_TAG).orElse(null);
-            queue.enqueue(itemId, itemTag, amount, requester, deliveryId);
+            Set<BlockPos> forbidden = new HashSet<>();
+            int[] forbiddenArr = entry.getIntArray(DQ_FORBIDDEN).orElse(new int[0]);
+            for (int j = 0; j + 2 < forbiddenArr.length; j += 3) {
+                forbidden.add(new BlockPos(forbiddenArr[j], forbiddenArr[j + 1], forbiddenArr[j + 2]));
+            }
+            queue.enqueue(itemId, itemTag, amount, requester, deliveryId, forbidden);
         }
         return queue;
     }
@@ -502,6 +512,10 @@ public class ProviderModule implements Module, TickingModule, DispatchableModule
                 entry.putLong(DQ_AMOUNT, e.remaining());
                 entry.putIntArray(DQ_REQUESTER, new int[]{e.requester().getX(), e.requester().getY(), e.requester().getZ()});
                 if (e.deliveryId() != null) entry.putString(DQ_DELIVERY_ID, e.deliveryId().toString());
+                int[] forbidden = e.forbiddenSourceInventories().stream()
+                        .flatMapToInt(pos -> java.util.stream.IntStream.of(pos.getX(), pos.getY(), pos.getZ()))
+                        .toArray();
+                if (forbidden.length > 0) entry.putIntArray(DQ_FORBIDDEN, forbidden);
                 tag.add(entry);
             }
             ctx.moduleState(this).put(DISPATCH_QUEUE, tag);
@@ -548,48 +562,6 @@ public class ProviderModule implements Module, TickingModule, DispatchableModule
     // ==================== Inventory Scanning ====================
 
     /**
-     * Inventories any Supplier modules on the pipe at {@code pipePos} are currently stocking.
-     * A Provider never uses one as the source for that pipe's own order: extracting there and
-     * delivering back would circulate the destination stock rather than replenish it. Other
-     * inventories merely adjacent to the same pipe remain eligible.
-     */
-    private static Set<BlockPos> supplierInventoryPositionsAround(PipeContext ctx, BlockPos pipePos) {
-        if (ctx.world() == null
-                || !(ctx.world().getBlockEntity(pipePos) instanceof PipeBlockEntity pipeEntity)
-                || !(pipeEntity.getBlockState().getBlock() instanceof PipeBlock pipeBlock)) {
-            return Set.of();
-        }
-
-        ItemPipe pipe = pipeBlock.getPipe();
-        PipeContext requesterCtx = pipeEntity.createContext();
-        Set<BlockPos> positions = new HashSet<>();
-        if (pipe instanceof ChassisPipe chassis) {
-            RegistryOps<Tag> ops = ctx.world().registryAccess().createSerializationContext(NbtOps.INSTANCE);
-            for (int slot = 0; slot < chassis.getMaxSlots(); slot++) {
-                ChassisPipe.loadSlot(requesterCtx, slot, ops).ifPresent(entry -> {
-                    if (entry.module() instanceof SupplierModule supplier) {
-                        addSupplierTarget(positions, pipePos, supplier, entry.scopedContext(requesterCtx));
-                    }
-                });
-            }
-        } else {
-            SupplierModule supplier = pipe.getModule(SupplierModule.class, pipeEntity);
-            if (supplier != null) {
-                addSupplierTarget(positions, pipePos, supplier, requesterCtx);
-            }
-        }
-        return positions;
-    }
-
-    private static void addSupplierTarget(
-            Set<BlockPos> positions, BlockPos pipePos, SupplierModule supplier, PipeContext supplierCtx) {
-        Direction direction = supplier.getSupplierDirection(supplierCtx);
-        if (direction != null) {
-            positions.add(pipePos.relative(direction));
-        }
-    }
-
-    /**
      * Scan all adjacent inventories and register available supply with the network.
      */
     private void scanAndUpdateSupply(PipeContext ctx) {
@@ -603,7 +575,7 @@ public class ProviderModule implements Module, TickingModule, DispatchableModule
         }
 
         ProviderMode mode = getMode(ctx);
-        InventoryScan scan = aggregateInventoryItems(ctx, inventoryFaces, mode);
+        InventoryScan scan = aggregateInventoryItems(ctx, inventoryFaces, mode, network);
         network.registerSupply(ctx.pos(), toKeyMap(scan.availableItems()), SUPPLY_PRIORITY, scan.sourceInventories());
 
         if (!scan.availableItems().isEmpty() && NetDbg.isEnabled()) {
@@ -613,33 +585,26 @@ public class ProviderModule implements Module, TickingModule, DispatchableModule
         }
     }
 
-    private record InventoryScan(
+    record InventoryScan(
             Map<ItemStack, Long> availableItems,
-            Map<IItemKey, Set<BlockPos>> sourceInventories) {}
+            Map<IItemKey, Map<BlockPos, Long>> sourceInventories) {}
 
-    private InventoryScan aggregateInventoryItems(PipeContext ctx, List<Direction> inventoryFaces, ProviderMode mode) {
+    InventoryScan aggregateInventoryItems(
+            PipeContext ctx, List<Direction> inventoryFaces, ProviderMode mode, @Nullable ILogisticsNetwork network) {
         Map<IItemKey, ItemStack> keyToStack = new HashMap<>();
         Map<IItemKey, Long> keyAmounts = new HashMap<>();
-        Map<IItemKey, Set<BlockPos>> sourceInventories = new HashMap<>();
+        Map<IItemKey, Map<BlockPos, Long>> sourceInventories = new HashMap<>();
 
         for (Direction direction : inventoryFaces) {
             scanInventoryAtDirection(ctx, direction, mode, keyToStack, keyAmounts, sourceInventories);
         }
 
-        // Subtract items already committed to queued dispatch entries so the supply table
-        // does not double-count items that are reserved but not yet physically extracted.
-        Map<String, Long> reservations = loadQueue(ctx).getReservations();
-        if (!reservations.isEmpty()) {
-            for (Map.Entry<IItemKey, Long> entry : new ArrayList<>(keyAmounts.entrySet())) {
-                String id = BuiltInRegistries.ITEM.getKey(entry.getKey().toStack(1).getItem()).toString();
-                long adjusted = ProviderDispatchQueue.subtractReservation(entry.getValue(), reservations, id);
-                if (adjusted == 0) {
-                    keyAmounts.remove(entry.getKey());
-                    keyToStack.remove(entry.getKey());
-                } else {
-                    keyAmounts.put(entry.getKey(), adjusted);
-                }
-            }
+        // Subtract stock already committed to queued dispatches. Allocation follows the same
+        // queue order, inventory-face order, and per-entry forbidden-source exclusions as physical
+        // extraction, so mixed-source provenance stays aligned with what each order can actually use.
+        ProviderDispatchQueue queue = loadQueue(ctx);
+        if (!queue.isEmpty()) {
+            subtractQueuedReservations(queue, inventoryFaces, ctx.pos(), keyAmounts, keyToStack, sourceInventories, network);
         }
 
         Map<ItemStack, Long> result = new HashMap<>();
@@ -649,29 +614,80 @@ public class ProviderModule implements Module, TickingModule, DispatchableModule
         return new InventoryScan(result, sourceInventories);
     }
 
+    private void subtractQueuedReservations(
+            ProviderDispatchQueue queue,
+            List<Direction> inventoryFaces,
+            BlockPos providerPos,
+            Map<IItemKey, Long> keyAmounts,
+            Map<IItemKey, ItemStack> keyToStack,
+            Map<IItemKey, Map<BlockPos, Long>> sourceInventories,
+            @Nullable ILogisticsNetwork network) {
+        Map<String, IItemKey> keysById = new HashMap<>();
+        for (IItemKey candidate : keyAmounts.keySet()) {
+            keysById.put(BuiltInRegistries.ITEM.getKey(candidate.toStack(1).getItem()).toString(), candidate);
+        }
+        for (ProviderDispatchQueue.Entry queued : queue.entries()) {
+            // Network-backed reservations are already deducted by NetworkController. Subtracting
+            // them here as well would make a rescan before extraction count the same stock twice.
+            if (queued.deliveryId() != null
+                    && network != null
+                    && network.hasActiveItemReservation(queued.deliveryId())) {
+                continue;
+            }
+            IItemKey key = keysById.get(queued.itemId());
+            if (key == null) continue;
+            Map<BlockPos, Long> byPosition = sourceInventories.get(key);
+            if (byPosition == null) continue;
+
+            long left = queued.remaining();
+            for (Direction direction : inventoryFaces) {
+                if (left <= 0) break;
+                BlockPos sourcePos = providerPos.relative(direction);
+                if (queued.forbiddenSourceInventories().contains(sourcePos)) continue;
+                long sourceAmount = byPosition.getOrDefault(sourcePos, 0L);
+                long take = Math.min(left, sourceAmount);
+                if (take <= 0) continue;
+                left -= take;
+                if (sourceAmount == take) byPosition.remove(sourcePos);
+                else byPosition.put(sourcePos, sourceAmount - take);
+                keyAmounts.merge(key, -take, Long::sum);
+            }
+            if (byPosition.isEmpty()) sourceInventories.remove(key);
+        }
+        keyAmounts.entrySet().removeIf(entry -> {
+            if (entry.getValue() > 0) return false;
+            keyToStack.remove(entry.getKey());
+            sourceInventories.remove(entry.getKey());
+            return true;
+        });
+    }
+
     private void scanInventoryAtDirection(
             PipeContext ctx, Direction direction, ProviderMode mode,
             Map<IItemKey, ItemStack> keyToStack,
             Map<IItemKey, Long> keyAmounts,
-            Map<IItemKey, Set<BlockPos>> sourceInventories) {
+            Map<IItemKey, Map<BlockPos, Long>> sourceInventories) {
 
         BlockPos targetPos = ctx.pos().relative(direction);
         IItemStorage storage = ItemStorageLookup.find(ctx.world(), targetPos, direction.getOpposite());
         if (storage == null) return;
 
-        Map<IItemKey, Long> before = new HashMap<>(keyAmounts);
-        scanStorage(ctx, storage, mode, keyToStack, keyAmounts);
-        for (Map.Entry<IItemKey, Long> entry : keyAmounts.entrySet()) {
-            if (entry.getValue() > before.getOrDefault(entry.getKey(), 0L)) {
-                sourceInventories.computeIfAbsent(entry.getKey(), key -> new HashSet<>()).add(targetPos);
-            }
-        }
+        scanStorage(ctx, storage, mode, keyToStack, keyAmounts, sourceInventories, targetPos);
     }
 
     /** Advertise what {@code storage} offers under {@code mode}, merged into the running totals. */
     void scanStorage(
             PipeContext ctx, IItemStorage storage, ProviderMode mode,
             Map<IItemKey, ItemStack> keyToStack, Map<IItemKey, Long> keyAmounts) {
+        scanStorage(ctx, storage, mode, keyToStack, keyAmounts, null, null);
+    }
+
+    /** Advertise storage, optionally attributing each accepted amount to one source inventory. */
+    void scanStorage(
+            PipeContext ctx, IItemStorage storage, ProviderMode mode,
+            Map<IItemKey, ItemStack> keyToStack, Map<IItemKey, Long> keyAmounts,
+            @Nullable Map<IItemKey, Map<BlockPos, Long>> sourceInventories,
+            @Nullable BlockPos sourcePos) {
 
         Map<IItemKey, Boolean> firstSlotSeen = new HashMap<>();
 
@@ -688,6 +704,10 @@ public class ProviderModule implements Module, TickingModule, DispatchableModule
             long adjustedAmount = calculateAvailableAmount(mode, rawAmount, isFirstSlot);
             if (adjustedAmount <= 0) continue;
 
+            if (sourceInventories != null) {
+                sourceInventories.computeIfAbsent(key, item -> new LinkedHashMap<>())
+                        .merge(sourcePos, adjustedAmount, Long::sum);
+            }
             keyToStack.putIfAbsent(key, stack);
             keyAmounts.merge(key, adjustedAmount, Long::sum);
         }

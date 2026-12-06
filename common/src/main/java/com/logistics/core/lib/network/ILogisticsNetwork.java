@@ -46,7 +46,7 @@ public interface ILogisticsNetwork {
             BlockPos pos,
             Map<IItemKey, Long> items,
             int priority,
-            Map<IItemKey, Set<BlockPos>> sourceInventories) {
+            Map<IItemKey, Map<BlockPos, Long>> sourceInventories) {
         registerSupply(pos, items, priority);
     }
 
@@ -121,6 +121,15 @@ public interface ILogisticsNetwork {
      * @param orderId order to cancel
      */
     void cancelOrder(UUID orderId);
+
+    /**
+     * Whether provider stock is still reserved for a tracked item delivery. Providers use this
+     * to avoid subtracting the same queued dispatch from both their scan and the network's
+     * reservation accounting. The default preserves legacy implementations without reservations.
+     */
+    default boolean hasActiveItemReservation(UUID deliveryId) {
+        return false;
+    }
 
     /**
      * Register a fulfillment-check callback for a dynamic provider (crafter, machine, etc.).
