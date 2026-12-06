@@ -139,6 +139,7 @@ public class FakePipeAccess implements IPipeAccess {
                 new TravelingItem(stack, fromDirection.getOpposite(), source.getSpeed(), source.getDestination());
         portion.setDeliveryId(source.getDeliveryId());
         portion.setRemainingTtl(source.getRemainingTtl());
+        portion.setRoutingCostExempt(source.isRoutingCostExempt());
         return portion;
     }
 

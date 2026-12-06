@@ -53,9 +53,23 @@ public class PipeItemStorage implements IItemStorage {
         long accepted = pipe.getInsertableAmount(maxAmount, fromDirection, previewStack);
         if (accepted <= 0) return 0;
 
+        // Only Basic's explicit external-input path uses destination backpressure. Other existing
+        // capability users, notably Crafting Module autocrafter input, keep their previous rules.
+        if (pipe.usesExternalInputBackpressure()) {
+            accepted = Math.min(accepted, pipe.getExternalInputRoutableAmount(previewStack, accepted));
+            if (accepted <= 0) return 0;
+        }
+
         if (!simulate) {
-            ItemStack stack = item.toStack((int) Math.min(accepted, Integer.MAX_VALUE));
-            pipe.acceptInsertedStack(stack, fromDirection, NO_SPEED);
+            // Keep every traveling stack within vanilla's serializable stack-size range. Pipe
+            // capacity intentionally spans several traveling items rather than one oversized stack.
+            ItemStack acceptedStack = item.toStack((int) Math.min(accepted, Integer.MAX_VALUE));
+            int remaining = (int) Math.min(accepted, Integer.MAX_VALUE);
+            while (remaining > 0) {
+                int chunk = Math.min(remaining, acceptedStack.getMaxStackSize());
+                pipe.acceptInsertedStack(acceptedStack.copyWithCount(chunk), fromDirection, NO_SPEED);
+                remaining -= chunk;
+            }
         }
 
         return accepted;

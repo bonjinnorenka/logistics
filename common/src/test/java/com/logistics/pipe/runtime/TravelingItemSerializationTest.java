@@ -84,4 +84,19 @@ class TravelingItemSerializationTest extends MinecraftTestEnvironment {
         assertThat(decoded.getStack().getCount()).isEqualTo(16);
         assertThat(decoded.getStack().getItem()).isEqualTo(Items.IRON_INGOT);
     }
+
+    @Test
+    @DisplayName("round-trips routing-cost exemption and defaults it to false for legacy saves")
+    void roundTripPreservesRoutingCostExemption() {
+        TravelingItem exempt = new TravelingItem(new ItemStack(Items.COPPER_INGOT), Direction.UP, 0.1f);
+        exempt.setRoutingCostExempt(true);
+
+        Tag encoded = TravelingItem.CODEC.encodeStart(ops, exempt).getOrThrow();
+        TravelingItem decoded = TravelingItem.CODEC.parse(ops, encoded).getOrThrow();
+        assertThat(decoded.isRoutingCostExempt()).isTrue();
+
+        TravelingItem legacy = new TravelingItem(new ItemStack(Items.COPPER_INGOT), Direction.UP, 0.1f);
+        Tag legacyEncoded = TravelingItem.CODEC.encodeStart(ops, legacy).getOrThrow();
+        assertThat(TravelingItem.CODEC.parse(ops, legacyEncoded).getOrThrow().isRoutingCostExempt()).isFalse();
+    }
 }

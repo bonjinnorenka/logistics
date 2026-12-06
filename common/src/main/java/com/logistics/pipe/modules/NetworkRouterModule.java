@@ -81,7 +81,7 @@ public class NetworkRouterModule implements Module, RoutingModule {
         if (network == null) return RoutePlan.pass();
 
         if (item.getDestination() == null) {
-            if (!network.consumeEnergy(RF_PER_ROUTE)) return RoutePlan.drop();
+            if (!item.isRoutingCostExempt() && !network.consumeEnergy(RF_PER_ROUTE)) return RoutePlan.drop();
             if (!assignDestination(ctx, network, item, null)) {
                 NetDbg.out("[NetworkRouter @ {}] No sink or order found for {}, dropping",
                         ctx.pos(), item.getStack().getItem());

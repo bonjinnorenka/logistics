@@ -1,7 +1,9 @@
 package com.logistics.core.lib.platform;
 
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.Registry;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.level.Level;
 
 import java.nio.file.Path;
 import java.util.ServiceLoader;
@@ -83,6 +85,12 @@ public interface PlatformService {
     default boolean isDevelopmentEnvironment() {
         return false;
     }
+
+    /**
+     * Invalidate loader-native block capability caches at {@code pos}. Fabric resolves its
+     * lookup providers dynamically and needs no invalidation; NeoForge overrides this.
+     */
+    default void invalidateBlockCapabilities(Level level, BlockPos pos) {}
 
     /**
      * Registers {@code oldId} as a legacy alias for the same registry entry as
