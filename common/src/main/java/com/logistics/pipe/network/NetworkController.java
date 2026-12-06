@@ -54,7 +54,9 @@ public class NetworkController implements PlanningView {
      * Command returned by {@link #nextDispatchable()} describing what the network wants dispatched.
      * {@code stockBacked} identifies provider inventory whose acceptance is only a promise until
      * extraction. Dynamic producers likewise become physical only when they report output, while
-     * stray items are already physical when claimed.
+     * stray items are already physical when claimed. Stock-backed commands carry the exact
+     * {@link ReservationId} created for that attempt, so retry/failure cleanup cannot consume an
+     * earlier reservation to the same provider for the same order.
      */
     public record DispatchCommand(
             UUID orderId,
@@ -63,9 +65,13 @@ public class NetworkController implements PlanningView {
             IItemKey item,
             long amount,
             Set<BlockPos> forbiddenSourceInventories,
-            boolean stockBacked) {
+            boolean stockBacked,
+            @Nullable ReservationId reservationId) {
         public DispatchCommand {
             forbiddenSourceInventories = forbiddenSourceInventories == null ? Set.of() : Set.copyOf(forbiddenSourceInventories);
+            if (stockBacked && reservationId == null) {
+                throw new IllegalArgumentException("stock-backed dispatch commands require a reservation id");
+            }
         }
     }
 
@@ -597,7 +603,7 @@ public class NetworkController implements PlanningView {
             }
             return new DispatchCommand(
                     order.id(), supply.pos, order.requester(), order.item(), order.amount(),
-                    order.forbiddenSourceInventories(), false);
+                    order.forbiddenSourceInventories(), false, null);
         }
 
         // Real stock: compute effective availability (raw minus active reservations)
@@ -608,7 +614,7 @@ public class NetworkController implements PlanningView {
 
         if (effective >= order.amount()) {
             // Full fill from real stock: create a hard reservation
-            reservationManager.reserve(order.id(), supply.pos, order.requester(),
+            ReservationId reservationId = reservationManager.reserve(order.id(), supply.pos, order.requester(),
                     order.item(), order.amount(), true, order.forbiddenSourceInventories());
             if (reservationManager.effectiveAvailable(supply.pos, order.item(), supply.available) == 0) {
                 entries.remove(supply);
@@ -616,7 +622,7 @@ public class NetworkController implements PlanningView {
             }
             return new DispatchCommand(
                     order.id(), supply.pos, order.requester(), order.item(), order.amount(),
-                    order.forbiddenSourceInventories(), true);
+                    order.forbiddenSourceInventories(), true, reservationId);
         }
 
         // Partial fill from real stock — pre-check only when a crafter also covers this item
@@ -641,7 +647,7 @@ public class NetworkController implements PlanningView {
         }
 
         // Pre-check passed (or no crafter covers this item): dispatch partial stock now
-        reservationManager.reserve(order.id(), supply.pos, order.requester(),
+        ReservationId reservationId = reservationManager.reserve(order.id(), supply.pos, order.requester(),
                 order.item(), effective, true, order.forbiddenSourceInventories());
         if (reservationManager.effectiveAvailable(supply.pos, order.item(), supply.available) == 0) {
             entries.remove(supply);
@@ -649,7 +655,7 @@ public class NetworkController implements PlanningView {
         }
         return new DispatchCommand(
                 order.id(), supply.pos, order.requester(), order.item(), effective,
-                order.forbiddenSourceInventories(), true);
+                order.forbiddenSourceInventories(), true, reservationId);
     }
 
     /**
@@ -673,9 +679,7 @@ public class NetworkController implements PlanningView {
         }
 
         long unaccepted = command.amount() - Math.max(0, acceptedAmount);
-        if (unaccepted > 0 && command.stockBacked()) {
-            reservationManager.releaseUnextracted(command.provider(), command.orderId(), command.item(), unaccepted);
-        }
+        if (unaccepted > 0) releaseCommandReservation(command, unaccepted);
         if (acceptedAmount <= 0) return;
 
         NetDbg.out("Recorded dispatch: {} | {} items accepted", command.orderId().toString().substring(0, 8), acceptedAmount);
@@ -762,13 +766,16 @@ public class NetworkController implements PlanningView {
 
     /**
      * Release the unextracted reservation created for one dispatch attempt that was never accepted.
-     * Scoped to the command's provider and amount so a deferred or failed attempt cannot destroy
-     * reservations belonging to already accepted dispatches of the same order.
+     * Scoped to the attempt's {@link ReservationId} so a deferred or failed attempt cannot destroy
+     * an earlier accepted reservation for the same provider and order.
      */
     public void releaseDispatchReservation(DispatchCommand command) {
-        if (command.stockBacked()) {
-            reservationManager.releaseUnextracted(command.provider(), command.orderId(), command.item(), command.amount());
-        }
+        releaseCommandReservation(command, command.amount());
+    }
+
+    private void releaseCommandReservation(DispatchCommand command, long amount) {
+        if (!command.stockBacked() || amount <= 0) return;
+        reservationManager.releaseUnextracted(command.reservationId(), amount);
     }
 
     /**
@@ -890,8 +897,11 @@ public class NetworkController implements PlanningView {
         if (inFlight <= 0) return 0;
         Order resolved = resolveInTransit(orderId, requester, item, inFlight, true);
         if (resolved == null) return 0;
+        boolean orderResolved = !inTransitOrders.containsKey(orderId);
         long stockBacked = consumePhysicallyInFlight(orderId, resolved.amount());
         if (stockBacked > 0) reservationManager.releaseInFlight(orderId, item, stockBacked);
+        if (orderResolved) dispatchParts.remove(orderId);
+        else cleanupDispatchParts(orderId);
         NetDbg.out("Delivery notified: {} received {}x {}",
                 requester, resolved.amount(), item.toStack(1).getItem());
         clearInvalidationIfResolved(orderId);
@@ -910,8 +920,11 @@ public class NetworkController implements PlanningView {
         if (inFlight <= 0) return null;
         Order resolved = resolveInTransit(orderId, requester, item, inFlight, false);
         if (resolved == null) return null;
+        boolean orderResolved = !inTransitOrders.containsKey(orderId);
         long stockBacked = consumePhysicallyInFlight(orderId, resolved.amount());
         if (stockBacked > 0) reservationManager.releaseInFlight(orderId, item, stockBacked);
+        if (orderResolved) dispatchParts.remove(orderId);
+        else cleanupDispatchParts(orderId);
 
         NetDbg.out("Delivery failed: {} lost {}x {}",
                 resolved.requester(), resolved.amount(), resolved.item().toStack(1).getItem());
@@ -972,7 +985,6 @@ public class NetworkController implements PlanningView {
             LogisticsMod.LOGGER.warn(
                     "Delivery accounting for {} consumed {} less than the resolved amount", orderId, remaining);
         }
-        cleanupDispatchParts(orderId);
         return stockBacked;
     }
 
@@ -1157,6 +1169,16 @@ public class NetworkController implements PlanningView {
     /** {@code true} while provider stock is still reserved for this order/delivery id. */
     public boolean hasActiveReservation(UUID orderId) {
         return reservationManager.hasActiveReservationForOrder(orderId);
+    }
+
+    /** Number of active provider reservations currently retained. */
+    int activeReservationCount() {
+        return reservationManager.activeReservationCount();
+    }
+
+    /** Whether this exact provider reservation is still active. */
+    boolean hasReservation(ReservationId reservationId) {
+        return reservationManager.hasReservation(reservationId);
     }
 
     // ===== PlanningView =====
@@ -1346,7 +1368,6 @@ public class NetworkController implements PlanningView {
 
         if (amount >= tracked.amount()) {
             inTransitOrders.remove(orderId);
-            dispatchParts.remove(orderId);
             return tracked;
         }
 

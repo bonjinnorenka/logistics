@@ -665,6 +665,96 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
                 "A delivery acknowledgement must stop at the physically extracted amount");
     }
 
+
+    @Test
+    void testFinalDeliveryReleasesReservationCompletely() {
+        controller.registerSupply(PROVIDER1, Map.of(diamond(), 8L), 1);
+        UUID orderId = controller.placeOrder(diamond(), 8L, REQUESTER);
+        NetworkController.DispatchCommand command = controller.nextDispatchable();
+        assertNotNull(command);
+        controller.recordDispatched(command, command.amount());
+        assertEquals(1, controller.activeReservationCount());
+
+        controller.notifyItemExtraction(PROVIDER1, orderId, REQUESTER, diamond(), 8L);
+        assertEquals(8L, controller.notifyDelivery(orderId, REQUESTER, diamond(), 8L));
+
+        assertEquals(0L, controller.getOrderedAmountFor(REQUESTER, diamond()));
+        assertEquals(0, controller.activeReservationCount(), "final delivery must not leave the reservation behind");
+    }
+
+    @Test
+    void testPartialThenFinalDeliveryReleasesReservationCompletely() {
+        controller.registerSupply(PROVIDER1, Map.of(diamond(), 8L), 1);
+        UUID orderId = controller.placeOrder(diamond(), 8L, REQUESTER);
+        NetworkController.DispatchCommand command = controller.nextDispatchable();
+        assertNotNull(command);
+        controller.recordDispatched(command, command.amount());
+        controller.notifyItemExtraction(PROVIDER1, orderId, REQUESTER, diamond(), 8L);
+
+        assertEquals(3L, controller.notifyDelivery(orderId, REQUESTER, diamond(), 3L));
+        assertEquals(1, controller.activeReservationCount(), "the unresolved five items must stay reserved in flight");
+        assertEquals(5L, controller.notifyDelivery(orderId, REQUESTER, diamond(), 5L));
+
+        assertEquals(0L, controller.getOrderedAmountFor(REQUESTER, diamond()));
+        assertEquals(0, controller.activeReservationCount(), "the final partial acknowledgement must release the reservation");
+    }
+
+    @Test
+    void testFinalDeliveryFailureReleasesReservationBeforeRetry() {
+        controller.registerSupply(PROVIDER1, Map.of(diamond(), 8L), 1);
+        UUID orderId = controller.placeOrder(diamond(), 8L, REQUESTER);
+        NetworkController.DispatchCommand command = controller.nextDispatchable();
+        assertNotNull(command);
+        controller.recordDispatched(command, command.amount());
+        controller.notifyItemExtraction(PROVIDER1, orderId, REQUESTER, diamond(), 8L);
+
+        UUID replacement = controller.notifyDeliveryFailed(orderId, REQUESTER, diamond(), 8L);
+
+        assertNotNull(replacement);
+        assertEquals(0, controller.activeReservationCount(), "the lost in-flight reservation must be released before retry dispatch");
+    }
+
+    @Test
+    void testSequentialCompletedOrdersDoNotAccumulateReservations() {
+        for (int i = 0; i < 20; i++) {
+            controller.registerSupply(PROVIDER1, Map.of(diamond(), 1L), 1);
+            UUID orderId = controller.placeOrder(diamond(), 1L, REQUESTER);
+            NetworkController.DispatchCommand command = controller.nextDispatchable();
+            assertNotNull(command, "order " + i + " should not be blocked by a leaked prior reservation");
+            controller.recordDispatched(command, command.amount());
+            controller.notifyItemExtraction(PROVIDER1, orderId, REQUESTER, diamond(), 1L);
+            assertEquals(1L, controller.notifyDelivery(orderId, REQUESTER, diamond(), 1L));
+            assertEquals(0, controller.activeReservationCount(),
+                    "completed reservations must not accumulate after order " + i);
+        }
+        assertEquals(0L, controller.getOrderedAmountFor(REQUESTER, diamond()));
+    }
+
+    @Test
+    void testSameProviderAttemptReleasePreservesTheAcceptedAttemptsReservationId() {
+        controller.registerSupply(PROVIDER1, Map.of(diamond(), 10L), 1);
+        controller.placeOrder(diamond(), 20L, REQUESTER, FulfillmentMode.PARTIAL);
+
+        NetworkController.DispatchCommand first = controller.nextDispatchable();
+        assertNotNull(first);
+        assertEquals(10L, first.amount());
+        controller.recordDispatched(first, 5L);
+        assertTrue(controller.hasReservation(first.reservationId()));
+
+        controller.registerSupply(PROVIDER1, Map.of(diamond(), 10L), 1);
+        NetworkController.DispatchCommand second = controller.nextDispatchable();
+        assertNotNull(second);
+        assertEquals(PROVIDER1, second.provider());
+        assertNotEquals(first.reservationId(), second.reservationId());
+
+        controller.releaseDispatchReservation(second);
+
+        assertTrue(controller.hasReservation(first.reservationId()),
+                "the failed second attempt must not consume the accepted first attempt's reservation");
+        assertFalse(controller.hasReservation(second.reservationId()));
+        assertEquals(1, controller.activeReservationCount());
+    }
+
     @Test
     void testDispatch_fallsThroughToALowerPriorityProviderWhenTheFirstIsFullyReserved() {
         controller.registerSupply(PROVIDER1, Map.of(diamond(), 32L), 1);
@@ -739,6 +829,7 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
         assertNotNull(command);
         controller.recordDispatched(command, command.amount());
         controller.notifyItemExtraction(PROVIDER1, orderId, REQUESTER, diamond(), 8L);
+        assertEquals(1, controller.activeReservationCount());
 
         controller.invalidateOrdersForForbiddenSource(REQUESTER, SUPPLIED_INVENTORY);
 
@@ -755,6 +846,28 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
         controller.notifyDelivery(orderId, REQUESTER, diamond(), 8L);
 
         assertEquals(0L, controller.getOrderedAmountFor(REQUESTER, diamond()));
+        assertFalse(controller.isOrderExplicitlyInvalidated(orderId));
+        assertEquals(0, controller.activeReservationCount(),
+                "invalidated unextracted stock and final in-flight delivery must both release the reservation");
+    }
+
+
+    @Test
+    void testInvalidatedQueuedDispatchWithoutExtractionReleasesWholeReservation() {
+        controller.registerSupply(PROVIDER1, Map.of(diamond(), 32L), 1);
+        UUID orderId = controller.placeOrder(
+                diamond(), 32L, REQUESTER, FulfillmentMode.PARTIAL, Set.of(SUPPLIED_INVENTORY));
+        NetworkController.DispatchCommand command = controller.nextDispatchable();
+        assertNotNull(command);
+        controller.recordDispatched(command, command.amount());
+        assertEquals(1, controller.activeReservationCount());
+
+        controller.invalidateOrdersForForbiddenSource(REQUESTER, SUPPLIED_INVENTORY);
+        controller.notifyQueuedDispatchInvalidated(PROVIDER1, orderId, REQUESTER, diamond(), 32L);
+
+        assertEquals(0L, controller.getOrderedAmountFor(REQUESTER, diamond()));
+        assertEquals(0, controller.activeReservationCount(),
+                "invalidating a wholly unextracted queue entry must release its entire reservation");
         assertFalse(controller.isOrderExplicitlyInvalidated(orderId));
     }
 
@@ -1287,6 +1400,7 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
         controller.notifyItemExtraction(stock.provider(), orderId, REQUESTER, diamond(), 5L);
         assertEquals(5L, controller.notifyDelivery(orderId, REQUESTER, diamond(), 5L));
         assertEquals(0L, controller.getOrderedAmountFor(REQUESTER, diamond()));
+        assertEquals(0, controller.activeReservationCount(), "mixed final delivery must release the provider reservation");
     }
 
     @Test

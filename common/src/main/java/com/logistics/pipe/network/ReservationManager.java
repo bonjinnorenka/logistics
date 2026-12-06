@@ -146,6 +146,28 @@ public class ReservationManager {
         return amount - remaining;
     }
 
+    /**
+     * Release up to {@code amount} of one reservation's unextracted portion. Unlike the
+     * provider/order/item variant, this cannot consume an earlier reservation made by another
+     * dispatch attempt to the same provider for the same order.
+     *
+     * @return the unextracted amount actually released
+     */
+    public long releaseUnextracted(ReservationId id, long amount) {
+        if (amount <= 0) return 0;
+        ItemReservation res = byId.get(id);
+        if (res == null) return 0;
+        long released = Math.min(amount, res.unextractedAmount());
+        if (released <= 0) return 0;
+        res.amount -= released;
+        if (res.amount == 0) {
+            byId.remove(id);
+        } else {
+            refreshState(res);
+        }
+        return released;
+    }
+
     private static boolean matches(ItemReservation res, BlockPos provider, UUID orderId, IItemKey item) {
         return res.provider.equals(provider) && res.orderId.equals(orderId) && res.item.equals(item);
     }
@@ -266,6 +288,16 @@ public class ReservationManager {
             amount += res.inTransitAmount;
         }
         return found ? amount : -1;
+    }
+
+    /** Number of active reservations currently retained. */
+    int activeReservationCount() {
+        return byId.size();
+    }
+
+    /** Whether this exact reservation is still active. */
+    boolean hasReservation(ReservationId id) {
+        return byId.containsKey(id);
     }
 
     /** Whether an order still holds unextracted provider stock. */
