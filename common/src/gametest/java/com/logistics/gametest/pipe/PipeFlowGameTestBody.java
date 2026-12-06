@@ -3,7 +3,12 @@ package com.logistics.gametest.pipe;
 import com.logistics.LogisticsPipe;
 import com.logistics.core.lib.energy.EnergyComponent;
 import com.logistics.core.lib.pipe.TravelingItem;
+import com.logistics.core.lib.storage.IItemKey;
+import com.logistics.core.lib.storage.IItemStorage;
+import com.logistics.core.lib.storage.ItemStorageLookup;
+import com.logistics.pipe.block.PipeBlock;
 import com.logistics.pipe.block.entity.PipeBlockEntity;
+import com.logistics.pipe.modules.SinkModule;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
@@ -396,5 +401,180 @@ public class PipeFlowGameTestBody {
 
             context.assertContainerContains(chestPos, Items.DIAMOND);
         });
+    }
+
+    /**
+     * A Basic Logistics Pipe exposes insertion storage to an external item handler and routes the
+     * cargo across the network without a powered junction. The source chest above the input pipe is
+     * only there to make that face a connected inventory face; insertion is performed through the
+     * pipe's own {@link IItemStorage}, the same abstraction the loader capability adapters expose.
+     */
+    public static void testExternalStorageRoutesThroughBasicPipeWithoutPower(GameTestHelper context) {
+        BlockPos inputPos = new BlockPos(0, 1, 0);
+        BlockPos sourcePos = inputPos.above();
+        BlockPos transportPos = new BlockPos(1, 1, 0);
+        BlockPos outputPos = new BlockPos(2, 1, 0);
+        BlockPos chestPos = new BlockPos(3, 1, 0);
+
+        context.setBlock(chestPos, Blocks.CHEST);
+        context.setBlock(outputPos, LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+        context.setBlock(transportPos, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        context.setBlock(inputPos, LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+        context.setBlock(sourcePos, Blocks.CHEST);
+
+        PipeBlockEntity outputPipe = (PipeBlockEntity) context.getBlockEntity(outputPos);
+        if (outputPipe == null) {
+            context.fail("Output basic pipe should have a block entity");
+            return;
+        }
+        SinkModule sink = sinkModule(outputPipe);
+        if (sink == null) {
+            context.fail("Output basic pipe should have a sink module");
+            return;
+        }
+        sink.setDefaultRoute(outputPipe.createContext(), true);
+
+        context.runAfterDelay(25, () -> {
+            PipeBlockEntity inputPipe = (PipeBlockEntity) context.getBlockEntity(inputPos);
+            if (inputPipe == null) {
+                context.fail("Input basic pipe should have a block entity");
+                return;
+            }
+            IItemStorage storage = inputPipe.getItemStorage(Direction.UP);
+            if (storage == null) {
+                context.fail("Basic pipe should expose insertion storage on its connected top face");
+                return;
+            }
+            IItemKey key = ItemStorageLookup.of(new ItemStack(Items.DIAMOND));
+            if (storage.insert(key, 8, true) != 8 || !inputPipe.getTravelingItems().isEmpty()) {
+                context.fail("Simulated insertion should report full acceptance without mutating the pipe");
+                return;
+            }
+            if (storage.insert(key, 8, false) != 8) {
+                context.fail("Basic pipe should accept 8 externally inserted diamonds");
+                return;
+            }
+            if (inputPipe.getTravelingItems().isEmpty()
+                    || !inputPipe.getTravelingItems().getFirst().isRoutingCostExempt()) {
+                context.fail("Externally inserted cargo should be marked exempt from routing energy cost");
+                return;
+            }
+        });
+
+        context.succeedWhen(() -> context.assertTrue(
+                countItems(context, chestPos, Items.DIAMOND) == 8,
+                "Expected 8 routed diamonds in destination chest"));
+    }
+
+    private static int countItems(GameTestHelper context, BlockPos pos, net.minecraft.world.item.Item item) {
+        if (!(context.getBlockEntity(pos) instanceof ChestBlockEntity chest)) return 0;
+        int count = 0;
+        for (int slot = 0; slot < chest.getContainerSize(); slot++) {
+            ItemStack stack = chest.getItem(slot);
+            if (stack.is(item)) count += stack.getCount();
+        }
+        return count;
+    }
+
+    /** Basic pipe insertion respects the shared virtual capacity and reports a partial insert. */
+    public static void testBasicPipeExternalInsertPartialAndCapacity(GameTestHelper context) {
+        BlockPos pipePos = new BlockPos(0, 1, 0);
+        BlockPos sourcePos = pipePos.above();
+        BlockPos destPos = new BlockPos(1, 1, 0);
+
+        context.setBlock(destPos, Blocks.CHEST);
+        context.setBlock(pipePos, LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+        context.setBlock(sourcePos, Blocks.CHEST);
+
+        context.runAfterDelay(2, () -> {
+            PipeBlockEntity pipe = (PipeBlockEntity) context.getBlockEntity(pipePos);
+            if (pipe == null) {
+                context.fail("Basic pipe should have a block entity");
+                return;
+            }
+            SinkModule sink = sinkModule(pipe);
+            if (sink == null) {
+                context.fail("Basic pipe should have a sink module");
+                return;
+            }
+            sink.setDefaultRoute(pipe.createContext(), true);
+            IItemStorage storage = pipe.getItemStorage(Direction.UP);
+            if (storage == null) {
+                context.fail("Basic pipe should expose insertion storage on its connected top face");
+                return;
+            }
+
+            IItemKey key = ItemStorageLookup.of(new ItemStack(Items.IRON_INGOT));
+            int capacity = PipeBlockEntity.VIRTUAL_CAPACITY;
+            long simulated = storage.insert(key, capacity + 64, true);
+            if (simulated != capacity) {
+                context.fail("Simulation should cap insertion at pipe capacity, got " + simulated);
+                return;
+            }
+            if (!pipe.getTravelingItems().isEmpty()) {
+                context.fail("Simulation mutated the pipe's traveling items");
+                return;
+            }
+
+            long inserted = storage.insert(key, capacity + 64, false);
+            if (inserted != capacity) {
+                context.fail("Real insertion should partially accept exactly pipe capacity, got " + inserted);
+                return;
+            }
+            int inTransit = pipe.getTravelingItems().stream().mapToInt(item -> item.getStack().getCount()).sum();
+            if (inTransit != capacity) {
+                context.fail("Pipe should hold exactly its virtual capacity after insertion, got " + inTransit);
+                return;
+            }
+            if (storage.insert(key, 1, false) != 0) {
+                context.fail("A full pipe must reject additional external insertion");
+                return;
+            }
+        });
+
+        context.succeedWhen(() -> context.assertTrue(
+                countItems(context, destPos, Items.IRON_INGOT) == PipeBlockEntity.VIRTUAL_CAPACITY,
+                "Inserted items should all route into the connected chest"));
+    }
+
+
+    /** External insertion storage appears only while the queried face has an inventory connection. */
+    public static void testBasicPipeExternalStorageTracksConnectionChanges(GameTestHelper context) {
+        BlockPos pipePos = new BlockPos(0, 1, 0);
+        BlockPos sourcePos = pipePos.above();
+
+        context.setBlock(pipePos, LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+
+        context.runAfterDelay(2, () -> {
+            PipeBlockEntity pipe = (PipeBlockEntity) context.getBlockEntity(pipePos);
+            if (pipe == null) {
+                context.fail("Basic pipe should have a block entity");
+                return;
+            }
+            if (pipe.getItemStorage(Direction.UP) != null) {
+                context.fail("Disconnected face must not expose external insertion storage");
+                return;
+            }
+
+            context.setBlock(sourcePos, Blocks.CHEST);
+            if (pipe.getItemStorage(Direction.UP) == null) {
+                context.fail("Connecting an inventory should expose external insertion storage");
+                return;
+            }
+
+            context.setBlock(sourcePos, Blocks.AIR);
+            if (pipe.getItemStorage(Direction.UP) != null) {
+                context.fail("Disconnecting the inventory should hide external insertion storage");
+                return;
+            }
+            context.succeed();
+        });
+    }
+
+    private static SinkModule sinkModule(PipeBlockEntity pipeEntity) {
+        if (!(pipeEntity.getBlockState().getBlock() instanceof PipeBlock pipeBlock) || pipeBlock.getPipe() == null) {
+            return null;
+        }
+        return pipeBlock.getPipe().getModule(SinkModule.class, pipeEntity);
     }
 }

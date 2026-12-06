@@ -46,7 +46,9 @@ public final class PipeTypes {
     // -----------------
 
     // Basic Logistics Pipe - network sink with filtering and default route capability.
+    // External item handlers may push directly into this pipe type only.
     public static final ItemPipe BASIC_LOGISTICS_PIPE = new ItemPipe(
+            new ExternalItemInputModule(),
             new NetworkRouterModule(),
             new SinkModule(SinkPriority.BASIC_LOGISTICS_PIPE_SINK)) {};
 

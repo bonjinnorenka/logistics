@@ -56,17 +56,19 @@ public class TravelingItem {
                     Codec.FLOAT.optionalFieldOf("progress", 0.0f).forGetter(t -> t.progress),
                     Codec.BOOL.optionalFieldOf("routed", false).forGetter(t -> t.routed),
                     BlockPos.CODEC.optionalFieldOf("destination").forGetter(t -> java.util.Optional.ofNullable(t.destination)),
-                    Codec.INT.optionalFieldOf("ttl", ITEM_TTL).forGetter(t -> t.remainingTtl))
+                    Codec.INT.optionalFieldOf("ttl", ITEM_TTL).forGetter(t -> t.remainingTtl),
+                    Codec.BOOL.optionalFieldOf("routingCostExempt", false).forGetter(t -> t.routingCostExempt))
             .apply(instance, TravelingItem::fromCodec));
 
     private static TravelingItem fromCodec(
             ItemStack stack, Direction direction, float speed, float progress, boolean routed,
-            java.util.Optional<BlockPos> destination, int remainingTtl) {
+            java.util.Optional<BlockPos> destination, int remainingTtl, boolean routingCostExempt) {
         TravelingItem item = new TravelingItem(stack, direction, speed);
         item.progress = progress;
         item.routed = routed;
         item.destination = destination.orElse(null);
         item.remainingTtl = remainingTtl;
+        item.routingCostExempt = routingCostExempt;
         return item;
     }
 
@@ -79,6 +81,12 @@ public class TravelingItem {
     private int remainingTtl = ITEM_TTL; // Ticks remaining before destination is cleared (serialized)
     // Not serialized — lost on chunk reload; notifyDelivery accounting is best-effort
     @Nullable private UUID deliveryId;
+    /**
+     * True for cargo pushed in from an external item handler through a pipe that explicitly
+     * accepts such input. Serialized so an unpowered network does not start charging — or drop
+     * the cargo — after a chunk reload.
+     */
+    private boolean routingCostExempt = false;
 
     public TravelingItem(ItemStack stack, Direction direction, float speed) {
         this.stack = stack.copy();
@@ -229,5 +237,17 @@ public class TravelingItem {
 
     public void setDeliveryId(@Nullable UUID deliveryId) {
         this.deliveryId = deliveryId;
+    }
+
+    /**
+     * Whether assigning a network destination to this item is exempt from the routing energy cost.
+     * Used only for cargo accepted through an explicit external-input pipe feature.
+     */
+    public boolean isRoutingCostExempt() {
+        return routingCostExempt;
+    }
+
+    public void setRoutingCostExempt(boolean routingCostExempt) {
+        this.routingCostExempt = routingCostExempt;
     }
 }

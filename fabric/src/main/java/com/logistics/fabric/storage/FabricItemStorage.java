@@ -81,7 +81,10 @@ public sealed class FabricItemStorage implements IItemStorage permits SlottedFab
     public long insert(IItemKey item, long maxAmount, boolean simulate) {
         ItemVariant variant = variantOf(item);
         if (simulate) {
-            try (Transaction t = Transaction.openOuter()) {
+            // Fabric transfer callers (notably hoppers) already run inside an outer transaction.
+            // A simulate call nested inside that work must open a nested transaction rather than
+            // throwing because an outer transaction is already active.
+            try (Transaction t = Transaction.openNested(Transaction.getCurrentUnsafe())) {
                 return storage.insert(variant, maxAmount, t);
                 // t closes without commit → rollback
             }
@@ -97,7 +100,7 @@ public sealed class FabricItemStorage implements IItemStorage permits SlottedFab
     public long extract(IItemKey item, long maxAmount, boolean simulate) {
         ItemVariant variant = variantOf(item);
         if (simulate) {
-            try (Transaction t = Transaction.openOuter()) {
+            try (Transaction t = Transaction.openNested(Transaction.getCurrentUnsafe())) {
                 return storage.extract(variant, maxAmount, t);
             }
         }
@@ -190,8 +193,10 @@ public sealed class FabricItemStorage implements IItemStorage permits SlottedFab
         public long insert(ItemVariant resource, long maxAmount, TransactionContext transaction) {
             IItemKey key = new FabricItemKey(resource);
             Map<IItemKey, Long> d = deltas(transaction);
-            long netDelta = d.getOrDefault(key, 0L);
-            long effectiveCapacity = Math.max(0, storage.insert(key, Long.MAX_VALUE, true) - netDelta);
+            long alreadyStaged = storage.sharesCapacityAcrossItems()
+                    ? d.values().stream().filter(delta -> delta > 0).mapToLong(Long::longValue).sum()
+                    : d.getOrDefault(key, 0L);
+            long effectiveCapacity = Math.max(0, storage.insert(key, Long.MAX_VALUE, true) - alreadyStaged);
             long toInsert = Math.min(maxAmount, effectiveCapacity);
             if (toInsert > 0) d.merge(key, toInsert, Long::sum);
             return toInsert;

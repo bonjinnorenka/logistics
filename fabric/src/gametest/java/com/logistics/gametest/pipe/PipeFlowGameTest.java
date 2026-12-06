@@ -158,4 +158,22 @@ public class PipeFlowGameTest {
     public void testTravelingItemSurvivesPipeReconstruction(GameTestHelper context) {
         PipeFlowGameTestBody.testTravelingItemSurvivesPipeReconstruction(context);
     }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 180)
+    public void testExternalStorageRoutesThroughBasicPipeWithoutPower(GameTestHelper context) {
+        PipeFlowGameTestBody.testExternalStorageRoutesThroughBasicPipeWithoutPower(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 80)
+    public void testBasicPipeExternalInsertPartialAndCapacity(GameTestHelper context) {
+        PipeFlowGameTestBody.testBasicPipeExternalInsertPartialAndCapacity(context);
+    }
+
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 40)
+    public void testBasicPipeExternalStorageTracksConnectionChanges(GameTestHelper context) {
+        PipeFlowGameTestBody.testBasicPipeExternalStorageTracksConnectionChanges(context);
+    }
+
+
+
 }

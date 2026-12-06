@@ -13,6 +13,7 @@ import com.logistics.core.lib.compat.NbtCompat;
 import com.logistics.core.lib.block.capability.PipeConnection;
 import com.logistics.core.lib.network.ILogisticsNetwork;
 import com.logistics.core.lib.pipe.IPipeAccess;
+import com.logistics.core.lib.platform.PlatformService;
 import com.logistics.core.lib.power.AcceptsLowTierEnergy;
 import com.logistics.core.lib.power.DirectEnergyReceiver;
 import com.logistics.pipe.ChassisPipe;
@@ -20,6 +21,7 @@ import com.logistics.pipe.ItemPipe;
 import com.logistics.core.lib.pipe.PipeContext;
 import com.logistics.pipe.block.PipeBlock;
 import com.logistics.pipe.data.PipeDataComponents.WeatheringState;
+import com.logistics.pipe.modules.ExternalItemInputModule;
 import com.logistics.pipe.modules.WeatheringModule;
 import com.logistics.pipe.item.ModuleItem;
 import com.logistics.pipe.network.NetworkRegistry;
@@ -153,6 +155,9 @@ public class PipeBlockEntity extends BaseBlockEntity
      */
     public void invalidateConnectionCache() {
         connectionCacheDirty = true;
+        if (level != null && !level.isClientSide()) {
+            PlatformService.INSTANCE.invalidateBlockCapabilities(level, worldPosition);
+        }
     }
 
     /**
@@ -585,6 +590,15 @@ public class PipeBlockEntity extends BaseBlockEntity
         return Math.min(maxAmount, remaining);
     }
 
+    /**
+     * Whether externally pushed cargo can currently be assigned to a sink with room for it.
+     * Pipe-to-pipe transfers do not use this ingress gate.
+     */
+    boolean canRouteExternalInput(ItemStack stack) {
+        ILogisticsNetwork network = getNetwork();
+        return network != null && network.findSinkWithRoomFor(stack, worldPosition, null) != null;
+    }
+
     public boolean canAcceptEntireStack(ItemStack stack, Direction fromDirection, boolean bypassIngress) {
         if (stack.isEmpty()) {
             return true;
@@ -616,6 +630,11 @@ public class PipeBlockEntity extends BaseBlockEntity
 
         float speed = speedOverride != null ? speedOverride : getInitialSpeed();
         TravelingItem newItem = new TravelingItem(stack, fromDirection.getOpposite(), speed, destination);
+        if (getBlockState().getBlock() instanceof PipeBlock pipeBlock
+                && pipeBlock.getPipe() != null
+                && pipeBlock.getPipe().getModule(ExternalItemInputModule.class, this) != null) {
+            newItem.setRoutingCostExempt(true);
+        }
         travelingItems.add(newItem);
         // Note: Per-item sync matches pre-refactoring behavior. Could potentially be
         // batched at tick boundaries for high-throughput pipes, but unchanged for now.
@@ -635,6 +654,7 @@ public class PipeBlockEntity extends BaseBlockEntity
         TravelingItem newItem = new TravelingItem(stack, fromDirection.getOpposite(), speed, source.getDestination());
         newItem.setDeliveryId(source.getDeliveryId());
         newItem.setRemainingTtl(source.getRemainingTtl());
+        newItem.setRoutingCostExempt(source.isRoutingCostExempt());
         travelingItems.add(newItem);
         markDirtyAndSync();
     }

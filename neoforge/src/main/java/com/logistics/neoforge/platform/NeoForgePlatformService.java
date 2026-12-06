@@ -55,6 +55,11 @@ public final class NeoForgePlatformService implements PlatformService {
     }
 
     @Override
+    public void invalidateBlockCapabilities(net.minecraft.world.level.Level level, net.minecraft.core.BlockPos pos) {
+        level.invalidateCapabilities(pos);
+    }
+
+    @Override
     public String getModName(String namespace) {
         return ModList.get().getModContainerById(namespace)
                 .map(c -> c.getModInfo().getDisplayName())

@@ -110,4 +110,39 @@ public final class PipeFlowGameTestRegistration {
     public static void testHopperCannotInsertIntoTransportPipe(GameTestHelper context) {
         PipeFlowGameTestBody.testHopperCannotInsertIntoTransportPipe(context);
     }
+
+    @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 180)
+    public static void testExternalStorageRoutesThroughBasicPipeWithoutPower(GameTestHelper context) {
+        PipeFlowGameTestBody.testExternalStorageRoutesThroughBasicPipeWithoutPower(context);
+    }
+
+    @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 80)
+    public static void testBasicPipeExternalInsertPartialAndCapacity(GameTestHelper context) {
+        PipeFlowGameTestBody.testBasicPipeExternalInsertPartialAndCapacity(context);
+    }
+
+    // loader-only: NeoForge hopper automation uses IItemHandler directly; Fabric transfer-api hopper
+    // insertion is tracked separately because its transaction close callbacks cannot probe destinations.
+    @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 120)
+    public static void testHopperInsertsIntoBasicPipe(GameTestHelper context) {
+        net.minecraft.core.BlockPos pipePos = new net.minecraft.core.BlockPos(0, 1, 0);
+        net.minecraft.core.BlockPos hopperPos = pipePos.above();
+        net.minecraft.core.BlockPos chestPos = new net.minecraft.core.BlockPos(1, 1, 0);
+        context.setBlock(chestPos, net.minecraft.world.level.block.Blocks.CHEST);
+        context.setBlock(pipePos, com.logistics.LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+        context.setBlock(hopperPos, net.minecraft.world.level.block.Blocks.HOPPER);
+        com.logistics.pipe.block.entity.PipeBlockEntity pipe = (com.logistics.pipe.block.entity.PipeBlockEntity) context.getBlockEntity(pipePos);
+        net.minecraft.world.level.block.entity.HopperBlockEntity hopper = (net.minecraft.world.level.block.entity.HopperBlockEntity) context.getBlockEntity(hopperPos);
+        com.logistics.pipe.block.PipeBlock pipeBlock = (com.logistics.pipe.block.PipeBlock) pipe.getBlockState().getBlock();
+        com.logistics.pipe.modules.SinkModule sink = pipeBlock.getPipe().getModule(com.logistics.pipe.modules.SinkModule.class, pipe);
+        sink.setDefaultRoute(pipe.createContext(), true);
+        hopper.setItem(0, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.DIAMOND));
+        context.succeedWhen(() -> context.assertContainerContains(chestPos, net.minecraft.world.item.Items.DIAMOND));
+    }
+
+    @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 40)
+    public static void testBasicPipeExternalStorageTracksConnectionChanges(GameTestHelper context) {
+        PipeFlowGameTestBody.testBasicPipeExternalStorageTracksConnectionChanges(context);
+    }
+
 }

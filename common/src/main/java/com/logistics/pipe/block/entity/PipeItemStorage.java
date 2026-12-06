@@ -53,9 +53,25 @@ public class PipeItemStorage implements IItemStorage {
         long accepted = pipe.getInsertableAmount(maxAmount, fromDirection, previewStack);
         if (accepted <= 0) return 0;
 
+        // External ingress is accepted only while the network has a sink that can hold the
+        // accepted amount. This makes a missing or full destination backpressure the source
+        // instead of accepting cargo and dropping it inside the pipe network.
+        ItemStack acceptedStack = item.toStack((int) Math.min(accepted, Integer.MAX_VALUE));
+        // Destination room is part of the insertion simulation. Real insertion still rechecks
+        // pipe capacity above, but must not probe destination inventories again: on Fabric that
+        // commit runs from a transaction close callback, where opening even a nested simulation
+        // transaction is illegal.
+        if (simulate && !pipe.canRouteExternalInput(acceptedStack)) return 0;
+
         if (!simulate) {
-            ItemStack stack = item.toStack((int) Math.min(accepted, Integer.MAX_VALUE));
-            pipe.acceptInsertedStack(stack, fromDirection, NO_SPEED);
+            // Keep every traveling stack within vanilla's serializable stack-size range. Pipe
+            // capacity intentionally spans several traveling items rather than one oversized stack.
+            int remaining = (int) Math.min(accepted, Integer.MAX_VALUE);
+            while (remaining > 0) {
+                int chunk = Math.min(remaining, acceptedStack.getMaxStackSize());
+                pipe.acceptInsertedStack(acceptedStack.copyWithCount(chunk), fromDirection, NO_SPEED);
+                remaining -= chunk;
+            }
         }
 
         return accepted;
@@ -86,6 +102,11 @@ public class PipeItemStorage implements IItemStorage {
     @Override
     public long extract(IItemKey item, long maxAmount, boolean simulate) {
         return 0; // Pipes do not expose extractable contents
+    }
+
+    @Override
+    public boolean sharesCapacityAcrossItems() {
+        return true;
     }
 
     @Override
