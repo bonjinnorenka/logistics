@@ -92,41 +92,22 @@ class SimpleModulesTest extends MinecraftTestEnvironment {
     }
 
     @Test
-    @DisplayName("TransportModule.getDrag returns pipe.drag from config")
-    void transportModule_getDrag_returnsConfiguredDrag() {
-        TransportModule module = new TransportModule();
-        assertThat(module.getDrag(ctx)).isEqualTo(LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_DRAG));
-    }
-
-    @Test
-    @DisplayName("TransportModule tracks pipe.min_speed and pipe.drag changed after it was constructed")
+    @DisplayName("TransportModule tracks pipe.min_speed changed after it was constructed")
     void transportModule_tracksConfigReload() {
-        // Built once at registration, exactly as PipeTypes builds the stone transport pipe's module.
         TransportModule module = new TransportModule();
 
         Config pipes = ConfigRegistry.config(LogisticsPipe.CONFIG.PIPE_MIN_SPEED.configId());
         float originalMinSpeed = LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_MIN_SPEED);
-        float originalDrag = LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_DRAG);
         try {
             assertThat(pipes.trySet(LogisticsPipe.CONFIG.PIPE_MIN_SPEED, 0.05f)).isTrue();
-            assertThat(pipes.trySet(LogisticsPipe.CONFIG.PIPE_DRAG, 0.02f)).isTrue();
 
             assertThat(module.getMaxSpeed(ctx)).isEqualTo(0.05f);
-            assertThat(module.getDrag(ctx)).isEqualTo(0.02f);
         } finally {
             pipes.set(LogisticsPipe.CONFIG.PIPE_MIN_SPEED, originalMinSpeed);
-            pipes.set(LogisticsPipe.CONFIG.PIPE_DRAG, originalDrag);
         }
     }
 
     // ==================== NetworkRouterModule ====================
-
-    @Test
-    @DisplayName("NetworkRouterModule.getAcceleration returns a positive constant")
-    void networkRouterModule_getAcceleration_isPositive() {
-        NetworkRouterModule module = new NetworkRouterModule();
-        assertThat(module.getAcceleration(ctx)).isGreaterThan(0f);
-    }
 
     @Test
     @DisplayName("NetworkRouterModule.getMaxSpeed returns pipe.injectSpeed from config")

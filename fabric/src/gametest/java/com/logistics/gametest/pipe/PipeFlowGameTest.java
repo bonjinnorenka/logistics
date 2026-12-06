@@ -32,7 +32,7 @@ public class PipeFlowGameTest {
     * Verifies that an item injected into a pipe travels to an adjacent chest.
     *
     * <p>Layout (y=1): [copper_transport_pipe] → [chest]
-    * Item is injected at speed 0.05f (~20 ticks/segment).
+    * Items now move at the pipe type's fixed speed; the constructor value is only initial serialized compatibility state.
     *
     * <p>Run in-game: /test run logistics-gametest.pipeflowgametest.testitemsflowintoadjacentchest
     */
@@ -45,12 +45,12 @@ public class PipeFlowGameTest {
     * Verifies that an item traverses three connected pipe segments and arrives at a chest.
     *
     * <p>Layout (y=1): [pipe1] → [pipe2] → [pipe3] → [chest]
-    * Item is injected at speed 0.5f (~2 ticks/segment × 3 segments ≈ 6 ticks total),
-    * well within the default 20-tick limit.
+    * Items move through ordinary pipes at the configured fixed speed (default 0.16 b/t),
+    * so three segments need more than the default 20-tick limit.
     *
     * <p>Run in-game: /test run logistics-gametest.pipeflowgametest.testitemtraversesmultiplesegments
     */
-    @GameTest(template = "fabric-gametest-api-v1:empty")
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 60)
     public void testItemTraversesMultipleSegments(GameTestHelper context) {
         PipeFlowGameTestBody.testItemTraversesMultipleSegments(context);
     }
@@ -59,8 +59,8 @@ public class PipeFlowGameTest {
     * Verifies that a void pipe destroys items instead of letting them reach a downstream chest.
     *
     * <p>Layout (y=1): [copper_transport_pipe] → [void_pipe] → [chest]
-    * An item injected at speed 0.5f should reach (and be voided by) the void pipe within a few
-    * ticks. After 15 ticks the chest should still be empty and no items should remain in transit.
+    * An item should reach (and be voided by) the void pipe at the ordinary fixed pipe speed.
+    * After 15 ticks the chest should still be empty and no items should remain in transit.
     *
     * <p>Run in-game: /test run logistics-gametest.pipeflowgametest.testvoidpipedeletesincomingitems
     */
@@ -152,10 +152,34 @@ public class PipeFlowGameTest {
     }
     /**
      * An item in transit survives its pipe being rebuilt from saved NBT and still reaches the chest.
-     * Slow item (~20 ticks/segment) across three segments plus the rebuild, so allow ample ticks.
+     * Copper fixed-speed item across three segments plus the rebuild, so allow ample ticks.
      */
     @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 200)
     public void testTravelingItemSurvivesPipeReconstruction(GameTestHelper context) {
         PipeFlowGameTestBody.testTravelingItemSurvivesPipeReconstruction(context);
     }
+    /** Powered gold crosses exactly one pipe per tick at 1.0 b/t; no same-tick cascade. */
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 20)
+    public void testPoweredGoldPipeDoesNotCascadeInOneTick(GameTestHelper context) {
+        PipeFlowGameTestBody.testPoweredGoldPipeDoesNotCascadeInOneTick(context);
+    }
+
+    /** Mixed stacks and component-distinct swords arrive exactly once at 1.0 b/t. */
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 30)
+    public void testHighSpeedMixedCargoConservation(GameTestHelper context) {
+        PipeFlowGameTestBody.testHighSpeedMixedCargoConservation(context);
+    }
+
+    /** Powered gold -> copper -> powered gold changes speed immediately without losing cargo. */
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 30)
+    public void testFastSlowFastPipeTransition(GameTestHelper context) {
+        PipeFlowGameTestBody.testFastSlowFastPipeTransition(context);
+    }
+
+    /** Sixteen consecutive full stacks arrive exactly once at sustained 1.0 b/t throughput. */
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 60)
+    public void testHighSpeedSustainedThroughputConservation(GameTestHelper context) {
+        PipeFlowGameTestBody.testHighSpeedSustainedThroughputConservation(context);
+    }
+
 }

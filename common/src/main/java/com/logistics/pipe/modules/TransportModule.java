@@ -11,9 +11,4 @@ public class TransportModule implements Module {
     public float getMaxSpeed(PipeContext ctx) {
         return LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_MIN_SPEED);
     }
-
-    @Override
-    public float getDrag(PipeContext ctx) {
-        return LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_DRAG);
-    }
 }

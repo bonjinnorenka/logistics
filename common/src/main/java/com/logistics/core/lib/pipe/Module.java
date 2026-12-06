@@ -36,14 +36,10 @@ public interface Module {
      */
     default void appendHud(PipeContext ctx, PipeHud hud) {}
 
-    default float getAcceleration(PipeContext ctx) {
-        return 0f;
-    }
-
-    default float getDrag(PipeContext ctx) {
-        return 0f;
-    }
-
+    /**
+     * Fixed item-transport speed contributed by this module, in blocks per tick.
+     * A non-positive value means the module does not override the pipe default.
+     */
     default float getMaxSpeed(PipeContext ctx) {
         return 0f;
     }

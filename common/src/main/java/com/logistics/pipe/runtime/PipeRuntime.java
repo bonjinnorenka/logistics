@@ -42,27 +42,20 @@ public final class PipeRuntime {
             PipeBlockEntity blockEntity,
             @Nullable ItemPipe pipe,
             @Nullable PipeContext pipeContext,
-            float maxSpeed,
-            float accelerationRate,
-            float dragCoefficient) {
+            float fixedSpeed) {
 
         static TickContext create(Level world, BlockPos pos, BlockState state, PipeBlockEntity blockEntity) {
-            float maxSpeed = LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_MAX_SPEED);
-            float accelerationRate = 0f;
-            float dragCoefficient = LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_DRAG);
+            float fixedSpeed = LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_MAX_SPEED);
             ItemPipe pipe = null;
             PipeContext pipeContext = null;
 
             if (state.getBlock() instanceof PipeBlock pipeBlock && pipeBlock.getPipe() != null) {
                 pipe = pipeBlock.getPipe();
                 pipeContext = new PipeContext(world, pos, state, blockEntity);
-                maxSpeed = pipe.getMaxSpeed(pipeContext);
-                accelerationRate = pipe.getAccelerationRate(pipeContext);
-                dragCoefficient = pipe.getDrag(pipeContext);
+                fixedSpeed = pipe.getMaxSpeed(pipeContext);
             }
 
-            return new TickContext(
-                    world, pos, state, blockEntity, pipe, pipeContext, maxSpeed, accelerationRate, dragCoefficient);
+            return new TickContext(world, pos, state, blockEntity, pipe, pipeContext, fixedSpeed);
         }
 
         boolean hasPipe() {
@@ -252,11 +245,18 @@ public final class PipeRuntime {
     }
 
     private static void processItem(TickContext ctx, TravelingItem item, ItemTickState itemState) {
+        // A hand-off happens after the source pipe's item processing. Without this phase guard a
+        // 1.0 block/tick item inserted into a pipe that has not ticked yet would cross and leave
+        // that pipe in the same game tick, making traversal distance depend on block entity order.
+        if (ctx.fixedSpeed() >= TravelingItem.SERVER_EXIT_THRESHOLD
+                && item.getInsertedAtGameTime() == ctx.world().getGameTime()) {
+            return;
+        }
+
         float progressBefore = item.getProgress();
 
-        // Advance item progress
-        if (item.tick(ctx.accelerationRate(), ctx.dragCoefficient(), ctx.maxSpeed(),
-                LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_MIN_SPEED))) {
+        // Advance item progress at the fixed speed of the pipe currently carrying it.
+        if (item.tick(ctx.fixedSpeed())) {
             itemState.markForRouting(item);
         }
 

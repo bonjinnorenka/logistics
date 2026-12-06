@@ -23,7 +23,7 @@ public final class PipeFlowGameTestRegistration {
     * Verifies that an item injected into a pipe travels to an adjacent chest.
     *
     * <p>Layout (y=1): [copper_transport_pipe] → [chest]
-    * Item is injected at speed 0.05f (~20 ticks/segment).
+    * Items now move at the pipe type's fixed speed; the constructor value is only initial serialized compatibility state.
     *
     * <p>Run in-game: /test run logistics-gametest.pipeflowgametest.testitemsflowintoadjacentchest
     */
@@ -36,12 +36,12 @@ public final class PipeFlowGameTestRegistration {
     * Verifies that an item traverses three connected pipe segments and arrives at a chest.
     *
     * <p>Layout (y=1): [pipe1] → [pipe2] → [pipe3] → [chest]
-    * Item is injected at speed 0.5f (~2 ticks/segment × 3 segments ≈ 6 ticks total),
-    * well within the default 20-tick limit.
+    * Items move through ordinary pipes at the configured fixed speed (default 0.16 b/t),
+    * so three segments need more than the default 20-tick limit.
     *
     * <p>Run in-game: /test run logistics-gametest.pipeflowgametest.testitemtraversesmultiplesegments
     */
-    @GameTest(template = "empty", batch = "pipeflow")
+    @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 60)
     public static void testItemTraversesMultipleSegments(GameTestHelper context) {
         PipeFlowGameTestBody.testItemTraversesMultipleSegments(context);
     }
@@ -50,8 +50,8 @@ public final class PipeFlowGameTestRegistration {
     * Verifies that a void pipe destroys items instead of letting them reach a downstream chest.
     *
     * <p>Layout (y=1): [copper_transport_pipe] → [void_pipe] → [chest]
-    * An item injected at speed 0.5f should reach (and be voided by) the void pipe within a few
-    * ticks. After 15 ticks the chest should still be empty and no items should remain in transit.
+    * An item should reach (and be voided by) the void pipe at the ordinary fixed pipe speed.
+    * After 15 ticks the chest should still be empty and no items should remain in transit.
     *
     * <p>Run in-game: /test run logistics-gametest.pipeflowgametest.testvoidpipedeletesincomingitems
     */
@@ -110,4 +110,28 @@ public final class PipeFlowGameTestRegistration {
     public static void testHopperCannotInsertIntoTransportPipe(GameTestHelper context) {
         PipeFlowGameTestBody.testHopperCannotInsertIntoTransportPipe(context);
     }
+    /** Powered gold crosses exactly one pipe per tick at 1.0 b/t; no same-tick cascade. */
+    @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 20)
+    public static void testPoweredGoldPipeDoesNotCascadeInOneTick(GameTestHelper context) {
+        PipeFlowGameTestBody.testPoweredGoldPipeDoesNotCascadeInOneTick(context);
+    }
+
+    /** Mixed stacks and component-distinct swords arrive exactly once at 1.0 b/t. */
+    @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 30)
+    public static void testHighSpeedMixedCargoConservation(GameTestHelper context) {
+        PipeFlowGameTestBody.testHighSpeedMixedCargoConservation(context);
+    }
+
+    /** Powered gold -> copper -> powered gold changes speed immediately without losing cargo. */
+    @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 30)
+    public static void testFastSlowFastPipeTransition(GameTestHelper context) {
+        PipeFlowGameTestBody.testFastSlowFastPipeTransition(context);
+    }
+
+    /** Sixteen consecutive full stacks arrive exactly once at sustained 1.0 b/t throughput. */
+    @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 60)
+    public static void testHighSpeedSustainedThroughputConservation(GameTestHelper context) {
+        PipeFlowGameTestBody.testHighSpeedSustainedThroughputConservation(context);
+    }
+
 }

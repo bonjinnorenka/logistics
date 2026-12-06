@@ -1,7 +1,5 @@
 package com.logistics.pipe.render;
 
-import com.logistics.LogisticsConfigHost;
-import com.logistics.LogisticsPipe;
 import com.logistics.core.DebugLog;
 import com.logistics.core.lib.client.render.VanillaQuadBaker;
 import com.logistics.core.lib.block.capability.PipeConnection;
@@ -156,15 +154,12 @@ public class PipeBlockEntityRenderer implements BlockEntityRenderer<PipeBlockEnt
             }
         }
 
-        // Get pipe speed properties for physics-based item interpolation
-        float maxSpeed = pipe.getMaxSpeed(ctx);
-        float accelerationRate = pipe.getAccelerationRate(ctx);
-        float dragCoefficient = pipe.getDrag(ctx);
-
-        // Render items traveling through the pipe
+        // Render items traveling through the pipe. Server-side transport uses the pipe's fixed
+        // speed; rendering only interpolates the already synchronized progress and never mutates it.
+        float fixedSpeed = pipe.getMaxSpeed(ctx);
         List<TravelingItem> travelingItems = entity.getTravelingItems();
         for (TravelingItem item : travelingItems) {
-            renderTravelingItem(item, partialTick, maxSpeed, accelerationRate, dragCoefficient,
+            renderTravelingItem(item, partialTick, fixedSpeed,
                     poseStack, bufferSource, packedLight, packedOverlay, entity);
         }
 
@@ -200,9 +195,7 @@ public class PipeBlockEntityRenderer implements BlockEntityRenderer<PipeBlockEnt
     private void renderTravelingItem(
             TravelingItem item,
             float partialTick,
-            float maxSpeed,
-            float accelerationRate,
-            float dragCoefficient,
+            float fixedSpeed,
             PoseStack poseStack,
             MultiBufferSource bufferSource,
             int packedLight,
@@ -215,32 +208,15 @@ public class PipeBlockEntityRenderer implements BlockEntityRenderer<PipeBlockEnt
         float yOffset = item.getStack().getItem() instanceof BlockItem ? BLOCK_OFFSET : ITEM_OFFSET;
         poseStack.translate(0.5, yOffset, 0.5);
 
-        // Calculate speed change during this partial tick
-        float speedChange = 0f;
-        boolean deceleratingToMax = item.getSpeed() > maxSpeed;
-        if (deceleratingToMax) {
-            float remaining = Math.max(1.0e-4f, 1.0f - item.getProgress());
-            float targetSquared = maxSpeed * maxSpeed;
-            float currentSquared = item.getSpeed() * item.getSpeed();
-            float decel = (targetSquared - currentSquared) / (2.0f * remaining);
-            speedChange = decel * partialTick;
-        } else if (accelerationRate != 0f) {
-            speedChange = accelerationRate * partialTick;
-        } else if (dragCoefficient != 0f) {
-            speedChange = -(item.getSpeed() * dragCoefficient) * partialTick;
-        }
-
-        // Speed at the end of this partial tick
-        float interpolatedSpeed = item.getSpeed() + speedChange;
-        if (interpolatedSpeed < LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_MIN_SPEED)) {
-            interpolatedSpeed = LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_MIN_SPEED);
-        } else if (!deceleratingToMax && interpolatedSpeed > maxSpeed) {
-            interpolatedSpeed = maxSpeed;
-        }
-
-        // Use average speed for progress calculation (trapezoidal integration)
-        float avgSpeed = (item.getSpeed() + interpolatedSpeed) / 2.0f;
-        float interpolatedProgress = item.getProgress() + (avgSpeed * partialTick);
+        // Fixed-speed interpolation: progress is advanced by whole server ticks, while the
+        // partial render tick fills only the visual fraction between those authoritative positions.
+        float interpolatedSpeed = Math.min(fixedSpeed, TravelingItem.SERVER_EXIT_THRESHOLD);
+        boolean insertionPhase = interpolatedSpeed >= TravelingItem.SERVER_EXIT_THRESHOLD
+                && entity.getLevel() != null
+                && item.getInsertedAtGameTime() == entity.getLevel().getGameTime();
+        float interpolatedProgress = item.getProgress()
+                + (insertionPhase ? 0.0f : interpolatedSpeed * partialTick);
+        interpolatedProgress = Math.min(interpolatedProgress, TravelingItem.SERVER_EXIT_THRESHOLD);
         float travelOffset = interpolatedProgress - 0.5f;
 
         Direction dir = item.getDirection();

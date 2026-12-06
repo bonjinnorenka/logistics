@@ -4,7 +4,6 @@ import com.logistics.LogisticsConfigHost;
 import com.logistics.LogisticsPipe;
 
 import com.logistics.LogisticsMod;
-import com.logistics.LogisticsPipe;
 import com.logistics.core.lib.block.BaseBlockEntity;
 import com.logistics.core.lib.energy.EnergyComponent;
 import com.logistics.core.lib.block.capability.HasEnergyStorage;
@@ -616,6 +615,9 @@ public class PipeBlockEntity extends BaseBlockEntity
 
         float speed = speedOverride != null ? speedOverride : getInitialSpeed();
         TravelingItem newItem = new TravelingItem(stack, fromDirection.getOpposite(), speed, destination);
+        if (level != null) {
+            newItem.setInsertedAtGameTime(level.getGameTime());
+        }
         travelingItems.add(newItem);
         // Note: Per-item sync matches pre-refactoring behavior. Could potentially be
         // batched at tick boundaries for high-throughput pipes, but unchanged for now.
@@ -633,6 +635,9 @@ public class PipeBlockEntity extends BaseBlockEntity
 
         float speed = source.getSpeed();
         TravelingItem newItem = new TravelingItem(stack, fromDirection.getOpposite(), speed, source.getDestination());
+        if (level != null) {
+            newItem.setInsertedAtGameTime(level.getGameTime());
+        }
         newItem.setDeliveryId(source.getDeliveryId());
         newItem.setRemainingTtl(source.getRemainingTtl());
         if (source.isRemoteOrderDelivery()) newItem.markRemoteOrderDelivery();

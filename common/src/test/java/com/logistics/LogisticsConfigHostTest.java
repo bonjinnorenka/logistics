@@ -122,6 +122,36 @@ class LogisticsConfigHostTest {
         fluids.set(LogisticsPipe.CONFIG.FLUID_PUMP_SEARCH_RADIUS, 64); // restore default
     }
 
+
+    @Test
+    @DisplayName("fixed pipe speeds default to their specification and reject non-finite, non-positive, and above-cap values")
+    void fixedPipeSpeedValidation() {
+        Config pipes = ConfigRegistry.config(LogisticsPipe.CONFIG.PIPE_MAX_SPEED.configId());
+        List<ConfigKey<Float>> keys = List.of(
+                LogisticsPipe.CONFIG.PIPE_MAX_SPEED,
+                LogisticsPipe.CONFIG.PIPE_GOLD_POWERED_SPEED,
+                LogisticsPipe.CONFIG.PIPE_INJECT_SPEED);
+
+        assertThat(LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_MAX_SPEED)).isEqualTo(0.16f);
+        assertThat(LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_GOLD_POWERED_SPEED)).isEqualTo(1.0f);
+        assertThat(LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_INJECT_SPEED)).isEqualTo(1.0f);
+
+        for (ConfigKey<Float> key : keys) {
+            float original = LogisticsConfigHost.get(key);
+            try {
+                assertThat(pipes.trySet(key, 1.0f)).isTrue();
+                assertThat(pipes.trySet(key, 1.01f)).isFalse();
+                assertThat(pipes.trySet(key, 0.0f)).isFalse();
+                assertThat(pipes.trySet(key, -0.1f)).isFalse();
+                assertThat(pipes.trySet(key, Float.NaN)).isFalse();
+                assertThat(pipes.trySet(key, Float.POSITIVE_INFINITY)).isFalse();
+                assertThat(LogisticsConfigHost.get(key)).isEqualTo(1.0f);
+            } finally {
+                pipes.set(key, original);
+            }
+        }
+    }
+
     @Test
     @DisplayName("each domain's CONFIG registers its child config under logistics")
     void domainConfigsEnumeratesEveryDomain() {

@@ -88,26 +88,10 @@ public class ItemPipe extends Pipe {
         return getStaticModules();
     }
 
-    public float getAccelerationRate(PipeContext ctx) {
-        for (Module module : getModules(ctx)) {
-            float accel = module.getAcceleration(ctx);
-            if (accel > 0f) {
-                return accel;
-            }
-        }
-        return 0f;
-    }
-
-    public float getDrag(PipeContext ctx) {
-        for (Module module : getModules(ctx)) {
-            float drag = module.getDrag(ctx);
-            if (drag > 0f) {
-                return drag;
-            }
-        }
-        return LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_DRAG);
-    }
-
+    /**
+     * Fixed item speed for this pipe. The first module override wins; ordinary transport pipes
+     * fall back to the configured normal transport speed.
+     */
     public float getMaxSpeed(PipeContext ctx) {
         for (Module module : getModules(ctx)) {
             float max = module.getMaxSpeed(ctx);

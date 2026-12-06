@@ -27,7 +27,9 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.block.entity.HopperBlockEntity;
 import net.minecraft.world.phys.AABB;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Shared pipe-flow GameTest bodies (see {@code common/build.gradle}). One Fabric test in the
@@ -43,7 +45,7 @@ public class PipeFlowGameTestBody {
      * Verifies that an item injected into a pipe travels to an adjacent chest.
      *
      * <p>Layout (y=1): [copper_transport_pipe] → [chest]
-     * Item is injected at speed 0.05f (~20 ticks/segment).
+     * Items now move at the pipe type's fixed speed; the constructor value is only initial serialized compatibility state.
      *
      * <p>Run in-game: /test run logistics-gametest.pipeflowgametest.testitemsflowintoadjacentchest
      */
@@ -61,7 +63,7 @@ public class PipeFlowGameTestBody {
         }
 
         // Use forceAddItem to bypass the ingress check (pipes only accept from other pipes by default).
-        // Speed 0.05f = ~20 ticks per segment; the item should arrive well within 40 ticks.
+        // Constructor speed is compatibility state only; copper pipes impose their fixed speed on the first tick.
         TravelingItem diamond = new TravelingItem(new ItemStack(Items.DIAMOND), Direction.WEST, 0.05f);
         boolean accepted = pipe.forceAddItem(diamond, Direction.WEST);
         if (!accepted) {
@@ -99,7 +101,7 @@ public class PipeFlowGameTestBody {
             return;
         }
 
-        // Speed 0.5f: ~2 ticks per segment × 3 segments ≈ 6 ticks — fits the 20-tick default.
+        // Fixed-speed copper pipes impose their configured speed regardless of this initial compatibility value.
         TravelingItem fastEmerald = new TravelingItem(new ItemStack(Items.EMERALD), Direction.WEST, 0.5f);
         boolean accepted = entry.forceAddItem(fastEmerald, Direction.WEST);
         if (!accepted) {
@@ -134,7 +136,7 @@ public class PipeFlowGameTestBody {
             return;
         }
 
-        // Inject a diamond at speed 0.5f; it should reach the void pipe in ~2 ticks and be deleted.
+        // Inject a diamond; it should reach the void pipe at copper's fixed speed and be deleted.
         TravelingItem diamond = new TravelingItem(new ItemStack(Items.DIAMOND), Direction.WEST, 0.5f);
         boolean accepted = pipe.forceAddItem(diamond, Direction.WEST);
         if (!accepted) {
@@ -348,7 +350,7 @@ public class PipeFlowGameTestBody {
             return;
         }
 
-        // Slow enough (~20 ticks per segment) that the item is still inside pipe2 when it is rebuilt.
+        // Slow enough at copper's fixed speed that the item is still inside pipe2 when it is rebuilt.
         TravelingItem diamond = new TravelingItem(new ItemStack(Items.DIAMOND), Direction.WEST, 0.05f);
         if (!entry.forceAddItem(diamond, Direction.WEST)) {
             context.fail("Pipe should accept the force-injected diamond");
@@ -397,4 +399,227 @@ public class PipeFlowGameTestBody {
             context.assertContainerContains(chestPos, Items.DIAMOND);
         });
     }
+
+    /**
+     * Verifies powered gold pipes cross one segment per tick without cascading through several
+     * pipes in a single block-entity tick. Without the same-tick handoff guard, a chain whose
+     * block entities tick west-to-east can deliver this in one tick.
+     *
+     * <p>Layout (y=1): [powered gold] → [powered gold] → [powered gold] → [chest]
+     */
+    public static void testPoweredGoldPipeDoesNotCascadeInOneTick(GameTestHelper context) {
+        BlockPos pipe1 = new BlockPos(0, 1, 0);
+        BlockPos pipe2 = new BlockPos(1, 1, 0);
+        BlockPos pipe3 = new BlockPos(2, 1, 0);
+        BlockPos chestPos = new BlockPos(3, 1, 0);
+
+        context.setBlock(chestPos, Blocks.CHEST);
+        context.setBlock(pipe3, LogisticsPipe.BLOCK.GOLD_TRANSPORT_PIPE);
+        context.setBlock(pipe2, LogisticsPipe.BLOCK.GOLD_TRANSPORT_PIPE);
+        context.setBlock(pipe1, LogisticsPipe.BLOCK.GOLD_TRANSPORT_PIPE);
+        context.setBlock(pipe1.south(), Blocks.REDSTONE_BLOCK);
+        context.setBlock(pipe2.south(), Blocks.REDSTONE_BLOCK);
+        context.setBlock(pipe3.south(), Blocks.REDSTONE_BLOCK);
+
+        PipeBlockEntity entry = (PipeBlockEntity) context.getBlockEntity(pipe1);
+        if (entry == null) {
+            context.fail("Gold pipe should have a block entity");
+            return;
+        }
+        if (!entry.isPowered()) {
+            context.fail("Gold pipe test setup should be redstone-powered");
+            return;
+        }
+        if (!entry.forceAddItem(new TravelingItem(new ItemStack(Items.DIAMOND), Direction.WEST, 1.0f), Direction.WEST)) {
+            context.fail("Gold pipe should accept the force-injected diamond");
+            return;
+        }
+
+        context.runAfterDelay(2, () -> context.assertContainerEmpty(chestPos));
+        context.succeedWhen(() -> context.assertContainerContains(chestPos, Items.DIAMOND));
+    }
+
+    /**
+     * Conservation check for heterogeneous cargo at 1.0 block/tick: four parallel full stacks,
+     * a partial stack, and two otherwise-identical swords distinguished only by enchantment components.
+     * Every input item must arrive exactly once in the destination chest.
+     */
+    public static void testHighSpeedMixedCargoConservation(GameTestHelper context) {
+        BlockPos pipe1 = new BlockPos(0, 1, 0);
+        BlockPos pipe2 = new BlockPos(1, 1, 0);
+        BlockPos chestPos = new BlockPos(2, 1, 0);
+
+        context.setBlock(chestPos, Blocks.CHEST);
+        context.setBlock(pipe2, LogisticsPipe.BLOCK.GOLD_TRANSPORT_PIPE);
+        context.setBlock(pipe1, LogisticsPipe.BLOCK.GOLD_TRANSPORT_PIPE);
+        context.setBlock(pipe1.south(), Blocks.REDSTONE_BLOCK);
+        context.setBlock(pipe2.south(), Blocks.REDSTONE_BLOCK);
+
+        PipeBlockEntity entry = (PipeBlockEntity) context.getBlockEntity(pipe1);
+        if (entry == null) {
+            context.fail("Gold pipe should have a block entity");
+            return;
+        }
+        if (!entry.isPowered()) {
+            context.fail("Gold pipe test setup should be redstone-powered");
+            return;
+        }
+
+        HolderLookup.RegistryLookup<Enchantment> enchLookup =
+                context.getLevel().registryAccess().lookupOrThrow(Registries.ENCHANTMENT);
+        ItemStack enchantedSword = new ItemStack(Items.DIAMOND_SWORD);
+        enchantedSword.enchant(enchLookup.getOrThrow(Enchantments.SHARPNESS), 5);
+
+        List<TravelingItem> cargo = new ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            cargo.add(new TravelingItem(new ItemStack(Items.DIAMOND, 64), Direction.WEST, 1.0f));
+        }
+        cargo.add(new TravelingItem(new ItemStack(Items.EMERALD, 32), Direction.WEST, 1.0f));
+        cargo.add(new TravelingItem(enchantedSword, Direction.WEST, 1.0f));
+        cargo.add(new TravelingItem(new ItemStack(Items.DIAMOND_SWORD), Direction.WEST, 1.0f));
+        for (TravelingItem item : cargo) {
+            if (!entry.forceAddItem(item, Direction.WEST)) {
+                context.fail("Gold pipe should accept test cargo");
+                return;
+            }
+        }
+
+        context.succeedWhen(() -> {
+            assertChestCount(context, chestPos, Items.DIAMOND, 256);
+            assertChestCount(context, chestPos, Items.EMERALD, 32);
+            assertSwordVariantCount(context, chestPos, true, 1);
+            assertSwordVariantCount(context, chestPos, false, 1);
+        });
+    }
+
+    /**
+     * Verifies fixed-speed transitions across pipe types: a powered gold pipe hands into an
+     * ordinary copper pipe, which must still be holding the item after four ticks, and the item
+     * later re-accelerates in the downstream powered gold pipe and reaches the chest.
+     */
+    public static void testFastSlowFastPipeTransition(GameTestHelper context) {
+        BlockPos gold1 = new BlockPos(0, 1, 0);
+        BlockPos copper = new BlockPos(1, 1, 0);
+        BlockPos gold2 = new BlockPos(2, 1, 0);
+        BlockPos chestPos = new BlockPos(3, 1, 0);
+
+        context.setBlock(chestPos, Blocks.CHEST);
+        context.setBlock(gold2, LogisticsPipe.BLOCK.GOLD_TRANSPORT_PIPE);
+        context.setBlock(copper, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        context.setBlock(gold1, LogisticsPipe.BLOCK.GOLD_TRANSPORT_PIPE);
+        context.setBlock(gold1.south(), Blocks.REDSTONE_BLOCK);
+        context.setBlock(gold2.south(), Blocks.REDSTONE_BLOCK);
+
+        PipeBlockEntity entry = (PipeBlockEntity) context.getBlockEntity(gold1);
+        PipeBlockEntity slowPipe = (PipeBlockEntity) context.getBlockEntity(copper);
+        PipeBlockEntity exitPipe = (PipeBlockEntity) context.getBlockEntity(gold2);
+        if (entry == null || slowPipe == null || exitPipe == null) {
+            context.fail("Transport pipes should have block entities");
+            return;
+        }
+        if (!entry.isPowered() || !exitPipe.isPowered()) {
+            context.fail("Gold pipe test setup should be redstone-powered");
+            return;
+        }
+        if (!entry.forceAddItem(new TravelingItem(new ItemStack(Items.EMERALD), Direction.WEST, 1.0f), Direction.WEST)) {
+            context.fail("Gold pipe should accept the force-injected emerald");
+            return;
+        }
+
+        context.runAfterDelay(4, () -> {
+            if (slowPipe.getTravelingItems().isEmpty()) {
+                context.fail("Item should have slowed down inside the copper pipe instead of crossing it at gold speed; gold1="
+                        + describeItems(entry) + ", copper=" + describeItems(slowPipe) + ", gold2=" + describeItems(exitPipe)
+                        + ", copperWest=" + slowPipe.getCachedConnectionType(Direction.WEST)
+                        + ", copperEast=" + slowPipe.getCachedConnectionType(Direction.EAST));
+            }
+        });
+        context.succeedWhen(() -> context.assertContainerContains(chestPos, Items.EMERALD));
+    }
+
+    /**
+     * Conservation under sustained 1.0 b/t throughput: sixteen full stacks are injected on
+     * consecutive ticks (1,024 individual items), and exactly 1,024 must arrive in the chest.
+     */
+    public static void testHighSpeedSustainedThroughputConservation(GameTestHelper context) {
+        BlockPos pipe1 = new BlockPos(0, 1, 0);
+        BlockPos pipe2 = new BlockPos(1, 1, 0);
+        BlockPos chestPos = new BlockPos(2, 1, 0);
+
+        context.setBlock(chestPos, Blocks.CHEST);
+        context.setBlock(pipe2, LogisticsPipe.BLOCK.GOLD_TRANSPORT_PIPE);
+        context.setBlock(pipe1, LogisticsPipe.BLOCK.GOLD_TRANSPORT_PIPE);
+        context.setBlock(pipe1.south(), Blocks.REDSTONE_BLOCK);
+        context.setBlock(pipe2.south(), Blocks.REDSTONE_BLOCK);
+
+        PipeBlockEntity entry = (PipeBlockEntity) context.getBlockEntity(pipe1);
+        if (entry == null) {
+            context.fail("Gold pipe should have a block entity");
+            return;
+        }
+        if (!entry.isPowered()) {
+            context.fail("Gold pipe test setup should be redstone-powered");
+            return;
+        }
+
+        AtomicInteger injectedStacks = new AtomicInteger();
+        context.onEachTick(() -> {
+            if (injectedStacks.get() >= 16) {
+                return;
+            }
+            TravelingItem stack = new TravelingItem(new ItemStack(Items.DIAMOND, 64), Direction.WEST, 1.0f);
+            if (!entry.forceAddItem(stack, Direction.WEST)) {
+                context.fail("Powered gold pipe should accept sustained-throughput cargo");
+                return;
+            }
+            injectedStacks.incrementAndGet();
+        });
+
+        context.succeedWhen(() -> assertChestCount(context, chestPos, Items.DIAMOND, 1024));
+    }
+
+    private static String describeItems(PipeBlockEntity pipe) {
+        StringBuilder out = new StringBuilder("[");
+        for (TravelingItem item : pipe.getTravelingItems()) {
+            if (out.length() > 1) out.append(',');
+            out.append(item.getStack().getItem()).append('x').append(item.getStack().getCount())
+                    .append("@").append(item.getProgress()).append("->").append(item.getDirection());
+        }
+        return out.append(']').toString();
+    }
+
+    private static void assertChestCount(GameTestHelper context, BlockPos chestPos, net.minecraft.world.item.Item item, int expected) {
+        ChestBlockEntity chest = (ChestBlockEntity) context.getBlockEntity(chestPos);
+        int count = 0;
+        for (int slot = 0; slot < chest.getContainerSize(); slot++) {
+            ItemStack stack = chest.getItem(slot);
+            if (stack.is(item)) {
+                count += stack.getCount();
+            }
+        }
+        if (count != expected) {
+            throw new GameTestAssertException("Expected " + expected + " x " + item + " in destination chest, got " + count);
+        }
+    }
+
+    private static void assertSwordVariantCount(GameTestHelper context, BlockPos chestPos, boolean enchanted, int expected) {
+        ChestBlockEntity chest = (ChestBlockEntity) context.getBlockEntity(chestPos);
+        int count = 0;
+        for (int slot = 0; slot < chest.getContainerSize(); slot++) {
+            ItemStack stack = chest.getItem(slot);
+            if (!stack.is(Items.DIAMOND_SWORD)) {
+                continue;
+            }
+            ItemEnchantments enchants = stack.get(DataComponents.ENCHANTMENTS);
+            boolean hasEnchants = enchants != null && !enchants.isEmpty();
+            if (hasEnchants == enchanted) {
+                count += stack.getCount();
+            }
+        }
+        if (count != expected) {
+            throw new GameTestAssertException("Expected " + expected + (enchanted ? " enchanted" : " unenchanted")
+                    + " diamond sword(s) in destination chest, got " + count);
+        }
+    }
+
 }

@@ -123,33 +123,44 @@ public final class LogisticsPipe extends LogisticsMod implements DomainBootstrap
         public static final ConfigKey<Float> PIPE_MAX_SPEED = pipes.defineFloat("max_speed", 0.16f)
                 .finite()
                 .greaterThan(0.0f)
+                .max(1.0f)
                 .minValueOf(() -> CONFIG.PIPE_MIN_SPEED)
-                .describe("Item speed ceiling (blocks/tick)")
+                .describe("Fixed item speed in ordinary transport pipes (blocks/tick, max 1.0)")
                 .register();
 
         public static final ConfigKey<Float> PIPE_MIN_SPEED = pipes.defineFloat("min_speed", 0.02f)
                 .finite()
                 .greaterThan(0.0f)
                 .maxValueOf(() -> CONFIG.PIPE_MAX_SPEED)
-                .describe("Item speed floor (blocks/tick)")
+                .describe("Fixed item speed in slow transport pipes (blocks/tick)")
                 .register();
 
+        // Retained so existing config files keep loading and legacy migrations remain lossless.
+        // Fixed-speed transport no longer reads either value.
         public static final ConfigKey<Float> PIPE_ACCELERATION = pipes.defineFloat("acceleration", 1.0f / 200.0f)
                 .finite()
                 .min(0.0f)
-                .describe("Speed gain per tick when accelerating")
+                .describe("Deprecated and unused: fixed-speed transport has no acceleration")
                 .register();
 
         public static final ConfigKey<Float> PIPE_DRAG = pipes.defineFloat("drag", 0.005f)
                 .finite()
                 .range(0.0f, 1.0f)
-                .describe("Speed decay fraction per tick")
+                .describe("Deprecated and unused: fixed-speed transport has no drag")
                 .register();
 
-        public static final ConfigKey<Float> PIPE_INJECT_SPEED = pipes.defineFloat("inject_speed", 0.2f)
+        public static final ConfigKey<Float> PIPE_GOLD_POWERED_SPEED = pipes.defineFloat("gold_powered_speed", 1.0f)
                 .finite()
                 .greaterThan(0.0f)
-                .describe("Item speed when injected by network routing (blocks/tick)")
+                .max(1.0f)
+                .describe("Fixed item speed in a redstone-powered gold transport pipe (blocks/tick, max 1.0)")
+                .register();
+
+        public static final ConfigKey<Float> PIPE_INJECT_SPEED = pipes.defineFloat("inject_speed", 1.0f)
+                .finite()
+                .greaterThan(0.0f)
+                .max(1.0f)
+                .describe("Fixed item speed in logistics network pipes (blocks/tick, max 1.0)")
                 .register();
 
         // ---- fluid pipe + pump (fluids.json) ----
