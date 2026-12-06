@@ -314,18 +314,22 @@ public class ProviderModule implements Module, TickingModule, DispatchableModule
             ProviderDispatchQueue.Entry head = queue.peekHead();
             if (head == null) break;
 
-            if (head.deliveryId() != null && activeNetwork != null && !activeNetwork.hasActiveItemOrder(head.deliveryId())) {
-                // The requester canceled this order after the network accepted it (for example a
-                // Supplier destination change). Extracting now would use stale source constraints;
-                // leave the stock in place and drop the stale queue entry.
-                NetDbg.out("[Provider @ {}] Dropping canceled queued dispatch: {}x {} → {} (delivery {})",
+            IItemKey item = resolveQueuedItem(ctx, head);
+            if (item == null) { queue.removeHead(); break; }
+
+            if (head.deliveryId() != null
+                    && activeNetwork != null
+                    && activeNetwork.isItemOrderExplicitlyInvalidated(head.deliveryId())) {
+                // Explicit invalidation is deliberately distinct from an unknown delivery id: queue
+                // entries can survive a server restart after the in-memory order book is gone, and
+                // those legacy entries must keep their pre-existing behavior rather than be dropped.
+                activeNetwork.notifyQueuedDispatchInvalidated(
+                        head.deliveryId(), head.requester(), item, head.remaining());
+                NetDbg.out("[Provider @ {}] Dropping invalidated queued dispatch: {}x {} → {} (delivery {})",
                         ctx.pos(), head.remaining(), head.itemId(), head.requester(), head.deliveryId());
                 queue.removeHead();
                 continue;
             }
-
-            IItemKey item = resolveQueuedItem(ctx, head);
-            if (item == null) { queue.removeHead(); break; }
 
             long toExtract = Math.min(head.remaining(), Math.min(itemsLeft, item.toStack(1).getMaxStackSize()));
 

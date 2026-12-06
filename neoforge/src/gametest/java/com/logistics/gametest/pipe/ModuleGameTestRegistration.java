@@ -76,7 +76,11 @@ public final class ModuleGameTestRegistration {
         new GameTestCase(
             "pipe/supplier_destination_change_cancels_stale_dispatch_queue",
             320,
-            ModuleGameTestBody::testSupplierDestinationChangeCancelsStaleDispatchQueue));
+            ModuleGameTestBody::testSupplierDestinationChangeCancelsStaleDispatchQueue),
+        new GameTestCase(
+            "pipe/unknown_queued_delivery_id_is_not_discarded",
+            80,
+            ModuleGameTestBody::testUnknownQueuedDeliveryIdIsNotDiscarded));
 
     private static final Map<String, DeferredHolder<Consumer<GameTestHelper>, Consumer<GameTestHelper>>> FUNCTIONS =
         GameTestRegistrationSupport.registerFunctions(TESTS);
