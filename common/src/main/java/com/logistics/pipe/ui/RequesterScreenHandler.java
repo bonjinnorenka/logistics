@@ -44,6 +44,9 @@ public class RequesterScreenHandler extends AbstractContainerMenu {
     private boolean initialSyncSent;
     private int ticksSinceOrderSync;
     private int orderSyncGeneration;
+    // Provider inventories are rescanned periodically rather than every tick; reusing the
+    // expensive sorted/component-aware snapshot for that scan window avoids duplicating the
+    // same work for every viewer of a large network.
     private record CachedSupplySnapshot(long gameTime, LinkedHashMap<RequesterItemIdentity, RequesterItemEntry> snapshot) {}
     private static final Map<java.util.UUID, CachedSupplySnapshot> SUPPLY_SNAPSHOT_CACHE = new java.util.HashMap<>();
 
@@ -204,7 +207,7 @@ public class RequesterScreenHandler extends AbstractContainerMenu {
         if (network instanceof com.logistics.pipe.network.PipeNetwork pipeNetwork) {
             long gameTime = pipeEntity.getLevel().getGameTime();
             CachedSupplySnapshot cached = SUPPLY_SNAPSHOT_CACHE.get(pipeNetwork.getId());
-            if (cached != null && cached.gameTime() == gameTime) {
+            if (cached != null && gameTime - cached.gameTime() < 6) {
                 return new LinkedHashMap<>(cached.snapshot());
             }
             result = buildServerSnapshot(network);
