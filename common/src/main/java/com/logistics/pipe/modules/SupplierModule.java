@@ -93,14 +93,24 @@ public class SupplierModule implements Module, TickingModule, RoutingModule {
     @Override
     public void onConnectionsChanged(PipeContext ctx, List<Direction> options) {
         List<Direction> inventoryFaces = ctx.getInventoryConnections();
-        if (inventoryFaces.isEmpty()) {
-            setSupplierDirection(ctx, null);
-            return;
+        Direction current = getSupplierDirection(ctx);
+        Direction next = inventoryFaces.isEmpty()
+                ? null
+                : (current != null && inventoryFaces.contains(current) ? current : inventoryFaces.getFirst());
+
+        if (current != null && current != next) {
+            // Orders carry the old inventory as their forbidden source. If the destination changed,
+            // leaving those orders alive would let the old dispatch queue extract the new target and
+            // send it straight back into itself. Cancel them; the next supply cycle re-orders with
+            // the new target's exclusion.
+            ILogisticsNetwork network = ctx.world() == null ? null : NetworkRegistry.getNetwork(ctx.world(), ctx.pos());
+            if (network != null) {
+                network.cancelOrdersFor(ctx.pos());
+            }
         }
 
-        Direction current = getSupplierDirection(ctx);
-        if (current == null || !inventoryFaces.contains(current)) {
-            setSupplierDirection(ctx, inventoryFaces.getFirst());
+        if (current != next) {
+            setSupplierDirection(ctx, next);
         }
     }
 

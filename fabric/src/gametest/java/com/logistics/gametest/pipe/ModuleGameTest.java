@@ -184,4 +184,10 @@ public class ModuleGameTest {
         ModuleGameTestBody.testSupplierDoesNotReplenishFromItsOwnInventory(context);
     }
 
+    /** Changing the Supplier target must cancel dispatch work accepted under the old target. */
+    @GameTest(maxTicks = 320)
+    public void testSupplierDestinationChangeCancelsStaleDispatchQueue(GameTestHelper context) {
+        ModuleGameTestBody.testSupplierDestinationChangeCancelsStaleDispatchQueue(context);
+    }
+
 }

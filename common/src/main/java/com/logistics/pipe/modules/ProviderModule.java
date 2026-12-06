@@ -308,10 +308,21 @@ public class ProviderModule implements Module, TickingModule, DispatchableModule
         ProviderMode mode = getMode(ctx);
         long itemsLeft = itemLimit;
         int stacksLeft = stackLimit;
+        ILogisticsNetwork activeNetwork = ctx.world() == null ? null : NetworkRegistry.getNetwork(ctx.world(), ctx.pos());
 
         while (itemsLeft > 0 && stacksLeft > 0) {
             ProviderDispatchQueue.Entry head = queue.peekHead();
             if (head == null) break;
+
+            if (head.deliveryId() != null && activeNetwork != null && !activeNetwork.hasActiveItemOrder(head.deliveryId())) {
+                // The requester canceled this order after the network accepted it (for example a
+                // Supplier destination change). Extracting now would use stale source constraints;
+                // leave the stock in place and drop the stale queue entry.
+                NetDbg.out("[Provider @ {}] Dropping canceled queued dispatch: {}x {} → {} (delivery {})",
+                        ctx.pos(), head.remaining(), head.itemId(), head.requester(), head.deliveryId());
+                queue.removeHead();
+                continue;
+            }
 
             IItemKey item = resolveQueuedItem(ctx, head);
             if (item == null) { queue.removeHead(); break; }
