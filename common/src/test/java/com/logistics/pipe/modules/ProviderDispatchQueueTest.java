@@ -6,6 +6,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -348,4 +349,24 @@ class ProviderDispatchQueueTest {
         Map<String, Long> res = queue.getReservations();
         assertEquals(8L, res.get(DIAMOND), "enchanted and bare counts should both contribute to item-type reservation");
     }
+    @Test
+    void forbiddenSourceInventoriesSurvivePartialConsumption() {
+        BlockPos forbidden = new BlockPos(5, 0, 0);
+        queue.enqueue(DIAMOND, null, 64, REQUESTER_A, DELIVERY_1, Set.of(forbidden));
+
+        queue.consumeFromHead(8);
+
+        ProviderDispatchQueue.Entry head = queue.peekHead();
+        assertNotNull(head);
+        assertEquals(56, head.remaining());
+        assertEquals(Set.of(forbidden), head.forbiddenSourceInventories());
+    }
+
+    @Test
+    void legacyEnqueueHasNoForbiddenSourceInventories() {
+        queue.enqueue(DIAMOND, 64, REQUESTER_A, DELIVERY_1);
+
+        assertEquals(Set.of(), queue.peekHead().forbiddenSourceInventories());
+    }
+
 }

@@ -35,6 +35,7 @@ import org.jetbrains.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -235,17 +236,25 @@ public class ChassisPipe extends ItemPipe {
 
     @Override
     public long dispatch(PipeContext ctx, BlockPos requester, IItemKey item, long amount, UUID deliveryId) {
+        return dispatch(ctx, requester, item, amount, deliveryId, Set.of());
+    }
+
+    @Override
+    public long dispatch(PipeContext ctx, BlockPos requester, IItemKey item, long amount, UUID deliveryId,
+            Set<BlockPos> forbiddenSourceInventories) {
         if (ctx.world().isClientSide()) return 0;
         for (DynamicModule entry : getDynamicModuleEntries(ctx)) {
             Module module = entry.module();
             if (module instanceof DispatchableModule dispatchable) {
-                long d = dispatchable.onDispatch(entry.scopedContext(ctx), requester, item, amount, deliveryId);
+                long d = dispatchable.onDispatch(entry.scopedContext(ctx), requester, item, amount, deliveryId,
+                        forbiddenSourceInventories);
                 if (d != 0) return d;
             }
         }
         for (Module module : getStaticModules()) {
             if (module instanceof DispatchableModule dispatchable) {
-                long dispatched = dispatchable.onDispatch(ctx, requester, item, amount, deliveryId);
+                long dispatched = dispatchable.onDispatch(ctx, requester, item, amount, deliveryId,
+                        forbiddenSourceInventories);
                 if (dispatched != 0) return dispatched;
             }
         }

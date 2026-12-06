@@ -68,7 +68,11 @@ public final class ModuleGameTestRegistration {
         new GameTestCase(
             "pipe/chassis_drops_modules_on_non_player_break",
             100,
-            ModuleGameTestBody::testChassisDropsModulesOnNonPlayerBreak));
+            ModuleGameTestBody::testChassisDropsModulesOnNonPlayerBreak),
+        new GameTestCase(
+            "pipe/supplier_does_not_replenish_from_its_own_inventory",
+            320,
+            ModuleGameTestBody::testSupplierDoesNotReplenishFromItsOwnInventory));
 
     private static final Map<String, DeferredHolder<Consumer<GameTestHelper>, Consumer<GameTestHelper>>> FUNCTIONS =
         GameTestRegistrationSupport.registerFunctions(TESTS);

@@ -3,6 +3,7 @@ package com.logistics.pipe.network;
 import com.logistics.core.lib.storage.IItemKey;
 import net.minecraft.core.BlockPos;
 
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -20,10 +21,17 @@ public final class ItemReservation {
     public final IItemKey item;
     public long amount;
     public final boolean hard;
+    public final Set<BlockPos> forbiddenSourceInventories;
     AllocationState state;
 
     ItemReservation(ReservationId id, UUID orderId, BlockPos provider, BlockPos requester,
                     IItemKey item, long amount, boolean hard, AllocationState initialState) {
+        this(id, orderId, provider, requester, item, amount, hard, initialState, Set.of());
+    }
+
+    ItemReservation(ReservationId id, UUID orderId, BlockPos provider, BlockPos requester,
+                    IItemKey item, long amount, boolean hard, AllocationState initialState,
+                    Set<BlockPos> forbiddenSourceInventories) {
         this.id = id;
         this.orderId = orderId;
         this.provider = provider;
@@ -32,6 +40,9 @@ public final class ItemReservation {
         this.amount = amount;
         this.hard = hard;
         this.state = initialState;
+        this.forbiddenSourceInventories = forbiddenSourceInventories == null
+                ? Set.of()
+                : Set.copyOf(forbiddenSourceInventories);
     }
 
     public AllocationState state() {

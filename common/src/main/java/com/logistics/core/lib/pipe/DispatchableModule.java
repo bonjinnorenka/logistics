@@ -3,6 +3,7 @@ package com.logistics.core.lib.pipe;
 import com.logistics.core.lib.storage.IItemKey;
 import net.minecraft.core.BlockPos;
 
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -25,4 +26,10 @@ public interface DispatchableModule extends Module {
      * @return actual amount dispatched (&gt;0), -1 if temporarily busy (deferred), or 0 if unable
      */
     long onDispatch(PipeContext ctx, BlockPos requester, IItemKey item, long amount, UUID deliveryId);
+
+    /** Dispatch with source inventories the order must not use. Dynamic producers may ignore it. */
+    default long onDispatch(PipeContext ctx, BlockPos requester, IItemKey item, long amount, UUID deliveryId,
+            Set<BlockPos> forbiddenSourceInventories) {
+        return onDispatch(ctx, requester, item, amount, deliveryId);
+    }
 }

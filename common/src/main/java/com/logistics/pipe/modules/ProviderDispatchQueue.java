@@ -10,6 +10,7 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -40,7 +41,12 @@ public class ProviderDispatchQueue {
             @Nullable CompoundTag itemTag,
             long remaining,
             BlockPos requester,
-            @Nullable UUID deliveryId) {}
+            @Nullable UUID deliveryId,
+            Set<BlockPos> forbiddenSourceInventories) {
+        public Entry {
+            forbiddenSourceInventories = forbiddenSourceInventories == null ? Set.of() : Set.copyOf(forbiddenSourceInventories);
+        }
+    }
 
     private final Deque<Entry> entries = new ArrayDeque<>();
 
@@ -52,8 +58,14 @@ public class ProviderDispatchQueue {
      * @param itemTag serialized ItemStack tag preserving data components; null for bare items
      */
     public void enqueue(String itemId, @Nullable CompoundTag itemTag, long amount, BlockPos requester, @Nullable UUID deliveryId) {
+        enqueue(itemId, itemTag, amount, requester, deliveryId, Set.of());
+    }
+
+    /** Add a dispatch request whose extraction must not use particular source inventories. */
+    public void enqueue(String itemId, @Nullable CompoundTag itemTag, long amount, BlockPos requester,
+            @Nullable UUID deliveryId, Set<BlockPos> forbiddenSourceInventories) {
         if (amount <= 0) return;
-        entries.addLast(new Entry(itemId, itemTag, amount, requester, deliveryId));
+        entries.addLast(new Entry(itemId, itemTag, amount, requester, deliveryId, forbiddenSourceInventories));
     }
 
     /** Add a bare-item dispatch request (no data components). */
@@ -71,7 +83,8 @@ public class ProviderDispatchQueue {
         entries.pollFirst();
         long newRemaining = head.remaining() - consumed;
         if (newRemaining > 0) {
-            entries.addFirst(new Entry(head.itemId(), head.itemTag(), newRemaining, head.requester(), head.deliveryId()));
+            entries.addFirst(new Entry(head.itemId(), head.itemTag(), newRemaining, head.requester(), head.deliveryId(),
+                    head.forbiddenSourceInventories()));
         }
     }
 
