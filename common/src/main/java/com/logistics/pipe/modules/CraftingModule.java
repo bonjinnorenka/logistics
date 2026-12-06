@@ -1063,7 +1063,14 @@ public class CraftingModule implements Module, TickingModule, RoutingModule, Dis
             TravelingItem routed = new TravelingItem(
                     stack.copyWithCount((int) toSend),
                     fromDirection.getOpposite(), LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_MIN_SPEED), entryRequester);
-            if (entryDeliveryId != null) routed.setDeliveryId(entryDeliveryId);
+            if (entryDeliveryId != null) {
+                routed.setDeliveryId(entryDeliveryId);
+                ILogisticsNetwork network = ctx.network();
+                if (network != null) {
+                    network.notifyItemExtraction(
+                            ctx.pos(), entryDeliveryId, entryRequester, ItemStorageLookup.of(stack), toSend);
+                }
+            }
             ctx.pipeAccess().forceAddItem(routed, fromDirection);
 
             available -= (int) toSend;

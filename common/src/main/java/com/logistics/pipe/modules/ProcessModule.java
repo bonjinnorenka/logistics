@@ -580,7 +580,11 @@ public class ProcessModule implements Module, TickingModule, RoutingModule, Disp
                     TravelingItem t = new TravelingItem(
                             key.toStack(chunk), dir.getOpposite(),
                             LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_INJECT_SPEED), requester);
-                    t.setDeliveryId(getFirstEntryDeliveryId(ctx));
+                    UUID deliveryId = getFirstEntryDeliveryId(ctx);
+                    t.setDeliveryId(deliveryId);
+                    if (deliveryId != null && ctx.network() != null) {
+                        ctx.network().notifyItemExtraction(ctx.pos(), deliveryId, requester, key, chunk);
+                    }
                     ctx.pipeAccess().forceAddItem(t, dir);
                     rem -= chunk;
                 }

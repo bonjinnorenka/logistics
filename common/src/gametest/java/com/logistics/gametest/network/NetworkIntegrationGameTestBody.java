@@ -6,6 +6,8 @@ import com.logistics.automation.macerator.MaceratorBlockEntity;
 import com.logistics.core.lib.energy.IEnergyStorage;
 import com.logistics.core.lib.pipe.PipeContext;
 import com.logistics.core.lib.pipe.TravelingItem;
+import com.logistics.core.lib.storage.IItemKey;
+import com.logistics.core.lib.storage.ItemStorageLookup;
 import com.logistics.pipe.block.PipeBlock;
 import com.logistics.pipe.block.entity.PipeBlockEntity;
 import com.logistics.pipe.block.entity.PowerJunctionBlockEntity;
@@ -307,6 +309,94 @@ public class NetworkIntegrationGameTestBody {
         });
     }
 
+
+
+    /** Count one item in a vanilla chest, tolerating a missing/unloaded block entity as zero. */
+    private static long countInChest(GameTestHelper context, BlockPos chestPos, Item item) {
+        ChestBlockEntity chest = context.getBlockEntity(chestPos, ChestBlockEntity.class);
+        if (chest == null) return 0;
+        long count = 0;
+        for (int slot = 0; slot < chest.getContainerSize(); slot++) {
+            ItemStack stack = chest.getItem(slot);
+            if (stack.is(item)) count += stack.getCount();
+        }
+        return count;
+    }
+
+    /**
+     * Real-server regression for extraction-aware reservation accounting: the first order is
+     * extracted onto a long pipe line, the Provider rescans the remaining chest stock, and a second
+     * order is accepted while the first delivery is still traveling. The line is deliberately long
+     * so the second extraction is observable before the first items reach the destination.
+     */
+    public static void testProviderAcceptsNextOrderBeforePriorDeliveryCompletes(GameTestHelper context) {
+        BlockPos sourceChestPos = new BlockPos(0, 1, 0);
+        BlockPos providerPos = new BlockPos(1, 1, 0);
+        BlockPos requesterPos = new BlockPos(7, 1, 4);
+        BlockPos destChestPos = new BlockPos(7, 1, 5);
+
+        context.setBlock(destChestPos, Blocks.CHEST);
+        context.setBlock(requesterPos, LogisticsPipe.BLOCK.REQUESTER_LOGISTICS_PIPE);
+        for (int x = 2; x <= 7; x++) {
+            context.setBlock(new BlockPos(x, 1, 0), LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+            context.setBlock(new BlockPos(x, 1, 2), LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        }
+        context.setBlock(new BlockPos(7, 1, 1), LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        context.setBlock(new BlockPos(2, 1, 3), LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        for (int x = 2; x <= 6; x++) {
+            context.setBlock(new BlockPos(x, 1, 4), LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        }
+        context.setBlock(providerPos, LogisticsPipe.BLOCK.PROVIDER_LOGISTICS_PIPE);
+        context.setBlock(sourceChestPos, Blocks.CHEST);
+        placeChargedPowerJunction(context, new BlockPos(4, 2, 2));
+
+        ChestBlockEntity sourceChest = context.getBlockEntity(sourceChestPos, ChestBlockEntity.class);
+        if (sourceChest == null) {
+            context.fail("Expected source chest block entity");
+            return;
+        }
+        sourceChest.setItem(0, new ItemStack(Items.DIAMOND, 8));
+
+        IItemKey diamondKey = ItemStorageLookup.of(new ItemStack(Items.DIAMOND));
+        BlockPos absoluteRequester = context.absolutePos(requesterPos);
+        BlockPos absoluteProvider = context.absolutePos(providerPos);
+
+        context.runAfterDelay(25, () -> {
+            PipeNetwork network = NetworkRegistry.getNetwork(context.getLevel(), absoluteProvider);
+            if (network == null) {
+                context.fail("Provider network missing when placing the first order");
+                return;
+            }
+            network.placeOrder(diamondKey, 4L, absoluteRequester);
+        });
+        context.runAfterDelay(31, () -> {
+            PipeNetwork network = NetworkRegistry.getNetwork(context.getLevel(), absoluteProvider);
+            if (network == null) {
+                context.fail("Provider network missing when placing the second order");
+                return;
+            }
+            network.placeOrder(diamondKey, 4L, absoluteRequester);
+        });
+
+        context.runAfterDelay(45, () -> {
+            long source = countInChest(context, sourceChestPos, Items.DIAMOND);
+            long delivered = countInChest(context, destChestPos, Items.DIAMOND);
+            if (source != 0) {
+                context.fail("Expected both 4-diamond orders to be extracted by tick 45; source still has " + source);
+                return;
+            }
+            if (delivered != 0) {
+                context.fail("The first delivery completed before the acceptance window being tested");
+            }
+        });
+
+        context.succeedWhen(() -> {
+            long delivered = countInChest(context, destChestPos, Items.DIAMOND);
+            if (delivered < 8) {
+                throw context.assertionException("Expected all 8 diamonds in dest chest, found: " + delivered);
+            }
+        });
+    }
 
     /**
      * A Provider set to "Leave First Slot" must not drain the slot it promises to leave.

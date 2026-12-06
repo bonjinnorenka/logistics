@@ -213,7 +213,7 @@ class NetworkControllerStrayClaimTest extends MinecraftTestEnvironment {
         NetworkController.DispatchCommand cmd = controller.nextDispatchable();
         assertThat(cmd).isNotNull();
         assertThat(controller.claimStray(diamond(), 16L, STRANDED, ANYWHERE)).isNull();
-        controller.recordDispatched(cmd.orderId(), cmd.amount());
+        controller.recordDispatched(cmd, cmd.amount());
         controller.endDispatchDrain();
 
         assertThat(controller.getOrderedAmountFor(NEAR, diamond()))
@@ -230,7 +230,7 @@ class NetworkControllerStrayClaimTest extends MinecraftTestEnvironment {
 
         controller.claimStray(diamond(), 6L, STRANDED, ANYWHERE);
         NetworkController.DispatchCommand cmd = controller.nextDispatchable();
-        controller.recordDispatched(cmd.orderId(), cmd.amount());
+        controller.recordDispatched(cmd, cmd.amount());
 
         assertThat(cmd.orderId()).isEqualTo(orderId);
         assertThat(cmd.amount() + 6L)

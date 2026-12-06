@@ -52,6 +52,9 @@ public class NetworkController implements PlanningView {
 
     /**
      * Command returned by {@link #nextDispatchable()} describing what the network wants dispatched.
+     * {@code stockBacked} identifies provider inventory whose acceptance is only a promise until
+     * extraction. Dynamic producers likewise become physical only when they report output, while
+     * stray items are already physical when claimed.
      */
     public record DispatchCommand(
             UUID orderId,
@@ -59,9 +62,44 @@ public class NetworkController implements PlanningView {
             BlockPos requester,
             IItemKey item,
             long amount,
-            Set<BlockPos> forbiddenSourceInventories) {
+            Set<BlockPos> forbiddenSourceInventories,
+            boolean stockBacked) {
         public DispatchCommand {
             forbiddenSourceInventories = forbiddenSourceInventories == null ? Set.of() : Set.copyOf(forbiddenSourceInventories);
+        }
+    }
+
+    /**
+     * Accounting for one accepted dispatch route within an order. {@code accepted} is the amount
+     * still assigned to this route before extraction failure or invalidation, {@code extracted} is
+     * the portion that has become physical pipe cargo, and {@code resolvedPhysical} is the portion
+     * of that cargo settled by delivery or delivery failure. Delivery allocation never changes
+     * {@code accepted - extracted}, so unextracted provider stock remains independent of arrival order.
+     */
+    private static final class DispatchPart {
+        final BlockPos provider; // null for stray items that were already physical when claimed
+        final boolean stockBacked;
+        long accepted;
+        long extracted;
+        long resolvedPhysical;
+
+        DispatchPart(BlockPos provider, boolean stockBacked, long accepted) {
+            this.provider = provider;
+            this.stockBacked = stockBacked;
+            this.accepted = accepted;
+            this.extracted = !stockBacked && provider == null ? accepted : 0;
+        }
+
+        long unextracted() {
+            return Math.max(0, accepted - extracted);
+        }
+
+        long physical() {
+            return Math.max(0, extracted - resolvedPhysical);
+        }
+
+        boolean settled() {
+            return accepted <= resolvedPhysical;
         }
     }
 
@@ -96,6 +134,10 @@ public class NetworkController implements PlanningView {
 
     // Dispatched orders that are physically traveling and can be retried if delivery fails.
     private final Map<UUID, Order> inTransitOrders = new HashMap<>();
+
+    // Accepted dispatch routes inside each in-transit order. The aggregate Order above remains the
+    // delivery-id bookkeeping; these parts keep provider extraction separate from dynamic/stray cargo.
+    private final Map<UUID, List<DispatchPart>> dispatchParts = new HashMap<>();
 
     // How many items each requester has outstanding (ordered but not yet delivered)
     private final Map<BlockPos, Map<IItemKey, Long>> orderedForRequester = new HashMap<>();
@@ -257,6 +299,7 @@ public class NetworkController implements PlanningView {
         if (inTransit != null) {
             decrementOrdered(inTransit.requester(), inTransit.item(), inTransit.amount());
             reservationManager.releaseByOrder(id);
+            dispatchParts.remove(id);
         }
     }
 
@@ -275,6 +318,7 @@ public class NetworkController implements PlanningView {
         inTransitOrders.entrySet().removeIf(e -> {
             if (e.getValue().requester().equals(requester)) {
                 reservationManager.releaseByOrder(e.getKey());
+                dispatchParts.remove(e.getKey());
                 return true;
             }
             return false;
@@ -329,10 +373,20 @@ public class NetworkController implements PlanningView {
             return;
         }
 
-        long resolved = Math.min(unextractedAmount, tracked.amount());
+        DispatchPart part = findDispatchPart(orderId, provider);
+        long unextracted = part == null ? 0 : part.unextracted();
+        long resolved = Math.min(Math.min(unextractedAmount, unextracted), tracked.amount());
+        if (resolved <= 0) {
+            LogisticsMod.LOGGER.warn(
+                    "Rejected invalidated-queue acknowledgement for delivery {}: no unextracted dispatch remains",
+                    orderId);
+            return;
+        }
+        part.accepted -= resolved;
         releaseInTransit(orderId, resolved);
         decrementOrdered(tracked.requester(), tracked.item(), resolved);
         reservationManager.releaseUnextracted(provider, orderId, tracked.item(), resolved);
+        cleanupDispatchParts(orderId);
         clearInvalidationIfResolved(orderId);
     }
 
@@ -543,7 +597,7 @@ public class NetworkController implements PlanningView {
             }
             return new DispatchCommand(
                     order.id(), supply.pos, order.requester(), order.item(), order.amount(),
-                    order.forbiddenSourceInventories());
+                    order.forbiddenSourceInventories(), false);
         }
 
         // Real stock: compute effective availability (raw minus active reservations)
@@ -562,7 +616,7 @@ public class NetworkController implements PlanningView {
             }
             return new DispatchCommand(
                     order.id(), supply.pos, order.requester(), order.item(), order.amount(),
-                    order.forbiddenSourceInventories());
+                    order.forbiddenSourceInventories(), true);
         }
 
         // Partial fill from real stock — pre-check only when a crafter also covers this item
@@ -595,22 +649,50 @@ public class NetworkController implements PlanningView {
         }
         return new DispatchCommand(
                 order.id(), supply.pos, order.requester(), order.item(), effective,
-                order.forbiddenSourceInventories());
+                order.forbiddenSourceInventories(), true);
     }
 
     /**
-     * Record that a provider accepted a dispatch. Removes or reduces the standing order.
-     * Does NOT touch orderedForRequester — that only decrements on physical delivery via notifyDelivery.
+     * Record that a provider accepted a dispatch. Removes or reduces the standing order and records
+     * the accepted route separately, because one order can be split across real stock, dynamic
+     * producers, and stray cargo. Does NOT touch orderedForRequester — that only decrements on
+     * physical delivery via notifyDelivery.
      *
-     * @param orderId UUID of the order that was dispatched
-     * @param accepted amount the provider accepted for asynchronous extraction or transport (≤ order amount)
+     * @param command  the dispatch command that was attempted
+     * @param accepted amount the provider accepted for asynchronous extraction or transport
      */
-    public void recordDispatched(UUID orderId, long accepted) {
-        if (accepted <= 0) return;
-        Order order = orderQueue.get(orderId);
+    public void recordDispatched(DispatchCommand command, long accepted) {
+        Order order = orderQueue.get(command.orderId());
         if (order == null) return;
-        NetDbg.out("Recorded dispatch: {} | {} items accepted", orderId.toString().substring(0, 8), accepted);
-        settleFromQueue(order, accepted);
+
+        long acceptedAmount = Math.min(accepted, Math.min(command.amount(), order.amount()));
+        if (acceptedAmount < accepted) {
+            LogisticsMod.LOGGER.warn(
+                    "Dispatch {} reported {} accepted but only {} was outstanding for this command -- clamping",
+                    command.orderId(), accepted, acceptedAmount);
+        }
+
+        long unaccepted = command.amount() - Math.max(0, acceptedAmount);
+        if (unaccepted > 0 && command.stockBacked()) {
+            reservationManager.releaseUnextracted(command.provider(), command.orderId(), command.item(), unaccepted);
+        }
+        if (acceptedAmount <= 0) return;
+
+        NetDbg.out("Recorded dispatch: {} | {} items accepted", command.orderId().toString().substring(0, 8), acceptedAmount);
+        settleFromQueue(order, acceptedAmount);
+        addDispatchPart(command.orderId(), command.provider(), command.stockBacked(), acceptedAmount);
+    }
+
+    private void addDispatchPart(UUID orderId, BlockPos provider, boolean stockBacked, long accepted) {
+        List<DispatchPart> parts = dispatchParts.computeIfAbsent(orderId, id -> new ArrayList<>());
+        for (DispatchPart part : parts) {
+            if (Objects.equals(part.provider, provider) && part.stockBacked == stockBacked) {
+                part.accepted += accepted;
+                if (!stockBacked && provider == null) part.extracted += accepted;
+                return;
+            }
+        }
+        parts.add(new DispatchPart(provider, stockBacked, accepted));
     }
 
     /**
@@ -674,28 +756,33 @@ public class NetworkController implements PlanningView {
         NetDbg.out("Stray {}x {} at {} claimed by order {} → {}", claimed, item.toStack(1).getItem(),
                 strandedAt, best.id().toString().substring(0, 8), best.requester());
         settleFromQueue(best, claimed);
+        addDispatchPart(best.id(), null, false, claimed);
         return new StrayClaim(best.requester(), best.id());
     }
 
     /**
-     * Release the reservations backing an order that was reserved but never shipped, so the
-     * provider's stock is free again when the order is retried.
+     * Release the unextracted reservation created for one dispatch attempt that was never accepted.
+     * Scoped to the command's provider and amount so a deferred or failed attempt cannot destroy
+     * reservations belonging to already accepted dispatches of the same order.
      */
-    public void releaseReservations(UUID orderId) {
-        reservationManager.releaseByOrder(orderId);
+    public void releaseDispatchReservation(DispatchCommand command) {
+        if (command.stockBacked()) {
+            reservationManager.releaseUnextracted(command.provider(), command.orderId(), command.item(), command.amount());
+        }
     }
 
     /**
      * Remove all supply entries for a provider that returned 0 items this tick.
      * Prevents repeated dispatch attempts to a provider that can't currently extract.
-     * The provider will re-register supply on its next scan cycle.
+     * Reservations for already accepted dispatches deliberately stay intact: the provider may still
+     * have those items queued or physically extracted. The caller releases the unaccepted attempt's
+     * own reservation separately via {@link #releaseDispatchReservation}.
      */
     public void markSupplyUnavailable(BlockPos provider) {
         for (List<SupplyEntry> entries : supplyTable.values()) {
             entries.removeIf(e -> e.pos.equals(provider));
         }
         supplyTable.entrySet().removeIf(e -> e.getValue().isEmpty());
-        reservationManager.invalidateByProvider(provider);
     }
 
     /**
@@ -714,12 +801,30 @@ public class NetworkController implements PlanningView {
             return;
         }
 
-        long extracted = reservationManager.markExtracted(provider, orderId, item, amount);
-        if (extracted < amount) {
+        DispatchPart part = findDispatchPart(orderId, provider);
+        long capacity = part == null ? 0 : part.unextracted();
+        long extracted = Math.min(amount, capacity);
+        if (part != null && extracted > 0) {
+            part.extracted += extracted;
+        }
+        long reserved = part != null && part.stockBacked
+                ? reservationManager.markExtracted(provider, orderId, item, extracted)
+                : extracted;
+        if (extracted < amount || reserved < extracted) {
             LogisticsMod.LOGGER.warn(
                     "Extraction acknowledgement for delivery {} reported {}x {} but only {} was unextracted -- clamping",
-                    orderId, amount, item.toStack(1).getItem(), extracted);
+                    orderId, amount, item.toStack(1).getItem(), Math.min(extracted, reserved));
         }
+    }
+
+    @Nullable
+    private DispatchPart findDispatchPart(UUID orderId, BlockPos provider) {
+        List<DispatchPart> parts = dispatchParts.get(orderId);
+        if (parts == null) return null;
+        for (DispatchPart part : parts) {
+            if (Objects.equals(part.provider, provider)) return part;
+        }
+        return null;
     }
 
     /**
@@ -732,13 +837,11 @@ public class NetworkController implements PlanningView {
     @Nullable
     public UUID notifyItemExtractionFailed(BlockPos provider, UUID orderId, BlockPos requester, IItemKey item, long amount) {
         if (amount <= 0) return null;
-        long unextracted = 0;
-        for (ItemReservation reservation : reservationManager.getActiveReservations(provider, item)) {
-            if (reservation.orderId.equals(orderId)) unextracted += reservation.unextractedAmount();
-        }
+        DispatchPart part = findDispatchPart(orderId, provider);
+        long unextracted = part == null ? 0 : part.unextracted();
         if (unextracted <= 0) {
             LogisticsMod.LOGGER.warn(
-                    "Rejected extraction failure for delivery {} ({}x {}) because no unextracted reservation remains",
+                    "Rejected extraction failure for delivery {} ({}x {}) because no unextracted dispatch remains",
                     orderId, amount, item.toStack(1).getItem());
             return null;
         }
@@ -751,7 +854,9 @@ public class NetworkController implements PlanningView {
 
         Order resolved = resolveInTransit(orderId, requester, item, failed, false);
         if (resolved == null) return null;
+        part.accepted -= resolved.amount();
         reservationManager.releaseUnextracted(provider, orderId, resolved.item(), resolved.amount());
+        cleanupDispatchParts(orderId);
 
         NetDbg.out("Extraction failed: {} could not provide {}x {}",
                 provider, resolved.amount(), resolved.item().toStack(1).getItem());
@@ -777,16 +882,20 @@ public class NetworkController implements PlanningView {
     /**
      * Record physical delivery for a tracked dispatch. Validated against the in-transit record
      * before any total moves — see {@link #resolveInTransit}.
+     *
+     * @return the amount actually accepted and settled from this acknowledgement
      */
-    public void notifyDelivery(UUID orderId, BlockPos requester, IItemKey item, long amount) {
+    public long notifyDelivery(UUID orderId, BlockPos requester, IItemKey item, long amount) {
         long inFlight = clampToPhysicallyInFlight(orderId, item, amount, true);
-        if (inFlight <= 0) return;
+        if (inFlight <= 0) return 0;
         Order resolved = resolveInTransit(orderId, requester, item, inFlight, true);
-        if (resolved == null) return;
-        reservationManager.releaseInFlight(orderId, item, resolved.amount());
+        if (resolved == null) return 0;
+        long stockBacked = consumePhysicallyInFlight(orderId, resolved.amount());
+        if (stockBacked > 0) reservationManager.releaseInFlight(orderId, item, stockBacked);
         NetDbg.out("Delivery notified: {} received {}x {}",
                 requester, resolved.amount(), item.toStack(1).getItem());
         clearInvalidationIfResolved(orderId);
+        return resolved.amount();
     }
 
     /**
@@ -801,7 +910,8 @@ public class NetworkController implements PlanningView {
         if (inFlight <= 0) return null;
         Order resolved = resolveInTransit(orderId, requester, item, inFlight, false);
         if (resolved == null) return null;
-        reservationManager.releaseInFlight(orderId, item, resolved.amount());
+        long stockBacked = consumePhysicallyInFlight(orderId, resolved.amount());
+        if (stockBacked > 0) reservationManager.releaseInFlight(orderId, item, stockBacked);
 
         NetDbg.out("Delivery failed: {} lost {}x {}",
                 resolved.requester(), resolved.amount(), resolved.item().toStack(1).getItem());
@@ -815,20 +925,62 @@ public class NetworkController implements PlanningView {
 
     /**
      * Clamp a tracked delivery acknowledgement to the portion that has physically entered the
-     * pipe network. Provider-backed reservations know that split exactly; stray or legacy orders
-     * without a reservation were already physical when claimed, so they keep the historical
-     * whole-order clamp inside {@link #resolveInTransit}.
+     * pipe network across every route belonging to the order: extracted provider stock, dynamic
+     * producer output, and already-physical stray cargo. Orders accepted before route tracking
+     * existed have no parts and keep the historical whole-order clamp inside {@link #resolveInTransit}.
      *
      * @return the physically in-flight amount to resolve, or {@code 0} to reject the acknowledgement
      */
     private long clampToPhysicallyInFlight(UUID orderId, IItemKey item, long amount, boolean delivered) {
-        long inFlight = reservationManager.inTransitAmountForOrder(orderId, item);
-        if (inFlight < 0 || amount <= inFlight) return amount;
+        List<DispatchPart> parts = dispatchParts.get(orderId);
+        if (parts == null || parts.isEmpty() || amount <= 0) return amount;
+        long inFlight = 0;
+        for (DispatchPart part : parts) inFlight += part.physical();
+        if (amount <= inFlight) return amount;
         LogisticsMod.LOGGER.warn(
                 "Item {} acknowledgement for delivery {} reported {} but only {} was physically in flight -- {}",
                 delivered ? "delivery" : "failure", orderId, amount, inFlight,
                 inFlight == 0 ? "rejecting" : "clamping");
         return Math.max(0, inFlight);
+    }
+
+    /**
+     * Consume physical cargo regardless of which route originally produced it. Items of the same
+     * type are fungible once traveling under one delivery id, so arrival order cannot be attributed
+     * back to a route; crucially, this consumes only {@code extracted - resolvedPhysical} and never
+     * mutates the unextracted {@code accepted - extracted} split.
+     *
+     * @return how much of the consumed cargo belonged to stock-backed provider extraction
+     */
+    private long consumePhysicallyInFlight(UUID orderId, long amount) {
+        List<DispatchPart> parts = dispatchParts.get(orderId);
+        if (parts == null) return 0;
+        long remaining = amount;
+        long stockBacked = 0;
+        for (boolean preferStock : new boolean[]{true, false}) {
+            for (DispatchPart part : parts) {
+                if (remaining <= 0) break;
+                if (part.stockBacked != preferStock) continue;
+                long take = Math.min(remaining, part.physical());
+                if (take <= 0) continue;
+                part.resolvedPhysical += take;
+                remaining -= take;
+                if (part.stockBacked) stockBacked += take;
+            }
+        }
+        if (remaining > 0) {
+            LogisticsMod.LOGGER.warn(
+                    "Delivery accounting for {} consumed {} less than the resolved amount", orderId, remaining);
+        }
+        cleanupDispatchParts(orderId);
+        return stockBacked;
+    }
+
+    private void cleanupDispatchParts(UUID orderId) {
+        List<DispatchPart> parts = dispatchParts.get(orderId);
+        if (parts == null) return;
+        parts.removeIf(DispatchPart::settled);
+        if (parts.isEmpty()) dispatchParts.remove(orderId);
     }
 
     /**
@@ -1123,6 +1275,9 @@ public class NetworkController implements PlanningView {
         for (Map.Entry<UUID, Order> entry : other.inTransitOrders.entrySet()) {
             inTransitOrders.putIfAbsent(entry.getKey(), entry.getValue());
         }
+        for (Map.Entry<UUID, List<DispatchPart>> entry : other.dispatchParts.entrySet()) {
+            dispatchParts.putIfAbsent(entry.getKey(), new ArrayList<>(entry.getValue()));
+        }
 
         // Merge orderedForRequester
         for (Map.Entry<BlockPos, Map<IItemKey, Long>> entry : other.orderedForRequester.entrySet()) {
@@ -1191,6 +1346,7 @@ public class NetworkController implements PlanningView {
 
         if (amount >= tracked.amount()) {
             inTransitOrders.remove(orderId);
+            dispatchParts.remove(orderId);
             return tracked;
         }
 

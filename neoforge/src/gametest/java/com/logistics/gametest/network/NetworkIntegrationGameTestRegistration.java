@@ -33,6 +33,10 @@ public final class NetworkIntegrationGameTestRegistration {
             120,
             NetworkIntegrationGameTestBody::testProviderDeliversItemToRequester),
         new GameTestCase(
+            "network/provider_accepts_next_order_before_prior_delivery_completes",
+            600,
+            NetworkIntegrationGameTestBody::testProviderAcceptsNextOrderBeforePriorDeliveryCompletes),
+        new GameTestCase(
             "network/provider_reserve_mode_leaves_first_slot",
             120,
             NetworkIntegrationGameTestBody::testProviderReserveModeLeavesFirstSlot),

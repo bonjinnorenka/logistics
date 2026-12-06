@@ -148,9 +148,10 @@ public interface ILogisticsNetwork {
     default void notifyQueuedDispatchInvalidated(BlockPos provider, UUID orderId, BlockPos requester, IItemKey item, long unextractedAmount) {}
 
     /**
-     * Record that queued provider stock physically left its source inventory. Implementations use
-     * this to stop counting that amount as unextracted provider supply while keeping it pending
-     * for delivery accounting. The default preserves legacy implementations without reservations.
+     * Record that accepted items physically entered the pipe network: provider stock leaving its
+     * source inventory, or dynamic producer output being injected for its delivery id. Implementations
+     * use this to distinguish physical cargo from accepted-but-unproduced amounts. The default
+     * preserves legacy implementations without dispatch-part accounting.
      */
     default void notifyItemExtraction(BlockPos provider, UUID deliveryId, BlockPos requester, IItemKey item, long amount) {}
 
