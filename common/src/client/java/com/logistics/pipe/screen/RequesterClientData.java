@@ -114,14 +114,24 @@ public final class RequesterClientData {
     }
 
     public static List<CartLine> aggregate(List<CartLine> lines) {
-        LinkedHashMap<RequesterItemIdentity, CartLine> result = new LinkedHashMap<>();
+        LinkedHashMap<RequesterItemIdentity, Long> totals = new LinkedHashMap<>();
+        LinkedHashMap<RequesterItemIdentity, ItemStack> items = new LinkedHashMap<>();
         for (CartLine line : lines) {
             if (line.item().isEmpty() || line.amount() <= 0) continue;
             RequesterItemIdentity id = RequesterItemIdentity.of(line.item());
-            CartLine old = result.get(id);
-            result.put(id, new CartLine(line.item().copy(), Math.min(576, (old == null ? 0 : old.amount()) + line.amount())));
+            totals.merge(id, (long) line.amount(), Long::sum);
+            items.putIfAbsent(id, line.item().copy());
         }
-        return List.copyOf(result.values());
+        List<CartLine> result = new ArrayList<>();
+        for (Map.Entry<RequesterItemIdentity, Long> entry : totals.entrySet()) {
+            long remaining = entry.getValue();
+            while (remaining > 0) {
+                int amount = (int) Math.min(576, remaining);
+                result.add(new CartLine(items.get(entry.getKey()).copy(), amount));
+                remaining -= amount;
+            }
+        }
+        return List.copyOf(result);
     }
 
     private Path file() {

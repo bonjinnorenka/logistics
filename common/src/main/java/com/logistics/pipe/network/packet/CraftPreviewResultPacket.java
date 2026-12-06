@@ -24,6 +24,7 @@ public record CraftPreviewResultPacket(
         boolean cycleDetected,
         boolean truncated,
         boolean capacityLimited,
+        boolean uncertain,
         List<Line> lines) implements CustomPacketPayload {
     public static final int MAX_LINES = 256;
     public static final Type<CraftPreviewResultPacket> TYPE =
@@ -48,7 +49,7 @@ public record CraftPreviewResultPacket(
         }
         return new CraftPreviewResultPacket(containerId, pos, nonce, target, result.requested(),
                 result.targetStock(), result.craftNeeded(), result.canFulfill(), result.cycleDetected(),
-                result.truncated() || result.lines().size() > MAX_LINES, result.capacityLimited(), List.copyOf(lines));
+                result.truncated() || result.lines().size() > MAX_LINES, result.capacityLimited(), result.uncertain(), List.copyOf(lines));
     }
 
     public static final StreamCodec<RegistryFriendlyByteBuf, CraftPreviewResultPacket> CODEC = StreamCodec.of(
@@ -64,6 +65,7 @@ public record CraftPreviewResultPacket(
                 buf.writeBoolean(packet.cycleDetected());
                 buf.writeBoolean(packet.truncated());
                 buf.writeBoolean(packet.capacityLimited());
+                buf.writeBoolean(packet.uncertain());
                 buf.writeVarInt(packet.lines().size());
                 for (Line line : packet.lines()) writeLine(buf, line);
             },
@@ -79,11 +81,12 @@ public record CraftPreviewResultPacket(
                 boolean cycle = buf.readBoolean();
                 boolean truncated = buf.readBoolean();
                 boolean capacity = buf.readBoolean();
+                boolean uncertain = buf.readBoolean();
                 int count = buf.readVarInt();
                 List<Line> lines = new ArrayList<>(Math.min(count, MAX_LINES));
                 for (int i = 0; i < count; i++) lines.add(readLine(buf));
                 return new CraftPreviewResultPacket(containerId, pos, nonce, target, requested, stock,
-                        craftNeeded, canFulfill, cycle, truncated, capacity, lines);
+                        craftNeeded, canFulfill, cycle, truncated, capacity, uncertain, lines);
             });
 
     private static void writeLine(RegistryFriendlyByteBuf buf, Line line) {

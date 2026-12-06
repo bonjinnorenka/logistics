@@ -1,6 +1,9 @@
 package com.logistics.pipe.requester;
 
+import com.logistics.core.lib.storage.IItemKey;
+import com.logistics.pipe.network.NetworkController;
 import com.logistics.pipe.network.packet.SyncRequesterInventoryPacket;
+import com.logistics.test.TestItemKey;
 import com.logistics.test.MinecraftTestEnvironment;
 import io.netty.buffer.Unpooled;
 import net.minecraft.core.BlockPos;
@@ -68,10 +71,53 @@ class RequesterPerformanceHarnessTest extends MinecraftTestEnvironment {
                     "types=%d browser_exact_search_ms=%.3f browser_stock_sort_ms=%.3f full_chunks=%d full_bytes=%d encode_ms=%.3f%n",
                     types, bestSearch / 1_000_000.0, bestSort / 1_000_000.0, chunks, totalBytes, encodeNanos / 1_000_000.0));
         }
-        report.append("not_measured_here=initial GUI display time, scroll frame time, real server-tick addition, client memory; see final report\n");
+        measureServerSnapshotScaling(report);
+        report.append("not_measured_here=initial GUI display time, scroll frame time, real integrated-server MSPT delta, client memory; see final report\n");
         Path output = Path.of("build/reports/requester-performance.txt");
         Files.createDirectories(output.getParent());
         Files.writeString(output, report);
+    }
+
+    private void measureServerSnapshotScaling(StringBuilder report) {
+        for (int types : new int[] {1_000, 10_000}) {
+            NetworkController controller = new NetworkController();
+            java.util.LinkedHashMap<IItemKey, Long> supplies = new java.util.LinkedHashMap<>();
+            List<RequesterItemEntry> entries = entries(types);
+            for (int i = 0; i < types; i++) {
+                IItemKey key = TestItemKey.of(entries.get(i).item());
+                supplies.put(key, (long) i);
+            }
+            for (int provider = 0; provider < 20; provider++) {
+                controller.registerSupply(new BlockPos(provider, 0, 0), supplies, 20);
+            }
+            for (int order = 0; order < 100; order++) {
+                controller.placeOrder(TestItemKey.of(entries.get(order).item()), 64, new BlockPos(100 + order, 0, 0));
+            }
+            long bestSupply = Long.MAX_VALUE;
+            long bestSort = Long.MAX_VALUE;
+            long bestLightOrders = Long.MAX_VALUE;
+            long bestMissingOrders = Long.MAX_VALUE;
+            for (int iteration = 0; iteration < 3; iteration++) {
+                long start = System.nanoTime();
+                var capabilityMap = controller.getSupplyCapabilities();
+                bestSupply = Math.min(bestSupply, System.nanoTime() - start);
+                start = System.nanoTime();
+                ArrayList<Map.Entry<IItemKey, com.logistics.core.lib.network.SupplyCapability>> sorted =
+                        new ArrayList<>(capabilityMap.entrySet());
+                sorted.sort((a, b) -> a.getKey().toString().compareTo(b.getKey().toString()));
+                bestSort = Math.min(bestSort, System.nanoTime() - start);
+                start = System.nanoTime();
+                controller.snapshotOrders(64, false);
+                bestLightOrders = Math.min(bestLightOrders, System.nanoTime() - start);
+                start = System.nanoTime();
+                controller.snapshotOrders(64, true);
+                bestMissingOrders = Math.min(bestMissingOrders, System.nanoTime() - start);
+            }
+            report.append(String.format(
+                    "server_types=%d providers=20 unfinished_orders=100 supply_snapshot_ms=%.3f inventory_sort_ms=%.3f order_snapshot_light_ms=%.3f order_snapshot_missing_ms=%.3f%n",
+                    types, bestSupply / 1_000_000.0, bestSort / 1_000_000.0,
+                    bestLightOrders / 1_000_000.0, bestMissingOrders / 1_000_000.0));
+        }
     }
 
     private List<RequesterItemEntry> entries(int count) {

@@ -50,7 +50,21 @@ public record RequestBatchOrderPacket(int containerId, BlockPos pipePos, long no
 
     public void handle(ServerPlayer player) {
         RequesterScreenHandler menu = RequesterPacketSecurity.validateMenu(player, containerId, pipePos);
-        if (menu == null || lines.isEmpty() || lines.size() > MAX_LINES || !menu.allowOrderRequest(nonce)) return;
+        if (menu == null) return;
+        if (lines.isEmpty() || lines.size() > MAX_LINES || !menu.allowOrderRequest(nonce)) {
+            OrderRequestResult.Status status = lines.isEmpty() || lines.size() > MAX_LINES
+                    ? OrderRequestResult.Status.INVALID_AMOUNT
+                    : menu.hasSeenOrderNonce(nonce) ? OrderRequestResult.Status.DUPLICATE_REQUEST : OrderRequestResult.Status.RATE_LIMITED;
+            List<RequesterOrderResultPacket.LineResult> rejected = new ArrayList<>();
+            for (Line line : lines) {
+                rejected.add(RequesterPacketMapping.toLineResult(line.item(), line.amount(), OrderRequestResult.simple(status)));
+            }
+            if (rejected.isEmpty()) {
+                rejected.add(new RequesterOrderResultPacket.LineResult(ItemStack.EMPTY, 0, status.name(), 0, List.of()));
+            }
+            ServerNetworking.send(player, new RequesterOrderResultPacket(containerId, pipePos, nonce, rejected));
+            return;
+        }
         List<RequesterOrderResultPacket.LineResult> results = new ArrayList<>();
         PipeModuleHelper.withModule(menu.pipeEntity(), RequesterModule.class, menu.targetModuleStateKey(), (ctx, module) -> {
             for (Line line : lines) {

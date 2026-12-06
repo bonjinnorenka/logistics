@@ -83,6 +83,10 @@ public class OrderMonitorScreenHandler extends AbstractContainerMenu {
     }
 
     public static SyncOrderMonitorPacket snapshot(int containerId, BlockPos pos, @Nullable PipeBlockEntity pipe) {
+        return snapshot(containerId, pos, pipe, true);
+    }
+
+    public static SyncOrderMonitorPacket snapshot(int containerId, BlockPos pos, @Nullable PipeBlockEntity pipe, boolean includeMissing) {
         if (pipe == null || pipe.getLevel() == null) {
             return new SyncOrderMonitorPacket(containerId, pos, false, List.of());
         }
@@ -90,7 +94,9 @@ public class OrderMonitorScreenHandler extends AbstractContainerMenu {
         if (network == null) return new SyncOrderMonitorPacket(containerId, pos, false, List.of());
 
         List<SyncOrderMonitorPacket.Row> rows = new ArrayList<>();
-        for (OrderSnapshot order : network.snapshotOrders(MAX_ROWS)) {
+        for (OrderSnapshot order : (network instanceof com.logistics.pipe.network.PipeNetwork pipeNetwork
+                ? pipeNetwork.snapshotOrders(MAX_ROWS, includeMissing)
+                : network.snapshotOrders(MAX_ROWS))) {
             boolean remote = isRemote(order, pipe);
             long remoteArrived = 0;
             long remoteOutstanding = 0;
@@ -145,7 +151,9 @@ public class OrderMonitorScreenHandler extends AbstractContainerMenu {
                     missing,
                     order.stateKey(),
                     order.createdAt(),
-                    order.updatedAt()));
+                    order.updatedAt(),
+                    order.failed(),
+                    order.interrupted()));
         }
         return new SyncOrderMonitorPacket(containerId, pos, network.isPowered(), List.copyOf(rows));
     }

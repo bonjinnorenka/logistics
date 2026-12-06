@@ -180,6 +180,10 @@ public class PipeNetwork implements ILogisticsNetwork {
         return controller.snapshotOrders(limit);
     }
 
+    public java.util.List<com.logistics.core.lib.network.OrderSnapshot> snapshotOrders(int limit, boolean includeMissing) {
+        return controller.snapshotOrders(limit, includeMissing);
+    }
+
     @Override
     public long getAvailableAmount(ItemStack stack) {
         return controller.getAvailableAmount(ItemStorageLookup.of(stack));

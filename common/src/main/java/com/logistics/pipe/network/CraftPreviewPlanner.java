@@ -36,6 +36,7 @@ public final class CraftPreviewPlanner {
             boolean cycleDetected,
             boolean truncated,
             boolean capacityLimited,
+            boolean uncertain,
             List<Line> lines) {
         public List<Line> missingLines() {
             List<Line> result = new ArrayList<>();
@@ -55,7 +56,7 @@ public final class CraftPreviewPlanner {
 
     public Result preview(IItemKey target, long amount, PlanningView view) {
         if (amount <= 0) {
-            return new Result(target, amount, 0, 0, false, false, false, false, List.of());
+            return new Result(target, amount, 0, 0, false, false, false, false, false, List.of());
         }
         Map<IItemKey, Long> claimed = new HashMap<>();
         Map<IItemKey, MutableLine> lines = new LinkedHashMap<>();
@@ -69,8 +70,9 @@ public final class CraftPreviewPlanner {
             out.add(new Line(entry.getKey(), l.required, l.stockUsed, l.craftAmount, l.missing,
                     l.minDepth == Integer.MAX_VALUE ? 0 : l.minDepth, l.craftable));
         }
+        boolean uncertain = flags[0] || flags[1] || flags[2];
         return new Result(target, amount, stock, Math.max(0, amount - stock), ok,
-                flags[0], flags[1], flags[2], List.copyOf(out));
+                flags[0], flags[1], flags[2], uncertain, List.copyOf(out));
     }
 
     private boolean resolve(
@@ -126,7 +128,6 @@ public final class CraftPreviewPlanner {
             boolean ok = true;
             if (batches > crafter.availableBatchCapacity()) {
                 flags[2] = true;
-                ok = false;
             }
             for (RecipeIngredient ingredient : crafter.ingredients()) {
                 long ingredientAmount = ingredient.amountPerBatch() * batches;

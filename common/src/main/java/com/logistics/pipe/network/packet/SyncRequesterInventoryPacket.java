@@ -64,12 +64,23 @@ public record SyncRequesterInventoryPacket(
                         int chunkIndex = buf.readVarInt();
                         int chunkCount = buf.readVarInt();
                         boolean full = buf.readBoolean();
+                        if (revision < 0) throw new DecoderException("negative requester sync revision: " + revision);
+                        if (full && (chunkCount <= 0 || chunkIndex < 0 || chunkIndex >= chunkCount)) {
+                            throw new DecoderException("invalid requester sync chunk position: " + chunkIndex + "/" + chunkCount);
+                        }
+                        if (!full && (chunkIndex < 0 || chunkCount < 0)) {
+                            throw new DecoderException("negative diff sync chunk metadata");
+                        }
                         int count = buf.readVarInt();
-                        if (count > MAX_CHUNK_ENTRIES) throw new DecoderException("requester sync chunk too large: " + count);
+                        if (count < 0 || count > MAX_CHUNK_ENTRIES) throw new DecoderException("requester sync chunk size invalid: " + count);
                         List<Entry> entries = new ArrayList<>(count);
-                        for (int i = 0; i < count; i++) entries.add(readEntry(buf));
+                        for (int i = 0; i < count; i++) {
+                            Entry entry = readEntry(buf);
+                            if (entry.stock() < 0) throw new DecoderException("negative requester stock: " + entry.stock());
+                            entries.add(entry);
+                        }
                         int removedCount = buf.readVarInt();
-                        if (removedCount > MAX_CHUNK_ENTRIES) throw new DecoderException("requester removals too large: " + removedCount);
+                        if (removedCount < 0 || removedCount > MAX_CHUNK_ENTRIES) throw new DecoderException("requester removal count invalid: " + removedCount);
                         List<ItemStack> removed = new ArrayList<>(removedCount);
                         for (int i = 0; i < removedCount; i++) removed.add(ItemStack.OPTIONAL_STREAM_CODEC.decode(buf));
                         return new SyncRequesterInventoryPacket(

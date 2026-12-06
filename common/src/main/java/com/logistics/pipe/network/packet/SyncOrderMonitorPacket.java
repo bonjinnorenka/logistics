@@ -33,7 +33,9 @@ public record SyncOrderMonitorPacket(int containerId, BlockPos pos, boolean powe
             List<ItemStack> missing,
             String state,
             long createdAt,
-            long updatedAt) {}
+            long updatedAt,
+            long failed,
+            long interrupted) {}
 
     public static final StreamCodec<RegistryFriendlyByteBuf, SyncOrderMonitorPacket> CODEC =
             StreamCodec.of(
@@ -62,6 +64,8 @@ public record SyncOrderMonitorPacket(int containerId, BlockPos pos, boolean powe
                             buf.writeUtf(row.state());
                             buf.writeVarLong(row.createdAt());
                             buf.writeVarLong(row.updatedAt());
+                            buf.writeVarLong(row.failed());
+                            buf.writeVarLong(row.interrupted());
                         }
                     },
                     buf -> {
@@ -91,9 +95,11 @@ public record SyncOrderMonitorPacket(int containerId, BlockPos pos, boolean powe
                             String state = buf.readUtf();
                             long createdAt = buf.readVarLong();
                             long updatedAt = buf.readVarLong();
+                            long failed = buf.readVarLong();
+                            long interrupted = buf.readVarLong();
                             rows.add(new Row(orderId, item, ordered, delivered, queued, inTransit,
                                     reserved, source, requester, remote, remoteArrived, remoteOutstanding, missing,
-                                    state, createdAt, updatedAt));
+                                    state, createdAt, updatedAt, failed, interrupted));
                         }
                         return new SyncOrderMonitorPacket(containerId, pos, powered, rows);
                     });

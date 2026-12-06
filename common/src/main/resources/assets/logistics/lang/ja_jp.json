@@ -155,5 +155,7 @@
   "gui.logistics.requester.craftable": "作成可",
   "gui.logistics.requester.tooltip_stock": "在庫: %s",
   "gui.logistics.requester.preset_hint": "プリセット",
-  "gui.logistics.requester.save": "保存"
+  "gui.logistics.requester.save": "保存",
+  "gui.logistics.requester.title": "アイテムを注文",
+  "gui.logistics.requester.preview_unknown": "%s × %s — 不明。注文時に再判定"
 }

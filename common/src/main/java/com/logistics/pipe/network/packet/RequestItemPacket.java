@@ -46,7 +46,15 @@ public record RequestItemPacket(BlockPos pipePos, ItemStack stack, int amount, i
         // Compatibility form (containerId -1) is intentionally rejected: every real request must be
         // tied to the open menu so one player cannot target another player's or pipe's menu.
         RequesterScreenHandler menu = RequesterPacketSecurity.validateMenu(player, containerId, pipePos);
-        if (menu == null || !menu.allowOrderRequest(nonce)) return;
+        if (menu == null) return;
+        if (!menu.allowOrderRequest(nonce)) {
+            OrderRequestResult rejected = OrderRequestResult.simple(
+                    menu.hasSeenOrderNonce(nonce) ? OrderRequestResult.Status.DUPLICATE_REQUEST : OrderRequestResult.Status.RATE_LIMITED);
+            ServerNetworking.send(player, new RequesterOrderResultPacket(
+                    containerId, pipePos, nonce,
+                    List.of(RequesterPacketMapping.toLineResult(stack, amount, rejected))));
+            return;
+        }
         OrderRequestResult result = PipeModuleHelper.withModule(
                 menu.pipeEntity(), RequesterModule.class, menu.targetModuleStateKey(),
                 (ctx, module) -> module.requestItem(ctx, stack, amount),

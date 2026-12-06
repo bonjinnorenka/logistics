@@ -47,4 +47,37 @@ class TerminalOrderSnapshotTest extends MinecraftTestEnvironment {
         assertEquals("failed", controller.snapshotOrders(10).stream()
                 .filter(row -> row.orderId().equals(id)).findFirst().orElseThrow().stateKey());
     }
+    @Test
+    void partialFailureDoesNotBecomeCompletedWhenRemainderArrives() {
+        NetworkController controller = new NetworkController();
+        BlockPos provider = new BlockPos(0, 0, 0);
+        BlockPos requester = new BlockPos(1, 0, 0);
+        IItemKey diamond = new TestItemKey(Items.DIAMOND);
+        controller.registerSupply(provider, Map.of(diamond, 32L), 1);
+        UUID id = controller.placeOrder(diamond, 64, requester);
+
+        NetworkController.DispatchCommand first = controller.nextDispatchable();
+        assertNotNull(first);
+        assertEquals(32, first.amount());
+        controller.recordDispatched(id, 32);
+        UUID replacement = controller.notifyDeliveryFailed(id, requester, diamond, 32);
+        assertNotNull(replacement);
+        assertNotEquals(id, replacement);
+
+        controller.registerSupply(provider, Map.of(diamond, 32L), 1);
+        NetworkController.DispatchCommand second = controller.nextDispatchable();
+        assertNotNull(second);
+        assertEquals(id, second.orderId());
+        controller.recordDispatched(id, 32);
+        controller.notifyDelivery(id, requester, diamond, 32);
+
+        OrderSnapshot terminal = controller.snapshotOrders(10).stream()
+                .filter(row -> row.orderId().equals(id)).findFirst().orElseThrow();
+        assertEquals("partially_failed", terminal.stateKey());
+        assertEquals(64, terminal.ordered());
+        assertEquals(32, terminal.delivered());
+        assertEquals(32, terminal.failed());
+        assertEquals(0, terminal.undelivered());
+    }
+
 }

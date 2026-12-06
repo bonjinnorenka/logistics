@@ -43,6 +43,9 @@ public class RequesterScreenHandler extends AbstractContainerMenu {
     private boolean forceFullSync = true;
     private boolean initialSyncSent;
     private int ticksSinceOrderSync;
+    private int orderSyncGeneration;
+    private record CachedSupplySnapshot(long gameTime, LinkedHashMap<RequesterItemIdentity, RequesterItemEntry> snapshot) {}
+    private static final Map<java.util.UUID, CachedSupplySnapshot> SUPPLY_SNAPSHOT_CACHE = new java.util.HashMap<>();
 
     private final Deque<Long> orderRequestTimes = new ArrayDeque<>();
     private final Deque<Long> recentNonces = new ArrayDeque<>();
@@ -109,6 +112,10 @@ public class RequesterScreenHandler extends AbstractContainerMenu {
     }
 
     /** Per-menu sliding-window rate limit plus nonce replay protection for manual orders. */
+    public boolean hasSeenOrderNonce(long nonce) {
+        return recentNonces.contains(nonce);
+    }
+
     public boolean allowOrderRequest(long nonce) {
         if (recentNonces.contains(nonce)) return false;
         long now = System.nanoTime();
@@ -141,7 +148,8 @@ public class RequesterScreenHandler extends AbstractContainerMenu {
             ticksSinceOrderSync = 0;
             initialSyncSent = true;
             if (ServerNetworking.canSend(viewer, SyncOrderMonitorPacket.TYPE)) {
-                ServerNetworking.send(viewer, OrderMonitorScreenHandler.snapshot(containerId, pipePos, pipeEntity));
+                boolean includeMissing = orderSyncGeneration++ % 5 == 0;
+                ServerNetworking.send(viewer, OrderMonitorScreenHandler.snapshot(containerId, pipePos, pipeEntity, includeMissing));
             }
         }
     }
@@ -193,6 +201,22 @@ public class RequesterScreenHandler extends AbstractContainerMenu {
         LinkedHashMap<RequesterItemIdentity, RequesterItemEntry> result = new LinkedHashMap<>();
         var network = NetworkRegistry.getOrCreateNetwork(pipeEntity.getLevel(), pipePos);
         if (network == null) return result;
+        if (network instanceof com.logistics.pipe.network.PipeNetwork pipeNetwork) {
+            long gameTime = pipeEntity.getLevel().getGameTime();
+            CachedSupplySnapshot cached = SUPPLY_SNAPSHOT_CACHE.get(pipeNetwork.getId());
+            if (cached != null && cached.gameTime() == gameTime) {
+                return new LinkedHashMap<>(cached.snapshot());
+            }
+            result = buildServerSnapshot(network);
+            SUPPLY_SNAPSHOT_CACHE.put(pipeNetwork.getId(), new CachedSupplySnapshot(gameTime, new LinkedHashMap<>(result)));
+            return result;
+        }
+        return buildServerSnapshot(network);
+    }
+
+    private LinkedHashMap<RequesterItemIdentity, RequesterItemEntry> buildServerSnapshot(
+            com.logistics.core.lib.network.ILogisticsNetwork network) {
+        LinkedHashMap<RequesterItemIdentity, RequesterItemEntry> result = new LinkedHashMap<>();
         ArrayList<Map.Entry<IItemKey, SupplyCapability>> sorted = new ArrayList<>(network.getSupplyCapabilities().entrySet());
         sorted.sort((a, b) -> {
             var as = a.getKey().toStack(1);

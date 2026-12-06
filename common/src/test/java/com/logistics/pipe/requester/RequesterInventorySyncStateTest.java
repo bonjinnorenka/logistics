@@ -37,6 +37,22 @@ class RequesterInventorySyncStateTest extends MinecraftTestEnvironment {
         assertEquals(RequesterInventorySyncState.Result.RESYNC_NEEDED, state.apply(packet(3, 0, 1, false, List.of(), List.of())));
     }
 
+    @Test
+    void staleOrInvalidFullSnapshotIsNotCompleted() {
+        RequesterInventorySyncState state = new RequesterInventorySyncState();
+        ItemStack iron = new ItemStack(Items.IRON_INGOT);
+        assertEquals(RequesterInventorySyncState.Result.APPLIED, state.apply(packet(2, 0, 2, true,
+                List.of(new SyncRequesterInventoryPacket.Entry(iron, 10, false)), List.of())));
+        assertNull(state.get(RequesterItemIdentity.of(iron)));
+        assertEquals(RequesterInventorySyncState.Result.APPLIED, state.apply(packet(2, 1, 2, true,
+                List.of(new SyncRequesterInventoryPacket.Entry(iron, 10, false)), List.of())));
+        assertEquals(10, state.get(RequesterItemIdentity.of(iron)).stock());
+        assertEquals(RequesterInventorySyncState.Result.STALE, state.apply(packet(1, 0, 1, true,
+                List.of(new SyncRequesterInventoryPacket.Entry(iron, 99, false)), List.of())));
+        assertEquals(10, state.get(RequesterItemIdentity.of(iron)).stock());
+        assertEquals(RequesterInventorySyncState.Result.RESYNC_NEEDED, state.apply(packet(3, 0, 0, true, List.of(), List.of())));
+    }
+
     private SyncRequesterInventoryPacket packet(long revision, int chunk, int chunks, boolean full,
             List<SyncRequesterInventoryPacket.Entry> entries, List<ItemStack> removed) {
         return new SyncRequesterInventoryPacket(1, BlockPos.ZERO, revision, chunk, chunks, full, entries, removed);

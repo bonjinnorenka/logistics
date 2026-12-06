@@ -15,6 +15,8 @@ public record OrderRequestResult(Status status, UUID orderId, long available, Li
         INSUFFICIENT_ENERGY,
         INVALID_AMOUNT,
         INVALID_REQUESTER,
+        RATE_LIMITED,
+        DUPLICATE_REQUEST,
         UNKNOWN_FAILURE
     }
 

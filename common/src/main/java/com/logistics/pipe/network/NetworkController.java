@@ -91,6 +91,8 @@ public class NetworkController implements PlanningView {
 
     // Delivered portions of active orders, plus bounded terminal evidence for the GUI order monitor.
     private final Map<UUID, Long> deliveredForOrder = new HashMap<>();
+    private final Map<UUID, Long> failedForOrder = new HashMap<>();
+    private final Map<UUID, Long> interruptedForOrder = new HashMap<>();
     private final Map<UUID, Long> originalOrderAmounts = new HashMap<>();
     private final Map<UUID, Long> orderCreatedAt = new HashMap<>();
     private final Map<UUID, Long> orderUpdatedAt = new HashMap<>();
@@ -257,6 +259,8 @@ public class NetworkController implements PlanningView {
             archiveTerminal(id, "cancelled", List.of());
         }
         deliveredForOrder.remove(id);
+        failedForOrder.remove(id);
+        interruptedForOrder.remove(id);
     }
 
     /**
@@ -269,6 +273,8 @@ public class NetworkController implements PlanningView {
                 reservationManager.releaseByOrder(e.getKey());
                 archiveTerminal(e.getKey(), "interrupted", List.of());
                 deliveredForOrder.remove(e.getKey());
+                failedForOrder.remove(e.getKey());
+                interruptedForOrder.remove(e.getKey());
                 return true;
             }
             return false;
@@ -278,6 +284,8 @@ public class NetworkController implements PlanningView {
                 reservationManager.releaseByOrder(e.getKey());
                 archiveTerminal(e.getKey(), "interrupted", List.of());
                 deliveredForOrder.remove(e.getKey());
+                failedForOrder.remove(e.getKey());
+                interruptedForOrder.remove(e.getKey());
                 return true;
             }
             return false;
@@ -625,14 +633,25 @@ public class NetworkController implements PlanningView {
         Order released = releaseInTransit(orderId, resolved);
         if (delivered) {
             deliveredForOrder.merge(orderId, resolved, Long::sum);
+        } else {
+            failedForOrder.merge(orderId, resolved, Long::sum);
         }
         decrementOrdered(tracked.requester(), tracked.item(), resolved);
         // Released against the order, not the requester: two concurrent orders for the same item to
         // the same requester would otherwise resolve whichever the map iterated over first.
         reservationManager.releaseInFlight(orderId, tracked.item(), resolved);
         if (!orderQueue.containsKey(orderId) && !inTransitOrders.containsKey(orderId)) {
-            archiveTerminal(orderId, delivered ? "completed" : "interrupted", List.of());
+            long requested = originalOrderAmounts.getOrDefault(orderId, 0L);
+            long deliveredTotal = deliveredForOrder.getOrDefault(orderId, 0L);
+            long failedTotal = failedForOrder.getOrDefault(orderId, 0L);
+            String terminalState;
+            if (deliveredTotal >= requested && failedTotal == 0) terminalState = "completed";
+            else if (deliveredTotal > 0 && failedTotal > 0) terminalState = "partially_failed";
+            else terminalState = delivered ? "interrupted" : "failed";
+            archiveTerminal(orderId, terminalState, List.of());
             deliveredForOrder.remove(orderId);
+            failedForOrder.remove(orderId);
+            interruptedForOrder.remove(orderId);
             // No part of the order is outstanding anywhere, so no provider stock may stay
             // committed to it. Anything left here is a partial-dispatch straggler that would
             // otherwise deduct from the provider's effective supply for the rest of the session.
@@ -954,6 +973,11 @@ public class NetworkController implements PlanningView {
      * standing-order FIFO order where possible and never mutates booking state.
      */
     public List<OrderSnapshot> snapshotOrders(int limit) {
+        return snapshotOrders(limit, true);
+    }
+
+    /** Snapshot orders; lightweight snapshots omit the recursive missing-ingredient calculation. */
+    public List<OrderSnapshot> snapshotOrders(int limit, boolean includeMissing) {
         if (limit <= 0) return List.of();
         List<OrderSnapshot> result = new ArrayList<>();
         Set<UUID> ids = new LinkedHashSet<>(orderQueue.keySet());
@@ -966,7 +990,7 @@ public class NetworkController implements PlanningView {
             if (basis == null) continue;
             long queued = queuedOrder == null ? 0 : queuedOrder.amount();
             long transit = inTransit == null ? 0 : inTransit.amount();
-            List<IItemKey> missing = queued > 0
+            List<IItemKey> missing = includeMissing && queued > 0
                     ? getMissingIngredients(basis.item(), queued)
                     : List.of();
             result.add(new OrderSnapshot(
@@ -981,7 +1005,10 @@ public class NetworkController implements PlanningView {
                     missing,
                     "",
                     orderCreatedAt.getOrDefault(id, 0L),
-                    orderUpdatedAt.getOrDefault(id, 0L)));
+                    orderUpdatedAt.getOrDefault(id, 0L),
+                    originalOrderAmounts.getOrDefault(id, queued + transit + deliveredForOrder.getOrDefault(id, 0L)),
+                    failedForOrder.getOrDefault(id, 0L),
+                    interruptedForOrder.getOrDefault(id, 0L)));
         }
         for (OrderSnapshot terminal : terminalOrders.values()) {
             if (result.size() >= limit) break;
@@ -994,20 +1021,32 @@ public class NetworkController implements PlanningView {
         Long original = originalOrderAmounts.remove(id);
         if (original == null) return;
         long now = System.currentTimeMillis();
+        long delivered = deliveredForOrder.getOrDefault(id, 0L);
+        long failed = failedForOrder.getOrDefault(id, 0L);
+        long interrupted = interruptedForOrder.getOrDefault(id, 0L);
+        long unaccounted = Math.max(0L, original - delivered - failed - interrupted);
+        if ("cancelled".equals(state) || "interrupted".equals(state) || "partially_failed".equals(state)) {
+            interrupted += unaccounted;
+        } else if ("failed".equals(state)) {
+            failed += unaccounted;
+        }
         terminalOrders.remove(id); // refresh insertion order for repeated synthetic ids in tests
         terminalOrders.put(id, new OrderSnapshot(
                 id,
                 itemForTerminal(id),
                 0,
                 0,
-                deliveredForOrder.getOrDefault(id, 0L),
+                delivered,
                 0,
                 List.of(),
                 terminalRequester(id),
                 missing,
                 state,
                 orderCreatedAt.getOrDefault(id, now),
-                now));
+                now,
+                original,
+                failed,
+                interrupted));
         orderCreatedAt.remove(id);
         orderUpdatedAt.remove(id);
         terminalItems.remove(id);
@@ -1076,6 +1115,15 @@ public class NetworkController implements PlanningView {
         for (Map.Entry<UUID, Long> entry : other.originalOrderAmounts.entrySet()) {
             originalOrderAmounts.putIfAbsent(entry.getKey(), entry.getValue());
         }
+        for (Map.Entry<UUID, Long> entry : other.deliveredForOrder.entrySet()) {
+            deliveredForOrder.merge(entry.getKey(), entry.getValue(), Long::sum);
+        }
+        for (Map.Entry<UUID, Long> entry : other.failedForOrder.entrySet()) {
+            failedForOrder.merge(entry.getKey(), entry.getValue(), Long::sum);
+        }
+        for (Map.Entry<UUID, Long> entry : other.interruptedForOrder.entrySet()) {
+            interruptedForOrder.merge(entry.getKey(), entry.getValue(), Long::sum);
+        }
         for (Map.Entry<UUID, Long> entry : other.orderCreatedAt.entrySet()) {
             orderCreatedAt.putIfAbsent(entry.getKey(), entry.getValue());
         }
@@ -1107,6 +1155,8 @@ public class NetworkController implements PlanningView {
         decrementOrdered(order.requester(), order.item(), order.amount());
         reservationManager.releaseByOrder(order.id());
         deliveredForOrder.remove(order.id());
+        failedForOrder.remove(order.id());
+        interruptedForOrder.remove(order.id());
         NetDbg.out("Order failed (missing ingredients): {} | {}x {} → {} | missing: {}",
                 order.id().toString().substring(0, 8), order.amount(),
                 order.item().toStack(1).getItem(), order.requester(), missing);

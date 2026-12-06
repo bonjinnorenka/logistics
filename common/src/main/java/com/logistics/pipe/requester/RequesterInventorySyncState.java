@@ -38,7 +38,14 @@ public final class RequesterInventorySyncState {
     }
 
     private Result applyFull(SyncRequesterInventoryPacket packet) {
+        if (packet.chunkCount() <= 0 || packet.chunkIndex() < 0 || packet.chunkIndex() >= packet.chunkCount()) {
+            pendingFull.clear();
+            pendingRevision = -1;
+            expectedChunk = 0;
+            return Result.RESYNC_NEEDED;
+        }
         if (packet.chunkIndex() == 0) {
+            if (packet.revision() <= revision) return Result.STALE;
             pendingFull.clear();
             pendingRevision = packet.revision();
             expectedChunk = 0;

@@ -51,4 +51,73 @@ class CraftPreviewPlannerTest extends MinecraftTestEnvironment {
         assertTrue(result.capacityLimited());
         assertEquals(1L, controller.getAvailableAmount(log), "preview must not reserve or consume real stock");
     }
+    @Test
+    void simpleMultiOutputAndMixedStockPreviewAgreeWithOrderValidation() {
+        NetworkController controller = new NetworkController();
+        IItemKey plank = new TestItemKey(Items.OAK_PLANKS);
+        IItemKey log = new TestItemKey(Items.OAK_LOG);
+        controller.registerSupply(PROVIDER, Map.of(log, 2L, plank, 1L), 1);
+        installCrafter(controller, plank, 4, List.of(new RecipeIngredient(log, 1)), CrafterBufferState.UNLIMITED);
+
+        assertValidationMatchesPreview(controller, plank, 5); // one stock + one batch of four
+        assertValidationMatchesPreview(controller, plank, 9); // second batch needs a missing second log
+    }
+
+    @Test
+    void multiStageAndSharedIngredientPreviewAgreeWithOrderValidation() {
+        NetworkController controller = new NetworkController();
+        IItemKey table = new TestItemKey(Items.CRAFTING_TABLE);
+        IItemKey plank = new TestItemKey(Items.OAK_PLANKS);
+        IItemKey log = new TestItemKey(Items.OAK_LOG);
+        controller.registerSupply(PROVIDER, Map.of(log, 1L), 1);
+        installCrafter(controller, plank, 4, List.of(new RecipeIngredient(log, 1)), CrafterBufferState.UNLIMITED);
+        installCrafter(controller, table, 1, List.of(new RecipeIngredient(plank, 4)), CrafterBufferState.UNLIMITED, new BlockPos(3, 0, 0));
+
+        assertValidationMatchesPreview(controller, table, 1);
+        assertValidationMatchesPreview(controller, table, 2);
+    }
+
+    @Test
+    void capacityLimitIsReportedUncertainRatherThanAFalseNegative() {
+        NetworkController controller = new NetworkController();
+        IItemKey plank = new TestItemKey(Items.OAK_PLANKS);
+        IItemKey log = new TestItemKey(Items.OAK_LOG);
+        controller.registerSupply(PROVIDER, Map.of(log, 8L), 1);
+        installCrafter(controller, plank, 4, List.of(new RecipeIngredient(log, 1)), new CrafterBufferState(1, 1));
+
+        CraftPreviewPlanner.Result preview = controller.previewCraft(plank, 8);
+        assertTrue(preview.capacityLimited());
+        assertTrue(preview.uncertain());
+    }
+
+    private void assertValidationMatchesPreview(NetworkController controller, IItemKey item, long amount) {
+        boolean orderCanFulfill = controller.getMissingIngredients(item, amount).isEmpty();
+        CraftPreviewPlanner.Result preview = controller.previewCraft(item, amount);
+        assertEquals(orderCanFulfill, preview.canFulfill(),
+                "preview/order mismatch for " + amount + " of " + item + ": " + preview.lines());
+    }
+
+    private void installCrafter(NetworkController controller, IItemKey output, long outputCount,
+            List<RecipeIngredient> ingredients, CrafterBufferState buffer) {
+        installCrafter(controller, output, outputCount, ingredients, buffer, CRAFTER);
+    }
+
+    private void installCrafter(NetworkController controller, IItemKey output, long outputCount,
+            List<RecipeIngredient> ingredients, CrafterBufferState buffer, BlockPos pos) {
+        controller.registerSupply(pos, Map.of(output, 0L), 5);
+        CrafterSnapshot snapshot = new CrafterSnapshot(pos, output, outputCount, ingredients, buffer);
+        controller.registerCrafterSnapshot(pos, snapshot);
+        controller.registerProviderCheck(pos, new com.logistics.core.lib.network.ProviderCanFulfill() {
+            @Override
+            public List<IItemKey> getMissing(long amount, com.logistics.core.lib.network.IngredientChecker checker) {
+                long batches = (amount + outputCount - 1L) / outputCount;
+                List<IItemKey> missing = new java.util.ArrayList<>();
+                for (RecipeIngredient ingredient : ingredients) {
+                    missing.addAll(checker.check(ingredient.item().toStack(1), ingredient.amountPerBatch() * batches));
+                }
+                return missing;
+            }
+        });
+    }
+
 }
