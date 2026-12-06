@@ -56,10 +56,6 @@ public class PipeBlockEntity extends BaseBlockEntity
     private final List<TravelingItem> travelingItems = new ArrayList<>();
     private final CompoundTag moduleState = new CompoundTag();
 
-    // Transaction-scoped capacity held for external inputs. This is deliberately transient:
-    // reservations exist only while a loader transaction is open during a server tick.
-    private int externallyReservedItems = 0;
-
     // Tracks changes in connected sides so modules can react deterministically.
     private int lastConnectionsMask = -1;
     private int lastConnectionSignature = -1;
@@ -629,23 +625,6 @@ public class PipeBlockEntity extends BaseBlockEntity
                 && pipeBlock.getPipe().getModule(ExternalItemInputModule.class, this) != null;
     }
 
-    /** Reserve shared pipe capacity for a loader transaction. Returns the amount actually reserved. */
-    public long reserveExternalItems(long amount) {
-        if (amount <= 0) return 0;
-        int reserved = (int) Math.min(amount, getRemainingCapacity());
-        externallyReservedItems += reserved;
-        return reserved;
-    }
-
-    /** Release capacity previously reserved by {@link #reserveExternalItems(long)}. */
-    public void releaseExternalItems(long amount) {
-        if (amount < 0 || amount > externallyReservedItems) {
-            throw new IllegalStateException("external item reservation underflow: " + amount
-                    + " released with only " + externallyReservedItems + " reserved");
-        }
-        externallyReservedItems -= (int) amount;
-    }
-
     public boolean canAcceptEntireStack(ItemStack stack, Direction fromDirection, boolean bypassIngress) {
         if (stack.isEmpty()) {
             return true;
@@ -756,7 +735,7 @@ public class PipeBlockEntity extends BaseBlockEntity
     }
 
     private int getRemainingCapacity() {
-        return VIRTUAL_CAPACITY - getTotalItemCount() - externallyReservedItems;
+        return VIRTUAL_CAPACITY - getTotalItemCount();
     }
 
     private int getTotalItemCount() {

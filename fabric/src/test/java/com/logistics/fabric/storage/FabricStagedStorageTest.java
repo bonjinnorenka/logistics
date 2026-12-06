@@ -1,7 +1,6 @@
 package com.logistics.fabric.storage;
 
 import com.logistics.core.lib.storage.IItemStorage;
-import com.logistics.core.lib.storage.IItemView;
 import net.fabricmc.fabric.api.transfer.v1.item.ItemVariant;
 import net.fabricmc.fabric.api.transfer.v1.storage.Storage;
 import net.fabricmc.fabric.api.transfer.v1.storage.StorageView;
@@ -148,37 +147,6 @@ class FabricStagedStorageTest {
 
             assertThat(backing.amountOf(DIAMOND)).isEqualTo(100);
             assertThat(backing.amountOf(GOLD)).isEqualTo(30);
-        }
-
-        @Test
-        @DisplayName("different resources cannot overfill storage with shared capacity")
-        void insert_sharedCapacityAcrossResources() {
-            FakeItemStorage backing = new FakeItemStorage(100) {
-                @Override
-                public boolean sharesCapacityAcrossItems() {
-                    return true;
-                }
-
-                @Override
-                public long insert(com.logistics.core.lib.storage.IItemKey item, long maxAmount, boolean simulate) {
-                    long total = 0;
-                    for (IItemView view : contents()) total += view.amount();
-                    long moved = Math.min(maxAmount, 100 - total);
-                    if (moved > 0 && !simulate) preload(item, amountOf(item) + moved);
-                    return Math.max(0, moved);
-                }
-            };
-            Storage<ItemVariant> staged = FabricItemStorage.asFabric(backing);
-
-            try (Transaction tx = Transaction.openOuter()) {
-                assertThat(staged.insert(DIAMOND.variant(), 80, tx)).isEqualTo(80);
-                assertThat(staged.insert(GOLD.variant(), 80, tx)).isEqualTo(20);
-                assertThat(staged.insert(DIAMOND.variant(), 1, tx)).isZero();
-                tx.commit();
-            }
-
-            assertThat(backing.amountOf(DIAMOND)).isEqualTo(80);
-            assertThat(backing.amountOf(GOLD)).isEqualTo(20);
         }
     }
 

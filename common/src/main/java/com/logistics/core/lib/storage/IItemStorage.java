@@ -53,13 +53,4 @@ public interface IItemStorage {
      * @return an iterable over the non-empty views in this storage
      */
     Iterable<IItemView> contents();
-
-    /**
-     * Whether free space is shared across all item types. Transactional adapters use this to avoid
-     * promising the same shared free space to several different resources in one transaction.
-     * Slotted or per-resource storages keep the default {@code false}.
-     */
-    default boolean sharesCapacityAcrossItems() {
-        return false;
-    }
 }

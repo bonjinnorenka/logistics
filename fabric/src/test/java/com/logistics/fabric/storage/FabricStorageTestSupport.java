@@ -58,7 +58,7 @@ final class FabricStorageTestSupport {
      * <p>Stateful on purpose — a fake that answers every simulation identically cannot show whether
      * the adapter accounts for what it has already staged in the current transaction.
      */
-    static class FakeItemStorage implements IItemStorage {
+    static final class FakeItemStorage implements IItemStorage {
 
         private final Map<IItemKey, Long> stored = new LinkedHashMap<>();
         private final long capacityPerKey;

@@ -47,18 +47,6 @@ public class PipeItemStorage implements IItemStorage {
      */
     @Override
     public long insert(IItemKey item, long maxAmount, boolean simulate) {
-        return insertInternal(item, maxAmount, simulate, true);
-    }
-
-    /**
-     * Insert items whose capacity and destination were already validated by a loader transaction.
-     * This must only be used while consuming a reservation made through {@link #reserveItems(long)}.
-     */
-    public long insertReserved(IItemKey item, long maxAmount) {
-        return insertInternal(item, maxAmount, false, false);
-    }
-
-    private long insertInternal(IItemKey item, long maxAmount, boolean simulate, boolean validateDestination) {
         if (maxAmount <= 0) return 0;
 
         ItemStack previewStack = item.toStack(1);
@@ -67,7 +55,7 @@ public class PipeItemStorage implements IItemStorage {
 
         // Only Basic's explicit external-input path uses destination backpressure. Other existing
         // capability users, notably Crafting Module autocrafter input, keep their previous rules.
-        if (validateDestination && pipe.usesExternalInputBackpressure()) {
+        if (pipe.usesExternalInputBackpressure()) {
             accepted = Math.min(accepted, pipe.getExternalInputRoutableAmount(previewStack, accepted));
             if (accepted <= 0) return 0;
         }
@@ -85,21 +73,6 @@ public class PipeItemStorage implements IItemStorage {
         }
 
         return accepted;
-    }
-
-    /** Identity of the shared capacity pool backing this storage (the pipe block entity). */
-    public Object capacityIdentity() {
-        return pipe;
-    }
-
-    /** Reserve shared pipe capacity for a transaction. */
-    public long reserveItems(long amount) {
-        return pipe.reserveExternalItems(amount);
-    }
-
-    /** Release or consume shared pipe capacity previously reserved for a transaction. */
-    public void releaseItems(long amount) {
-        pipe.releaseExternalItems(amount);
     }
 
     /**
@@ -127,11 +100,6 @@ public class PipeItemStorage implements IItemStorage {
     @Override
     public long extract(IItemKey item, long maxAmount, boolean simulate) {
         return 0; // Pipes do not expose extractable contents
-    }
-
-    @Override
-    public boolean sharesCapacityAcrossItems() {
-        return true;
     }
 
     @Override
