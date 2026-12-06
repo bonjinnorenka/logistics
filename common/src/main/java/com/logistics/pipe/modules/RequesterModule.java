@@ -19,6 +19,7 @@ import com.logistics.core.lib.pipe.TravelingItem;
 import com.logistics.pipe.block.entity.PipeBlockEntity;
 import com.logistics.pipe.network.NetworkRegistry;
 import com.logistics.pipe.ui.RequesterScreenHandler;
+import com.logistics.pipe.requester.OrderRequestResult;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -284,45 +285,33 @@ public class RequesterModule implements MenuModule, TickingModule, RoutingModule
      * how much is already ordered and only requests the shortfall to reach the slot target.
      * Do not consolidate the two — the distinct semantics are intentional.
      */
-    public void requestItem(PipeContext ctx, ItemStack stack, int amount) {
+    public OrderRequestResult requestItem(PipeContext ctx, ItemStack stack, int amount) {
         if (ctx.world().isClientSide()) {
-            return;
+            return OrderRequestResult.simple(OrderRequestResult.Status.UNKNOWN_FAILURE);
         }
-
         if (amount <= 0 || amount > MAX_REQUEST_AMOUNT) {
-            return;
+            return OrderRequestResult.simple(OrderRequestResult.Status.INVALID_AMOUNT);
         }
-
-        // TODO(Phase 11): Check and consume energy (5 RF per request)
 
         ILogisticsNetwork network = NetworkRegistry.getOrCreateNetwork(ctx.world(), ctx.pos());
         if (network == null) {
-            return;
+            return OrderRequestResult.simple(OrderRequestResult.Status.UNKNOWN_FAILURE);
         }
 
         IItemKey key = ItemStorageLookup.of(stack);
-
-        // Pre-validate: fail immediately only if there is no supply path at all for this item
-        // (no provider and no crafter). For craftable items we allow queuing even when
-        // ingredients are temporarily committed to other in-progress orders — the order will
-        // wait in the queue until the crafter has buffer space and ingredients are available.
         long available = network.getAvailableAmount(stack);
         String itemName = stack.getHoverName().getString();
         if (available == 0) {
-            // Nothing can produce this item
             NetDbg.out("[Requester @ {}] No supply found for {} (need={})", ctx.pos(), stack.getItem(), amount);
             sendOrderFailure(ctx, itemName, "not available in network");
-            return;
+            return OrderRequestResult.simple(OrderRequestResult.Status.NO_SUPPLY);
         }
         if (available != Long.MAX_VALUE && available < amount) {
-            // Directly stocked item with insufficient quantity (not craftable)
             sendOrderFailure(ctx, itemName, "only " + available + " available, need " + amount);
-            return;
+            return new OrderRequestResult(
+                    OrderRequestResult.Status.INSUFFICIENT_STOCK, null, available, List.of());
         }
 
-        // For craftable items, validate upfront that real stock + crafter output can cover
-        // the full requested amount. getMissingIngredients accounts for existing stock and
-        // asks the crafter only for the remainder, so this mirrors the dispatch logic exactly.
         if (available == Long.MAX_VALUE) {
             List<IItemKey> missing = network.getMissingIngredients(key, amount);
             if (!missing.isEmpty()) {
@@ -330,11 +319,36 @@ public class RequesterModule implements MenuModule, TickingModule, RoutingModule
                         .map(k -> k.toStack(1).getHoverName().getString())
                         .collect(Collectors.joining(", "));
                 sendOrderFailure(ctx, itemName, "missing ingredients: " + missingNames);
-                return;
+                return new OrderRequestResult(
+                        OrderRequestResult.Status.MISSING_INGREDIENTS, null, available,
+                        missingQuantities(network, key, amount, missing));
             }
         }
 
-        network.placeOrder(key, amount, ctx.pos(), FulfillmentMode.FULL);
+        if (!network.consumeEnergy(RF_PER_REQUEST)) {
+            sendOrderFailure(ctx, itemName, "insufficient energy");
+            return OrderRequestResult.simple(OrderRequestResult.Status.INSUFFICIENT_ENERGY);
+        }
+
+        java.util.UUID orderId = network.placeOrder(key, amount, ctx.pos(), FulfillmentMode.FULL);
+        return OrderRequestResult.accepted(orderId);
+    }
+
+    private List<OrderRequestResult.MissingItem> missingQuantities(
+            ILogisticsNetwork network, IItemKey key, int amount, List<IItemKey> fallback) {
+        if (network instanceof com.logistics.pipe.network.PipeNetwork pipeNetwork) {
+            var preview = pipeNetwork.previewCraft(key, amount);
+            List<OrderRequestResult.MissingItem> result = new ArrayList<>();
+            for (var line : preview.missingLines()) {
+                result.add(new OrderRequestResult.MissingItem(line.item().toStack(1), line.missing()));
+            }
+            if (!result.isEmpty()) return List.copyOf(result);
+        }
+        List<OrderRequestResult.MissingItem> result = new ArrayList<>();
+        for (IItemKey missing : fallback) {
+            result.add(new OrderRequestResult.MissingItem(missing.toStack(1), 1));
+        }
+        return List.copyOf(result);
     }
 
     /** Alerts nearby players that an order for {@code itemName} could not be filled, with the given reason. */

@@ -32,7 +32,12 @@ class SyncOrderMonitorPacketTest extends MinecraftTestEnvironment {
                         true,
                         1,
                         0,
-                        List.of(new ItemStack(Items.OAK_PLANKS)))));
+                        List.of(new ItemStack(Items.OAK_PLANKS)),
+                        "in_transit",
+                        1000,
+                        2000,
+                        3,
+                        4)));
 
         RegistryFriendlyByteBuf buf = new RegistryFriendlyByteBuf(Unpooled.buffer(), registries());
         SyncOrderMonitorPacket.CODEC.encode(buf, original);
@@ -56,6 +61,11 @@ class SyncOrderMonitorPacketTest extends MinecraftTestEnvironment {
         assertThat(decodedRow.remote()).isEqualTo(expectedRow.remote());
         assertThat(decodedRow.remoteArrived()).isEqualTo(expectedRow.remoteArrived());
         assertThat(decodedRow.remoteOutstanding()).isEqualTo(expectedRow.remoteOutstanding());
+        assertThat(decodedRow.state()).isEqualTo(expectedRow.state());
+        assertThat(decodedRow.createdAt()).isEqualTo(expectedRow.createdAt());
+        assertThat(decodedRow.updatedAt()).isEqualTo(expectedRow.updatedAt());
+        assertThat(decodedRow.failed()).isEqualTo(expectedRow.failed());
+        assertThat(decodedRow.interrupted()).isEqualTo(expectedRow.interrupted());
         assertThat(decodedRow.missing()).hasSize(1);
         assertThat(ItemStack.isSameItemSameComponents(decodedRow.missing().get(0), expectedRow.missing().get(0))).isTrue();
     }

@@ -96,6 +96,8 @@ public final class NeoForgeClientSetup {
 
     public static void register(IEventBus modBus) {
         NeoForgePacketRegistration.registerSyncRequesterInventoryHandler(NeoForgeClientSetup::handleSyncRequesterInventory);
+        NeoForgePacketRegistration.registerRequesterOrderResultHandler(com.logistics.pipe.screen.RequesterClientPackets::handleOrderResult);
+        NeoForgePacketRegistration.registerCraftPreviewResultHandler(com.logistics.pipe.screen.RequesterClientPackets::handlePreviewResult);
         NeoForgePacketRegistration.registerSyncGatewayScreenHandler(NeoForgeClientSetup::handleSyncGatewayScreen);
         NeoForgePacketRegistration.registerSyncOrderMonitorHandler(NeoForgeClientSetup::handleSyncOrderMonitor);
         NeoForgePacketRegistration.registerSyncFabricatorOutputsHandler(NeoForgeClientSetup::handleSyncFabricatorOutputs);
@@ -356,6 +358,8 @@ public final class NeoForgeClientSetup {
         var screen = ClientScreenCompat.currentScreen();
         if (screen instanceof com.logistics.pipe.screen.OrderMonitorScreen monitorScreen) {
             monitorScreen.applySync(packet);
+        } else {
+            com.logistics.pipe.screen.RequesterClientPackets.handleOrders(packet);
         }
     }
 

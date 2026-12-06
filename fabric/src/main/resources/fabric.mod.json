@@ -29,7 +29,8 @@
       "com.logistics.power.engine.magmatic.jei.MagmaticJeiPlugin",
       "com.logistics.power.engine.jei.EngineFuelJeiPlugin",
       "com.logistics.forestry.jei.ForestryJeiPlugin",
-      "com.logistics.core.lib.jei.SideTabsJeiPlugin"
+      "com.logistics.core.lib.jei.SideTabsJeiPlugin",
+      "com.logistics.pipe.screen.RequesterJeiPlugin"
     ],
     "jade": ["com.logistics.compat.jade.JadeLogisticsPlugin"]
   },

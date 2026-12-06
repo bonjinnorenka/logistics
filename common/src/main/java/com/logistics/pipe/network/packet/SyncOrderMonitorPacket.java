@@ -30,7 +30,12 @@ public record SyncOrderMonitorPacket(int containerId, BlockPos pos, boolean powe
             boolean remote,
             long remoteArrived,
             long remoteOutstanding,
-            List<ItemStack> missing) {}
+            List<ItemStack> missing,
+            String state,
+            long createdAt,
+            long updatedAt,
+            long failed,
+            long interrupted) {}
 
     public static final StreamCodec<RegistryFriendlyByteBuf, SyncOrderMonitorPacket> CODEC =
             StreamCodec.of(
@@ -56,6 +61,11 @@ public record SyncOrderMonitorPacket(int containerId, BlockPos pos, boolean powe
                             for (ItemStack missing : row.missing()) {
                                 ItemStack.OPTIONAL_STREAM_CODEC.encode(buf, missing);
                             }
+                            buf.writeUtf(row.state());
+                            buf.writeVarLong(row.createdAt());
+                            buf.writeVarLong(row.updatedAt());
+                            buf.writeVarLong(row.failed());
+                            buf.writeVarLong(row.interrupted());
                         }
                     },
                     buf -> {
@@ -82,8 +92,14 @@ public record SyncOrderMonitorPacket(int containerId, BlockPos pos, boolean powe
                             for (int j = 0; j < missingCount; j++) {
                                 missing.add(ItemStack.OPTIONAL_STREAM_CODEC.decode(buf));
                             }
+                            String state = buf.readUtf();
+                            long createdAt = buf.readVarLong();
+                            long updatedAt = buf.readVarLong();
+                            long failed = buf.readVarLong();
+                            long interrupted = buf.readVarLong();
                             rows.add(new Row(orderId, item, ordered, delivered, queued, inTransit,
-                                    reserved, source, requester, remote, remoteArrived, remoteOutstanding, missing));
+                                    reserved, source, requester, remote, remoteArrived, remoteOutstanding, missing,
+                                    state, createdAt, updatedAt, failed, interrupted));
                         }
                         return new SyncOrderMonitorPacket(containerId, pos, powered, rows);
                     });

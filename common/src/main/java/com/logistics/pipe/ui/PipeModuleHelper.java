@@ -90,6 +90,22 @@ public class PipeModuleHelper {
         }
     }
 
+    /** Execute an action with a module and return its result, or {@code fallback} when unavailable. */
+    public static <T extends Module, R> R withModule(
+        PipeBlockEntity pipeEntity,
+        Class<T> moduleClass,
+        @Nullable String stateKey,
+        java.util.function.BiFunction<PipeContext, T, R> action,
+        R fallback
+    ) {
+        if (pipeEntity == null) return fallback;
+        T module = getModule(pipeEntity, moduleClass, stateKey);
+        if (module == null) return fallback;
+        PipeContext ctx = pipeEntity.createContext();
+        if (stateKey != null) ctx = ctx.withModuleStateKey(module, stateKey);
+        return action.apply(ctx, module);
+    }
+
     @Nullable
     public static <T extends Module> T getModule(
         PipeBlockEntity pipeEntity,

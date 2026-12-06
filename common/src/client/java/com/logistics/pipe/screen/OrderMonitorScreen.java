@@ -86,7 +86,7 @@ public class OrderMonitorScreen extends AbstractContainerScreen<OrderMonitorScre
             if (i == selected) graphics.fill(4, y - 2, 239, y + 9, 0x553A688C);
             graphics.renderItem(row.item(), 6, y - 2);
             graphics.drawString(font, row.item().getHoverName(), 25, y, GatewayScreenStyle.TEXT, false);
-            graphics.drawString(font, row.delivered() + "/" + row.ordered() + " (-" + (row.ordered() - row.delivered()) + ")",
+            graphics.drawString(font, row.delivered() + "/" + row.ordered() + " (-" + (Math.max(0, row.ordered() - row.delivered() - row.failed() - row.interrupted())) + ")",
                     105, y, GatewayScreenStyle.MUTED, false);
             graphics.drawString(font, Component.translatable(stateKey(row)), 151, y,
                     GatewayScreenStyle.MUTED, false);
@@ -114,7 +114,7 @@ public class OrderMonitorScreen extends AbstractContainerScreen<OrderMonitorScre
         graphics.drawString(font, Component.translatable("gui.logistics.order_monitor.id",
                 row.orderId().substring(0, Math.min(8, row.orderId().length()))), 6, y, GatewayScreenStyle.TEXT, false);
         graphics.drawString(font, Component.translatable("gui.logistics.order_monitor.amounts",
-                row.ordered() - row.delivered(), row.queued(), row.reserved(), row.inTransit()),
+                Math.max(0, row.ordered() - row.delivered() - row.failed() - row.interrupted()), row.queued(), row.reserved(), row.inTransit()),
                 6, y + 11, GatewayScreenStyle.TEXT, false);
         graphics.drawString(font, Component.translatable("gui.logistics.order_monitor.source",
                 row.source().equals(net.minecraft.core.BlockPos.ZERO) ? "-" : row.source().toShortString()),
@@ -137,6 +137,7 @@ public class OrderMonitorScreen extends AbstractContainerScreen<OrderMonitorScre
     }
 
     private String stateKey(SyncOrderMonitorPacket.Row row) {
+        if ("unknown".equals(row.state())) return "gui.logistics.order_monitor.state.unknown";
         if (!row.missing().isEmpty()) return "gui.logistics.order_monitor.state.missing_ingredients";
         if (row.queued() > 0 && row.inTransit() > 0) return "gui.logistics.order_monitor.state.processing";
         if (row.inTransit() > 0) return "gui.logistics.order_monitor.state.in_transit";

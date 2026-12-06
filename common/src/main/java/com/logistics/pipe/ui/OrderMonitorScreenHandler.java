@@ -79,10 +79,14 @@ public class OrderMonitorScreenHandler extends AbstractContainerMenu {
         if (!due || !ServerNetworking.canSend(viewer, SyncOrderMonitorPacket.TYPE)) return;
         sinceSync = 0;
         syncSent = true;
-        ServerNetworking.send(viewer, snapshot());
+        ServerNetworking.send(viewer, snapshot(containerId, pos, pipe));
     }
 
-    private SyncOrderMonitorPacket snapshot() {
+    public static SyncOrderMonitorPacket snapshot(int containerId, BlockPos pos, @Nullable PipeBlockEntity pipe) {
+        return snapshot(containerId, pos, pipe, true);
+    }
+
+    public static SyncOrderMonitorPacket snapshot(int containerId, BlockPos pos, @Nullable PipeBlockEntity pipe, boolean includeMissing) {
         if (pipe == null || pipe.getLevel() == null) {
             return new SyncOrderMonitorPacket(containerId, pos, false, List.of());
         }
@@ -90,8 +94,10 @@ public class OrderMonitorScreenHandler extends AbstractContainerMenu {
         if (network == null) return new SyncOrderMonitorPacket(containerId, pos, false, List.of());
 
         List<SyncOrderMonitorPacket.Row> rows = new ArrayList<>();
-        for (OrderSnapshot order : network.snapshotOrders(MAX_ROWS)) {
-            boolean remote = isRemote(order);
+        for (OrderSnapshot order : (network instanceof com.logistics.pipe.network.PipeNetwork pipeNetwork
+                ? pipeNetwork.snapshotOrders(MAX_ROWS, includeMissing)
+                : network.snapshotOrders(MAX_ROWS))) {
+            boolean remote = isRemote(order, pipe);
             long remoteArrived = 0;
             long remoteOutstanding = 0;
             long pipeTransit = order.inTransit();
@@ -142,12 +148,17 @@ public class OrderMonitorScreenHandler extends AbstractContainerMenu {
                     remote,
                     remoteArrived,
                     remoteOutstanding,
-                    missing));
+                    missing,
+                    order.stateKey(),
+                    order.createdAt(),
+                    order.updatedAt(),
+                    order.failed(),
+                    order.interrupted()));
         }
         return new SyncOrderMonitorPacket(containerId, pos, network.isPowered(), List.copyOf(rows));
     }
 
-    private boolean isRemote(OrderSnapshot order) {
+    private static boolean isRemote(OrderSnapshot order, @Nullable PipeBlockEntity pipe) {
         if (pipe == null || pipe.getLevel() == null) return false;
         for (BlockPos provider : order.providers()) {
             if (pipe.getLevel().getBlockEntity(provider) instanceof EdgeGatewayBlockEntity) return true;

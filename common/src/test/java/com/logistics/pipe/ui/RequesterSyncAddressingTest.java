@@ -28,25 +28,26 @@ class RequesterSyncAddressingTest extends MinecraftTestEnvironment {
 
     private static SyncRequesterInventoryPacket syncFor(int containerId) {
         return new SyncRequesterInventoryPacket(
-                containerId, OTHER_PLAYERS_PIPE, List.of(new ItemStack(Items.DIAMOND, 7)), List.of(7L));
+                containerId, OTHER_PLAYERS_PIPE, 1, 0, 1, true,
+                List.of(new SyncRequesterInventoryPacket.Entry(new ItemStack(Items.DIAMOND), 7, false)), List.of());
     }
 
     @Test
     void appliesSyncAddressedToThisMenu() {
         RequesterScreenHandler menu = clientMenu(3);
 
-        assertThat(menu.applySync(syncFor(3))).isTrue();
+        assertThat(menu.applySync(syncFor(3))).isEqualTo(com.logistics.pipe.requester.RequesterInventorySyncState.Result.APPLIED);
         assertThat(menu.getPipePos()).isEqualTo(OTHER_PLAYERS_PIPE);
-        assertThat(menu.getAllItems()).hasSize(1);
+        assertThat(menu.syncState().entries()).hasSize(1);
     }
 
     @Test
     void ignoresSyncAddressedToAnotherMenu() {
         RequesterScreenHandler menu = clientMenu(4);
 
-        assertThat(menu.applySync(syncFor(3))).isFalse();
+        assertThat(menu.applySync(syncFor(3))).isEqualTo(com.logistics.pipe.requester.RequesterInventorySyncState.Result.STALE);
         assertThat(menu.getPipePos()).isEqualTo(BlockPos.ZERO);
-        assertThat(menu.getAllItems()).isEmpty();
+        assertThat(menu.syncState().entries()).isEmpty();
     }
 
     @Test

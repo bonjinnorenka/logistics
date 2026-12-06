@@ -146,4 +146,10 @@ public class NetworkIntegrationGameTest {
     public void testMidLineRequesterKeepsItsDeliveries(GameTestHelper context) {
         NetworkIntegrationGameTestBody.testMidLineRequesterKeepsItsDeliveries(context);
     }
+    /** External additions to a Provider inventory become visible after the scan cycle. */
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 140)
+    public void testProviderExternalInventoryIncreaseRefreshesSupply(GameTestHelper context) {
+        NetworkIntegrationGameTestBody.testProviderExternalInventoryIncreaseRefreshesSupply(context);
+    }
+
 }

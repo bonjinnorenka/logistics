@@ -1,11 +1,15 @@
 package com.logistics.pipe.ui;
 
 import com.logistics.LogisticsPipe;
-import com.logistics.pipe.block.entity.PipeBlockEntity;
-import com.logistics.pipe.network.packet.SyncRequesterInventoryPacket;
 import com.logistics.core.lib.platform.ServerNetworking;
+import com.logistics.pipe.block.entity.PipeBlockEntity;
+import com.logistics.pipe.network.NetworkRegistry;
+import com.logistics.pipe.network.packet.SyncOrderMonitorPacket;
+import com.logistics.pipe.network.packet.SyncRequesterInventoryPacket;
+import com.logistics.pipe.requester.RequesterInventorySyncState;
+import com.logistics.pipe.requester.RequesterItemEntry;
+import com.logistics.pipe.requester.RequesterItemIdentity;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.Container;
 import net.minecraft.world.entity.player.Inventory;
@@ -14,28 +18,40 @@ import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.item.ItemStack;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.List;
-import java.util.stream.Collectors;
+import java.util.Deque;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
-/**
- * Screen handler for the Requester GUI.
- * Provides access to network items for the client screen widgets.
- */
+/** Server-validated, revision-synchronized menu behind the modern requester screen. */
 public class RequesterScreenHandler extends AbstractContainerMenu {
-    public static final int ITEMS_PER_PAGE = 32; // 8×4 grid
+    private static final int SYNC_INTERVAL_TICKS = 30;
+    private static final int MAX_ORDER_RATE_PER_SECOND = 8;
 
-    private final RequestInventory requestInventory;
     private final PipeBlockEntity pipeEntity;
     @Nullable private final ServerPlayer viewer;
     @Nullable private final String targetModuleStateKey;
     private BlockPos pipePos;
-    private boolean initialSyncSent = false;
 
-    private List<ItemStack> filteredItems = new ArrayList<>();
-    private int currentPage = 0;
-    private String currentSearch = "";
+    private final RequesterInventorySyncState syncState = new RequesterInventorySyncState();
+    private final LinkedHashMap<RequesterItemIdentity, RequesterItemEntry> lastServerSnapshot = new LinkedHashMap<>();
+    private long serverRevision;
+    private int ticksSinceSync = SYNC_INTERVAL_TICKS;
+    private boolean forceFullSync = true;
+    private boolean initialSyncSent;
+    private int ticksSinceOrderSync;
+    private int orderSyncGeneration;
+    // Provider inventories are rescanned periodically rather than every tick; reusing the
+    // expensive sorted/component-aware snapshot for that scan window avoids duplicating the
+    // same work for every viewer of a large network.
+    private record CachedSupplySnapshot(long gameTime, LinkedHashMap<RequesterItemIdentity, RequesterItemEntry> snapshot) {}
+    private static final Map<java.util.UUID, CachedSupplySnapshot> SUPPLY_SNAPSHOT_CACHE = new java.util.HashMap<>();
+
+    private final Deque<Long> orderRequestTimes = new ArrayDeque<>();
+    private final Deque<Long> recentNonces = new ArrayDeque<>();
+    private long lastPreviewRequest;
+    private long lastRefreshRequest;
 
     public RequesterScreenHandler(int syncId, Container playerInventory) {
         super(LogisticsPipe.SCREEN.REQUESTER, syncId);
@@ -43,7 +59,6 @@ public class RequesterScreenHandler extends AbstractContainerMenu {
         this.viewer = null;
         this.targetModuleStateKey = null;
         this.pipePos = BlockPos.ZERO;
-        this.requestInventory = new RequestInventory(null);
     }
 
     public RequesterScreenHandler(int syncId, Container playerInventory, PipeBlockEntity pipeEntity) {
@@ -56,157 +71,182 @@ public class RequesterScreenHandler extends AbstractContainerMenu {
         this.pipeEntity = pipeEntity;
         this.viewer = viewerOf(playerInventory);
         this.targetModuleStateKey = targetModuleStateKey;
-        this.pipePos = pipeEntity.getBlockPos();
-        this.requestInventory = new RequestInventory(pipeEntity, targetModuleStateKey);
+        this.pipePos = pipeEntity == null ? BlockPos.ZERO : pipeEntity.getBlockPos();
     }
 
-    /**
-     * The single player a menu opened over {@code playerInventory} syncs to, or {@code null} when no
-     * server player owns it (client-side menus, synthetic containers). Requester contents are private
-     * to their viewer and must never reach the wider player list.
-     */
     @Nullable
-    static ServerPlayer viewerOf(Container playerInventory) {
+    public static ServerPlayer viewerOf(Container playerInventory) {
         return playerInventory instanceof Inventory inventory && inventory.player instanceof ServerPlayer serverPlayer
-                ? serverPlayer
-                : null;
+                ? serverPlayer : null;
     }
 
-    /**
-     * Get all available items from the network.
-     */
-    public List<ItemStack> getAllItems() {
-        return requestInventory.getAllItems();
-    }
+    public BlockPos getPipePos() { return pipePos; }
+    public void setPipePos(BlockPos pos) { this.pipePos = pos; }
+    @Nullable public PipeBlockEntity pipeEntity() { return pipeEntity; }
+    @Nullable public String targetModuleStateKey() { return targetModuleStateKey; }
+    public RequesterInventorySyncState syncState() { return syncState; }
 
-    /**
-     * Set available items (client-side only, called from packet receiver).
-     */
-    public void setAvailableItems(List<ItemStack> items, List<Long> amounts) {
-        requestInventory.setAllItems(items, amounts);
-    }
-
-    /**
-     * Get filtered items based on search text.
-     * Matches if all space-separated keywords are found in the item name (case-insensitive).
-     */
-    public List<ItemStack> getFilteredItems(String searchText) {
-        if (searchText == null || searchText.trim().isEmpty()) {
-            return getAllItems();
-        }
-
-        String[] keywords = searchText.toLowerCase().trim().split("\\s+");
-
-        return getAllItems().stream()
-                .filter(stack -> matchesSearch(stack, keywords))
-                .collect(Collectors.toList());
-    }
-
-    private boolean matchesSearch(ItemStack stack, String[] keywords) {
-        String itemName = stack.getHoverName().getString().toLowerCase();
-
-        for (String keyword : keywords) {
-            if (!itemName.contains(keyword)) {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    /**
-     * Get the available amount of a specific item in the network.
-     */
-    public long getAvailableAmount(ItemStack stack) {
-        return requestInventory.getAvailableAmount(stack);
-    }
-
-    /**
-     * Get the pipe's block position for network packet.
-     */
-    public BlockPos getPipePos() {
-        return pipePos;
-    }
-
-    /**
-     * Set the pipe's block position (client-side, from sync packet).
-     */
-    public void setPipePos(BlockPos pos) {
-        this.pipePos = pos;
-    }
-
-    /**
-     * Apply a sync payload to this menu (client-side). A payload addressed to a different menu is
-     * dropped, leaving this menu's pipe position and item list untouched.
-     *
-     * @return {@code true} when the payload was applied
-     */
-    public boolean applySync(SyncRequesterInventoryPacket packet) {
-        if (packet.containerId() != containerId) {
-            return false;
+    /** Apply one inventory sync payload on the client. */
+    public RequesterInventorySyncState.Result applySync(SyncRequesterInventoryPacket packet) {
+        if (packet.containerId() != containerId) return RequesterInventorySyncState.Result.STALE;
+        if (!pipePos.equals(BlockPos.ZERO) && !pipePos.equals(packet.pipePos())) {
+            return RequesterInventorySyncState.Result.STALE;
         }
         setPipePos(packet.pipePos());
-        setAvailableItems(packet.items(), packet.amounts());
+        return syncState.apply(packet);
+    }
+
+    public void forceFullSync() {
+        forceFullSync = true;
+        ticksSinceSync = SYNC_INTERVAL_TICKS;
+    }
+
+    public boolean allowRefreshRequest() {
+        long now = System.nanoTime();
+        if (now - lastRefreshRequest < 1_000_000_000L) return false;
+        lastRefreshRequest = now;
         return true;
     }
 
-    /**
-     * Refresh search results and reset to page 1.
-     */
-    public void refreshSearch(String query) {
-        this.currentSearch = query;
-        this.filteredItems = getFilteredItems(query);
-        this.filteredItems.sort(Comparator.comparing(
-                        (ItemStack stack) -> BuiltInRegistries.ITEM.getKey(stack.getItem()).toString())
-                .thenComparing(stack -> stack.getComponents().toString()));
-        this.currentPage = 0;
+    public void requestSyncSoon() {
+        ticksSinceSync = Math.max(ticksSinceSync, SYNC_INTERVAL_TICKS - 3);
     }
 
-    /**
-     * Get items for the current page (max 32 items).
-     */
-    public List<ItemStack> getCurrentPageItems() {
-        int startIndex = currentPage * ITEMS_PER_PAGE;
-        int endIndex = Math.min(startIndex + ITEMS_PER_PAGE, filteredItems.size());
-        if (startIndex >= filteredItems.size()) {
-            return new ArrayList<>();
+    /** Per-menu sliding-window rate limit plus nonce replay protection for manual orders. */
+    public boolean hasSeenOrderNonce(long nonce) {
+        return recentNonces.contains(nonce);
+    }
+
+    public boolean allowOrderRequest(long nonce) {
+        if (recentNonces.contains(nonce)) return false;
+        long now = System.nanoTime();
+        while (!orderRequestTimes.isEmpty() && now - orderRequestTimes.peekFirst() > 1_000_000_000L) {
+            orderRequestTimes.removeFirst();
         }
-        return filteredItems.subList(startIndex, endIndex);
+        if (orderRequestTimes.size() >= MAX_ORDER_RATE_PER_SECOND) return false;
+        orderRequestTimes.addLast(now);
+        recentNonces.addLast(nonce);
+        while (recentNonces.size() > 64) recentNonces.removeFirst();
+        return true;
     }
 
-    /**
-     * Get total number of pages based on filtered items.
-     */
-    public int getTotalPages() {
-        if (filteredItems.isEmpty()) {
-            return 0;
+    public boolean allowPreviewRequest() {
+        long now = System.nanoTime();
+        if (now - lastPreviewRequest < 250_000_000L) return false;
+        lastPreviewRequest = now;
+        return true;
+    }
+
+    @Override
+    public void broadcastChanges() {
+        super.broadcastChanges();
+        if (pipeEntity == null || viewer == null || pipeEntity.getLevel() == null || pipeEntity.getLevel().isClientSide()) return;
+        if (++ticksSinceSync >= SYNC_INTERVAL_TICKS) {
+            ticksSinceSync = 0;
+            sendInventorySync();
         }
-        return (int) Math.ceil(filteredItems.size() / (double) ITEMS_PER_PAGE);
-    }
-
-    /**
-     * Navigate to next page.
-     */
-    public void nextPage() {
-        if (currentPage < getTotalPages() - 1) {
-            currentPage++;
-        }
-    }
-
-    /**
-     * Navigate to previous page.
-     */
-    public void previousPage() {
-        if (currentPage > 0) {
-            currentPage--;
+        if (!initialSyncSent || ++ticksSinceOrderSync >= SYNC_INTERVAL_TICKS) {
+            ticksSinceOrderSync = 0;
+            initialSyncSent = true;
+            if (ServerNetworking.canSend(viewer, SyncOrderMonitorPacket.TYPE)) {
+                boolean includeMissing = orderSyncGeneration++ % 5 == 0;
+                ServerNetworking.send(viewer, OrderMonitorScreenHandler.snapshot(containerId, pipePos, pipeEntity, includeMissing));
+            }
         }
     }
 
-    /**
-     * Get current page number (0-based).
-     */
-    public int getCurrentPage() {
-        return currentPage;
+    private void sendInventorySync() {
+        if (!ServerNetworking.canSend(viewer, SyncRequesterInventoryPacket.TYPE)) return;
+        LinkedHashMap<RequesterItemIdentity, RequesterItemEntry> current = serverSnapshot();
+        if (!forceFullSync && sameSnapshot(lastServerSnapshot, current)) return;
+        serverRevision++;
+        boolean full = forceFullSync;
+        ArrayList<SyncRequesterInventoryPacket.Entry> updates = new ArrayList<>();
+        ArrayList<ItemStack> removed = new ArrayList<>();
+        if (!full) {
+            for (RequesterItemEntry entry : current.values()) {
+                RequesterItemEntry old = lastServerSnapshot.get(entry.identity());
+                if (old == null || old.stock() != entry.stock() || old.craftable() != entry.craftable()) {
+                    updates.add(new SyncRequesterInventoryPacket.Entry(entry.item(), entry.stock(), entry.craftable()));
+                }
+            }
+            for (RequesterItemEntry old : lastServerSnapshot.values()) {
+                if (!current.containsKey(old.identity())) removed.add(old.item());
+            }
+            if (updates.size() + removed.size() > SyncRequesterInventoryPacket.MAX_CHUNK_ENTRIES) full = true;
+        }
+        if (full) {
+            ArrayList<SyncRequesterInventoryPacket.Entry> all = new ArrayList<>();
+            for (RequesterItemEntry entry : current.values()) {
+                all.add(new SyncRequesterInventoryPacket.Entry(entry.item(), entry.stock(), entry.craftable()));
+            }
+            int chunks = Math.max(1, (all.size() + SyncRequesterInventoryPacket.MAX_CHUNK_ENTRIES - 1)
+                    / SyncRequesterInventoryPacket.MAX_CHUNK_ENTRIES);
+            for (int chunk = 0; chunk < chunks; chunk++) {
+                int from = chunk * SyncRequesterInventoryPacket.MAX_CHUNK_ENTRIES;
+                int to = Math.min(all.size(), from + SyncRequesterInventoryPacket.MAX_CHUNK_ENTRIES);
+                ServerNetworking.send(viewer, new SyncRequesterInventoryPacket(
+                        containerId, pipePos, serverRevision, chunk, chunks, true,
+                        all.isEmpty() ? java.util.List.of() : all.subList(from, to), java.util.List.of()));
+            }
+        } else {
+            ServerNetworking.send(viewer, new SyncRequesterInventoryPacket(
+                    containerId, pipePos, serverRevision, 0, 1, false, updates, removed));
+        }
+        lastServerSnapshot.clear();
+        lastServerSnapshot.putAll(current);
+        forceFullSync = false;
+    }
+
+
+    public void invalidateSupplySnapshotCache() {
+        var network = NetworkRegistry.getOrCreateNetwork(pipeEntity.getLevel(), pipePos);
+        if (network instanceof com.logistics.pipe.network.PipeNetwork pipeNetwork) {
+            SUPPLY_SNAPSHOT_CACHE.remove(pipeNetwork.getId());
+        }
+    }
+
+    private LinkedHashMap<RequesterItemIdentity, RequesterItemEntry> serverSnapshot() {
+        LinkedHashMap<RequesterItemIdentity, RequesterItemEntry> result = new LinkedHashMap<>();
+        var network = NetworkRegistry.getOrCreateNetwork(pipeEntity.getLevel(), pipePos);
+        if (network == null) return result;
+        if (network instanceof com.logistics.pipe.network.PipeNetwork pipeNetwork) {
+            long gameTime = pipeEntity.getLevel().getGameTime();
+            CachedSupplySnapshot cached = SUPPLY_SNAPSHOT_CACHE.get(pipeNetwork.getId());
+            if (cached != null && gameTime - cached.gameTime() < 6) {
+                return new LinkedHashMap<>(cached.snapshot());
+            }
+            result = buildServerSnapshot(network);
+            if (SUPPLY_SNAPSHOT_CACHE.size() >= 64) SUPPLY_SNAPSHOT_CACHE.clear();
+            SUPPLY_SNAPSHOT_CACHE.put(pipeNetwork.getId(), new CachedSupplySnapshot(gameTime, new LinkedHashMap<>(result)));
+            return result;
+        }
+        return buildServerSnapshot(network);
+    }
+
+    private LinkedHashMap<RequesterItemIdentity, RequesterItemEntry> buildServerSnapshot(
+            com.logistics.core.lib.network.ILogisticsNetwork network) {
+        LinkedHashMap<RequesterItemIdentity, RequesterItemEntry> result = new LinkedHashMap<>();
+        // The client owns user-selected sorting; server-side ordering only duplicated an
+        // expensive O(n log n) scan for every large network snapshot.
+        for (var entry : network.getSupplyCapabilities().entrySet()) {
+            ItemStack stack = entry.getKey().toStack(1);
+            result.put(RequesterItemIdentity.of(stack), new RequesterItemEntry(
+                    stack, entry.getValue().stock(), entry.getValue().craftable()));
+        }
+        return result;
+    }
+
+    private boolean sameSnapshot(
+            LinkedHashMap<RequesterItemIdentity, RequesterItemEntry> a,
+            LinkedHashMap<RequesterItemIdentity, RequesterItemEntry> b) {
+        if (a.size() != b.size()) return false;
+        for (var entry : a.entrySet()) {
+            RequesterItemEntry other = b.get(entry.getKey());
+            if (other == null || other.stock() != entry.getValue().stock()
+                    || other.craftable() != entry.getValue().craftable()) return false;
+        }
+        return true;
     }
 
     @Override
@@ -217,24 +257,5 @@ public class RequesterScreenHandler extends AbstractContainerMenu {
     @Override
     public ItemStack quickMoveStack(Player player, int slot) {
         return ItemStack.EMPTY;
-    }
-
-    @Override
-    public void broadcastChanges() {
-        super.broadcastChanges();
-
-        // Send initial sync on first broadcast, to the viewer only
-        if (!initialSyncSent && pipeEntity != null && viewer != null && !pipeEntity.getLevel().isClientSide()
-                && ServerNetworking.canSend(viewer, SyncRequesterInventoryPacket.TYPE)) {
-            var itemsAndAmounts = requestInventory.getAllItemsWithAmounts();
-            ServerNetworking.send(viewer, new SyncRequesterInventoryPacket(
-                    containerId,
-                    pipeEntity.getBlockPos(),
-                    itemsAndAmounts.items(),
-                    itemsAndAmounts.amounts()
-            ));
-
-            initialSyncSent = true;
-        }
     }
 }

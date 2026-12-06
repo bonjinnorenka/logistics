@@ -1,34 +1,41 @@
 package com.logistics.pipe.network.packet;
 
 import com.logistics.LogisticsPipe;
-import com.logistics.pipe.block.entity.PipeBlockEntity;
 import com.logistics.pipe.modules.RequesterModule;
+import com.logistics.pipe.requester.OrderRequestResult;
 import com.logistics.pipe.ui.PipeModuleHelper;
+import com.logistics.pipe.ui.RequesterScreenHandler;
+import com.logistics.core.lib.platform.ServerNetworking;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.RegistryFriendlyByteBuf;
-import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
 
-/**
- * Packet sent from client to server to request an item from the network.
- */
-public record RequestItemPacket(BlockPos pipePos, ItemStack stack, int amount)
+import java.util.List;
+
+/** Client-to-server requester order packet, bound to the currently open menu. */
+public record RequestItemPacket(BlockPos pipePos, ItemStack stack, int amount, int containerId, long nonce)
         implements CustomPacketPayload {
+
+    public RequestItemPacket(BlockPos pipePos, ItemStack stack, int amount) {
+        this(pipePos, stack, amount, -1, 0);
+    }
 
     public static final CustomPacketPayload.Type<RequestItemPacket> TYPE =
             new CustomPacketPayload.Type<>(LogisticsPipe.resource("request_item").toIdentifier());
 
-    public static final StreamCodec<RegistryFriendlyByteBuf, RequestItemPacket> CODEC = StreamCodec.composite(
-            BlockPos.STREAM_CODEC,
-            RequestItemPacket::pipePos,
-            ItemStack.STREAM_CODEC,
-            RequestItemPacket::stack,
-            ByteBufCodecs.INT,
-            RequestItemPacket::amount,
-            RequestItemPacket::new);
+    public static final StreamCodec<RegistryFriendlyByteBuf, RequestItemPacket> CODEC = StreamCodec.of(
+            (buf, packet) -> {
+                buf.writeBlockPos(packet.pipePos());
+                ItemStack.OPTIONAL_STREAM_CODEC.encode(buf, packet.stack());
+                buf.writeInt(packet.amount());
+                buf.writeVarInt(packet.containerId());
+                buf.writeVarLong(packet.nonce());
+            },
+            buf -> new RequestItemPacket(buf.readBlockPos(), ItemStack.OPTIONAL_STREAM_CODEC.decode(buf),
+                    buf.readInt(), buf.readVarInt(), buf.readVarLong()));
 
     @Override
     public Type<? extends CustomPacketPayload> type() {
@@ -36,11 +43,25 @@ public record RequestItemPacket(BlockPos pipePos, ItemStack stack, int amount)
     }
 
     public void handle(ServerPlayer player) {
-        PacketValidation.ifPlayerCanReach(player, pipePos(), this::requestItem);
-    }
-
-    private void requestItem(PipeBlockEntity pipeEntity) {
-        PipeModuleHelper.withModule(pipeEntity, RequesterModule.class,
-                (ctx, module) -> module.requestItem(ctx, stack(), amount()));
+        // Compatibility form (containerId -1) is intentionally rejected: every real request must be
+        // tied to the open menu so one player cannot target another player's or pipe's menu.
+        RequesterScreenHandler menu = RequesterPacketSecurity.validateMenu(player, containerId, pipePos);
+        if (menu == null) return;
+        if (!menu.allowOrderRequest(nonce)) {
+            OrderRequestResult rejected = OrderRequestResult.simple(
+                    menu.hasSeenOrderNonce(nonce) ? OrderRequestResult.Status.DUPLICATE_REQUEST : OrderRequestResult.Status.RATE_LIMITED);
+            ServerNetworking.send(player, new RequesterOrderResultPacket(
+                    containerId, pipePos, nonce,
+                    List.of(RequesterPacketMapping.toLineResult(stack, amount, rejected))));
+            return;
+        }
+        OrderRequestResult result = PipeModuleHelper.withModule(
+                menu.pipeEntity(), RequesterModule.class, menu.targetModuleStateKey(),
+                (ctx, module) -> module.requestItem(ctx, stack, amount),
+                OrderRequestResult.simple(OrderRequestResult.Status.INVALID_REQUESTER));
+        ServerNetworking.send(player, new RequesterOrderResultPacket(
+                containerId, pipePos, nonce,
+                List.of(RequesterPacketMapping.toLineResult(stack, amount, result))));
+        menu.requestSyncSoon();
     }
 }
