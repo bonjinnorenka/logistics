@@ -841,6 +841,11 @@ public class NetworkController implements PlanningView {
         return orderQueue.containsKey(orderId);
     }
 
+    /** {@code true} while the order is either queued or has dispatched items in flight. */
+    public boolean hasActiveOrder(UUID orderId) {
+        return orderQueue.containsKey(orderId) || inTransitOrders.containsKey(orderId);
+    }
+
     /** {@code true} while provider stock is still reserved for this order/delivery id. */
     public boolean hasActiveReservation(UUID orderId) {
         return reservationManager.hasActiveReservationForOrder(orderId);
