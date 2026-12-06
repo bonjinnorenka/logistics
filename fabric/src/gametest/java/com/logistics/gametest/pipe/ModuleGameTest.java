@@ -178,4 +178,10 @@ public class ModuleGameTest {
     public void testChassisDropsModulesOnNonPlayerBreak(GameTestHelper context) {
         ModuleGameTestBody.testChassisDropsModulesOnNonPlayerBreak(context);
     }
+    /** Supplier replenishment must use upstream stock, never the inventory being stocked. */
+    @GameTest(maxTicks = 320)
+    public void testSupplierDoesNotReplenishFromItsOwnInventory(GameTestHelper context) {
+        ModuleGameTestBody.testSupplierDoesNotReplenishFromItsOwnInventory(context);
+    }
+
 }

@@ -17,6 +17,7 @@ import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 @PrefixGameTestTemplate(false)
 public final class ModuleGameTestRegistration {
 
+
     private ModuleGameTestRegistration() {}
 
     /**

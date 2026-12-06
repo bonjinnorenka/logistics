@@ -18,6 +18,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -40,22 +41,30 @@ class ProviderModuleDispatchDrainTest extends MinecraftTestEnvironment {
 
     private static final BlockPos PIPE_POS = BlockPos.ZERO;
     private static final BlockPos CHEST_POS = PIPE_POS.relative(Direction.NORTH);
+    private static final BlockPos UPSTREAM_POS = PIPE_POS.relative(Direction.SOUTH);
     private static final BlockPos REQUESTER_A = new BlockPos(10, 1, 0);
     private static final BlockPos REQUESTER_B = new BlockPos(20, 1, 0);
     private static final UUID DELIVERY_A = UUID.randomUUID();
     private static final UUID DELIVERY_B = UUID.randomUUID();
 
     private SimpleContainer chest;
+    private SimpleContainer upstream;
     private FakePipeAccess access;
     private PipeContext ctx;
 
     @BeforeEach
     void setUp() {
         chest = new SimpleContainer(27);
-        ItemStorageLookup.register((world, pos, dir) ->
-                CHEST_POS.equals(pos) ? new ContainerItemStorage(chest) : null);
+        upstream = new SimpleContainer(27);
+        ItemStorageLookup.register((world, pos, dir) -> {
+            if (CHEST_POS.equals(pos)) return new ContainerItemStorage(chest);
+            if (UPSTREAM_POS.equals(pos)) return new ContainerItemStorage(upstream);
+            return null;
+        });
 
-        access = new FakePipeAccess().setConnection(Direction.NORTH, PipeConnection.Type.INVENTORY);
+        access = new FakePipeAccess()
+                .setConnection(Direction.NORTH, PipeConnection.Type.INVENTORY)
+                .setConnection(Direction.SOUTH, PipeConnection.Type.INVENTORY);
         ctx = new PipeContext(null, PIPE_POS, null, access);
     }
 
@@ -147,4 +156,44 @@ class ProviderModuleDispatchDrainTest extends MinecraftTestEnvironment {
         assertThat(shipped.get(0).getStack().getItem()).isEqualTo(Items.DIAMOND);
         assertThat(chest.countItem(Items.EMERALD)).isEqualTo(64);
     }
+    @Test
+    @DisplayName("forbidden source metadata skips the cache without resolving the requester")
+    void forbiddenSourceMetadataSkipsCacheAndExtractsUpstreamWithoutRequesterBlockEntity() {
+        chest.setItem(0, new ItemStack(Items.DIAMOND, 64));
+        upstream.setItem(0, new ItemStack(Items.DIAMOND, 64));
+
+        ProviderModule provider = providerMkII();
+        ProviderDispatchQueue queue = new ProviderDispatchQueue();
+        queue.enqueue("minecraft:diamond", null, 16, REQUESTER_A, DELIVERY_A, Set.of(CHEST_POS));
+        seedQueue(provider, queue);
+
+        provider.processDispatchQueue(ctx);
+
+        List<TravelingItem> shipped = access.getInjectedItems();
+        assertThat(shipped).hasSize(1);
+        assertThat(shipped.get(0).getStack().getCount()).isEqualTo(16);
+        assertThat(chest.countItem(Items.DIAMOND))
+                .as("the replenished cache must not be used as its own source")
+                .isEqualTo(64);
+        assertThat(upstream.countItem(Items.DIAMOND)).isEqualTo(48);
+    }
+
+    @Test
+    @DisplayName("unrestricted queue entries may still use the cache inventory")
+    void unrestrictedQueueEntryCanUseCacheInventory() {
+        chest.setItem(0, new ItemStack(Items.DIAMOND, 64));
+        upstream.setItem(0, new ItemStack(Items.DIAMOND, 64));
+
+        ProviderModule provider = providerMkII();
+        ProviderDispatchQueue queue = new ProviderDispatchQueue();
+        queue.enqueue("minecraft:diamond", 16, REQUESTER_A, DELIVERY_A);
+        seedQueue(provider, queue);
+
+        provider.processDispatchQueue(ctx);
+
+        assertThat(access.getInjectedItems()).hasSize(1);
+        assertThat(chest.countItem(Items.DIAMOND)).isEqualTo(48);
+        assertThat(upstream.countItem(Items.DIAMOND)).isEqualTo(64);
+    }
+
 }

@@ -11,6 +11,7 @@ import com.logistics.pipe.block.entity.PipeBlockEntity;
 import com.logistics.core.lib.pipe.Module;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import com.logistics.core.lib.storage.IItemKey;
 import com.logistics.core.lib.storage.IItemStorage;
@@ -109,13 +110,19 @@ public class MinecraftWorldView implements IWorldView {
 
     @Override
     public long dispatch(BlockPos provider, BlockPos requester, IItemKey item, long amount, UUID deliveryId) {
+        return dispatch(provider, requester, item, amount, deliveryId, Set.of());
+    }
+
+    @Override
+    public long dispatch(BlockPos provider, BlockPos requester, IItemKey item, long amount, UUID deliveryId,
+            Set<BlockPos> forbiddenSourceInventories) {
         if (!(level.getBlockEntity(provider) instanceof PipeBlockEntity pipeEntity)) return 0;
         BlockState state = level.getBlockState(provider);
         if (!(state.getBlock() instanceof PipeBlock pipeBlock)) return 0;
 
         ItemPipe pipe = pipeBlock.getPipe();
         PipeContext ctx = pipeEntity.createContext();
-        return pipe.dispatch(ctx, requester, item, amount, deliveryId);
+        return pipe.dispatch(ctx, requester, item, amount, deliveryId, forbiddenSourceInventories);
     }
 
     @Override
