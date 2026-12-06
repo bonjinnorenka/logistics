@@ -4,6 +4,9 @@ import com.logistics.LogisticsConfigHost;
 import com.logistics.LogisticsMod;
 import com.logistics.LogisticsPipe;
 
+import com.logistics.pipe.ChassisPipe;
+import com.logistics.pipe.ItemPipe;
+import com.logistics.pipe.block.PipeBlock;
 import com.logistics.pipe.block.entity.PipeBlockEntity;
 import com.logistics.LogisticsPipe;
 import com.logistics.core.lib.network.ILogisticsNetwork;
@@ -45,10 +48,12 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -311,10 +316,11 @@ public class ProviderModule implements Module, TickingModule, DispatchableModule
             // Price the dispatch before committing to it: a simulated pass reports what a real
             // extraction would yield without touching the source, so an unpowered network stalls
             // with the items still in the machine instead of draining it a stack per cycle.
-            Extraction planned = extractFromNeighbors(ctx, item, toExtract, mode, true);
+            Set<BlockPos> requesterInventoryPositions = supplierInventoryPositionsAround(ctx, head.requester());
+            Extraction planned = extractFromNeighbors(ctx, item, toExtract, mode, true, requesterInventoryPositions);
             if (planned.amount() > 0 && !ctx.consumeEnergy(RF_PER_ITEM * planned.amount())) break;
 
-            Extraction extraction = extractFromNeighbors(ctx, item, toExtract, mode, false);
+            Extraction extraction = extractFromNeighbors(ctx, item, toExtract, mode, false, requesterInventoryPositions);
 
             if (extraction.amount() > 0) {
                 long extracted = extraction.amount();
@@ -393,9 +399,15 @@ public class ProviderModule implements Module, TickingModule, DispatchableModule
      * complete the dispatch.
      */
     private Extraction extractFromNeighbors(
-            PipeContext ctx, IItemKey item, long toExtract, ProviderMode mode, boolean simulate) {
+            PipeContext ctx,
+            IItemKey item,
+            long toExtract,
+            ProviderMode mode,
+            boolean simulate,
+            Set<BlockPos> excludedSourceInventories) {
         for (Direction direction : ctx.getInventoryConnections()) {
             BlockPos targetPos = ctx.pos().relative(direction);
+            if (excludedSourceInventories.contains(targetPos)) continue;
             IItemStorage storage = ItemStorageLookup.find(ctx.world(), targetPos, direction.getOpposite());
             if (storage == null) continue;
 
@@ -536,6 +548,48 @@ public class ProviderModule implements Module, TickingModule, DispatchableModule
     // ==================== Inventory Scanning ====================
 
     /**
+     * Inventories any Supplier modules on the pipe at {@code pipePos} are currently stocking.
+     * A Provider never uses one as the source for that pipe's own order: extracting there and
+     * delivering back would circulate the destination stock rather than replenish it. Other
+     * inventories merely adjacent to the same pipe remain eligible.
+     */
+    private static Set<BlockPos> supplierInventoryPositionsAround(PipeContext ctx, BlockPos pipePos) {
+        if (ctx.world() == null
+                || !(ctx.world().getBlockEntity(pipePos) instanceof PipeBlockEntity pipeEntity)
+                || !(pipeEntity.getBlockState().getBlock() instanceof PipeBlock pipeBlock)) {
+            return Set.of();
+        }
+
+        ItemPipe pipe = pipeBlock.getPipe();
+        PipeContext requesterCtx = pipeEntity.createContext();
+        Set<BlockPos> positions = new HashSet<>();
+        if (pipe instanceof ChassisPipe chassis) {
+            RegistryOps<Tag> ops = ctx.world().registryAccess().createSerializationContext(NbtOps.INSTANCE);
+            for (int slot = 0; slot < chassis.getMaxSlots(); slot++) {
+                ChassisPipe.loadSlot(requesterCtx, slot, ops).ifPresent(entry -> {
+                    if (entry.module() instanceof SupplierModule supplier) {
+                        addSupplierTarget(positions, pipePos, supplier, entry.scopedContext(requesterCtx));
+                    }
+                });
+            }
+        } else {
+            SupplierModule supplier = pipe.getModule(SupplierModule.class, pipeEntity);
+            if (supplier != null) {
+                addSupplierTarget(positions, pipePos, supplier, requesterCtx);
+            }
+        }
+        return positions;
+    }
+
+    private static void addSupplierTarget(
+            Set<BlockPos> positions, BlockPos pipePos, SupplierModule supplier, PipeContext supplierCtx) {
+        Direction direction = supplier.getSupplierDirection(supplierCtx);
+        if (direction != null) {
+            positions.add(pipePos.relative(direction));
+        }
+    }
+
+    /**
      * Scan all adjacent inventories and register available supply with the network.
      */
     private void scanAndUpdateSupply(PipeContext ctx) {
@@ -549,22 +603,27 @@ public class ProviderModule implements Module, TickingModule, DispatchableModule
         }
 
         ProviderMode mode = getMode(ctx);
-        Map<ItemStack, Long> availableItems = aggregateInventoryItems(ctx, inventoryFaces, mode);
-        network.registerSupply(ctx.pos(), toKeyMap(availableItems), SUPPLY_PRIORITY);
+        InventoryScan scan = aggregateInventoryItems(ctx, inventoryFaces, mode);
+        network.registerSupply(ctx.pos(), toKeyMap(scan.availableItems()), SUPPLY_PRIORITY, scan.sourceInventories());
 
-        if (!availableItems.isEmpty() && NetDbg.isEnabled()) {
-            long totalItems = availableItems.values().stream().mapToLong(Long::longValue).sum();
+        if (!scan.availableItems().isEmpty() && NetDbg.isEnabled()) {
+            long totalItems = scan.availableItems().values().stream().mapToLong(Long::longValue).sum();
             NetDbg.out("[Provider @ {}] Mode {} - Updated supply: {} item types, {} total",
-                    ctx.pos(), mode, availableItems.size(), totalItems);
+                    ctx.pos(), mode, scan.availableItems().size(), totalItems);
         }
     }
 
-    private Map<ItemStack, Long> aggregateInventoryItems(PipeContext ctx, List<Direction> inventoryFaces, ProviderMode mode) {
+    private record InventoryScan(
+            Map<ItemStack, Long> availableItems,
+            Map<IItemKey, Set<BlockPos>> sourceInventories) {}
+
+    private InventoryScan aggregateInventoryItems(PipeContext ctx, List<Direction> inventoryFaces, ProviderMode mode) {
         Map<IItemKey, ItemStack> keyToStack = new HashMap<>();
         Map<IItemKey, Long> keyAmounts = new HashMap<>();
+        Map<IItemKey, Set<BlockPos>> sourceInventories = new HashMap<>();
 
         for (Direction direction : inventoryFaces) {
-            scanInventoryAtDirection(ctx, direction, mode, keyToStack, keyAmounts);
+            scanInventoryAtDirection(ctx, direction, mode, keyToStack, keyAmounts, sourceInventories);
         }
 
         // Subtract items already committed to queued dispatch entries so the supply table
@@ -587,17 +646,26 @@ public class ProviderModule implements Module, TickingModule, DispatchableModule
         for (Map.Entry<IItemKey, Long> entry : keyAmounts.entrySet()) {
             result.put(keyToStack.get(entry.getKey()), entry.getValue());
         }
-        return result;
+        return new InventoryScan(result, sourceInventories);
     }
 
     private void scanInventoryAtDirection(
             PipeContext ctx, Direction direction, ProviderMode mode,
-            Map<IItemKey, ItemStack> keyToStack, Map<IItemKey, Long> keyAmounts) {
+            Map<IItemKey, ItemStack> keyToStack,
+            Map<IItemKey, Long> keyAmounts,
+            Map<IItemKey, Set<BlockPos>> sourceInventories) {
 
         BlockPos targetPos = ctx.pos().relative(direction);
         IItemStorage storage = ItemStorageLookup.find(ctx.world(), targetPos, direction.getOpposite());
         if (storage == null) return;
+
+        Map<IItemKey, Long> before = new HashMap<>(keyAmounts);
         scanStorage(ctx, storage, mode, keyToStack, keyAmounts);
+        for (Map.Entry<IItemKey, Long> entry : keyAmounts.entrySet()) {
+            if (entry.getValue() > before.getOrDefault(entry.getKey(), 0L)) {
+                sourceInventories.computeIfAbsent(entry.getKey(), key -> new HashSet<>()).add(targetPos);
+            }
+        }
     }
 
     /** Advertise what {@code storage} offers under {@code mode}, merged into the running totals. */
