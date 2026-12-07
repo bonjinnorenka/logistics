@@ -11,7 +11,7 @@ public final class PipeRestartPersistenceGameTestRegistration {
     private PipeRestartPersistenceGameTestRegistration() {}
 
     /** Opt-in two-process normal-stop/restart persistence harness. */
-    @GameTest(template = "empty", batch = "piperestart", timeoutTicks = 130)
+    @GameTest(template = "empty", batch = "piperestart", timeoutTicks = 500)
     public static void testCargoSurvivesActualServerRestart(GameTestHelper context) {
         PipeRestartPersistenceGameTestBody.testCargoSurvivesActualServerRestart(context);
     }

@@ -19,7 +19,7 @@ import net.minecraft.world.phys.AABB;
  * same world and requires the cargo to finish exactly once. Without the env var the test is inert.
  */
 public final class PipeRestartPersistenceGameTestBody {
-    private static final BlockPos LANE_ORIGIN = new BlockPos(1023, 80, 1024);
+    private static final BlockPos LANE_ORIGIN = new BlockPos(1023, 80, 1025);
     private static final int CARGO_ITEMS = 5;
 
     private PipeRestartPersistenceGameTestBody() {}
@@ -58,41 +58,77 @@ public final class PipeRestartPersistenceGameTestBody {
             return;
         }
 
-        context.runAfterDelay(100, () -> {
-            int delivered = 0;
-            ChestBlockEntity chest = (ChestBlockEntity) level.getBlockEntity(chestPos);
-            if (chest != null) {
-                for (int slot = 0; slot < chest.getContainerSize(); slot++) {
-                    ItemStack stack = chest.getItem(slot);
-                    if (stack.is(Items.DIAMOND)) delivered += stack.getCount();
-                }
+        boolean[] ticking = {false};
+        int[] tickingTicks = {0};
+        context.onEachTick(() -> {
+            if (laneEntityTicking(level)) {
+                ticking[0] = true;
+                tickingTicks[0]++;
             }
-            int inTransitItems = 0;
-            int inTransitObjects = 0;
-            for (BlockPos pos : new BlockPos[] {pipe1, pipe2, pipe3}) {
-                PipeBlockEntity pipe = (PipeBlockEntity) level.getBlockEntity(pos);
-                if (pipe != null) {
-                    inTransitObjects += pipe.getTravelingItems().size();
-                    for (TravelingItem item : pipe.getTravelingItems()) {
-                        inTransitItems += item.getStack().getCount();
-                    }
-                }
+            if (tickingTicks[0] == 80) {
+                verifyRestartedCargo(context, level, pipe1, pipe2, pipe3, chestPos);
             }
-            AABB laneBox = new AABB(
-                    LANE_ORIGIN.getX() - 2, LANE_ORIGIN.getY() - 2, LANE_ORIGIN.getZ() - 2,
-                    LANE_ORIGIN.getX() + 6, LANE_ORIGIN.getY() + 4, LANE_ORIGIN.getZ() + 3);
-            long droppedItems = level.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class, laneBox).stream()
-                    .filter(entity -> entity.getItem().is(Items.DIAMOND))
-                    .mapToInt(entity -> entity.getItem().getCount())
-                    .sum();
-            if (delivered == CARGO_ITEMS && inTransitItems == 0 && inTransitObjects == 0 && droppedItems == 0) {
-                context.succeed();
+        });
+        context.runAfterDelay(450, () -> {
+            if (!ticking[0]) {
+                context.fail("Restart persistence lane chunks never became entity-ticking");
                 return;
             }
-            context.fail("Actual restart conservation failed: inputItems=" + CARGO_ITEMS
-                    + ", inputObjects=1, delivered=" + delivered
-                    + ", inTransitItems=" + inTransitItems + ", inTransitObjects=" + inTransitObjects
-                    + ", droppedItems=" + droppedItems + ", chestPresent=" + (chest != null));
+            verifyRestartedCargo(context, level, pipe1, pipe2, pipe3, chestPos);
         });
+    }
+
+    private static boolean laneEntityTicking(ServerLevel level) {
+        for (int x = 0; x <= 3; x++) {
+            BlockPos pos = LANE_ORIGIN.east(x);
+            if (!level.areEntitiesLoaded(net.minecraft.world.level.ChunkPos.asLong(pos.getX() >> 4, pos.getZ() >> 4))
+                    || !level.isPositionEntityTicking(pos)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static void verifyRestartedCargo(GameTestHelper context, ServerLevel level, BlockPos pipe1, BlockPos pipe2,
+            BlockPos pipe3, BlockPos chestPos) {
+        int delivered = 0;
+        ChestBlockEntity chest = (ChestBlockEntity) level.getBlockEntity(chestPos);
+        if (chest != null) {
+            for (int slot = 0; slot < chest.getContainerSize(); slot++) {
+                ItemStack stack = chest.getItem(slot);
+                if (stack.is(Items.DIAMOND)) delivered += stack.getCount();
+            }
+        }
+        int inTransitItems = 0;
+        int inTransitObjects = 0;
+        StringBuilder pipeState = new StringBuilder();
+        for (BlockPos pos : new BlockPos[] {pipe1, pipe2, pipe3}) {
+            PipeBlockEntity pipe = (PipeBlockEntity) level.getBlockEntity(pos);
+            pipeState.append('[').append(pos.getX()).append(':');
+            if (pipe != null) {
+                inTransitObjects += pipe.getTravelingItems().size();
+                for (TravelingItem item : pipe.getTravelingItems()) {
+                    inTransitItems += item.getStack().getCount();
+                    pipeState.append(item.getStack().getCount()).append('@').append(item.getProgress()).append(';');
+                }
+            }
+            pipeState.append(']');
+        }
+        AABB laneBox = new AABB(
+                LANE_ORIGIN.getX() - 2, LANE_ORIGIN.getY() - 2, LANE_ORIGIN.getZ() - 2,
+                LANE_ORIGIN.getX() + 6, LANE_ORIGIN.getY() + 4, LANE_ORIGIN.getZ() + 3);
+        long droppedItems = level.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class, laneBox).stream()
+                .filter(entity -> entity.getItem().is(Items.DIAMOND))
+                .mapToInt(entity -> entity.getItem().getCount())
+                .sum();
+        if (delivered == CARGO_ITEMS && inTransitItems == 0 && inTransitObjects == 0 && droppedItems == 0) {
+            context.succeed();
+            return;
+        }
+        context.fail("Actual restart conservation failed: inputItems=" + CARGO_ITEMS
+                + ", inputObjects=1, delivered=" + delivered
+                + ", inTransitItems=" + inTransitItems + ", inTransitObjects=" + inTransitObjects
+                + ", droppedItems=" + droppedItems + ", chestPresent=" + (chest != null)
+                + ", pipeState=" + pipeState);
     }
 }
