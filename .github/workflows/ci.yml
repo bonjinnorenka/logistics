@@ -41,43 +41,16 @@ jobs:
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           cache-read-only: ${{ github.event_name == 'pull_request' }}
-      - run: ./gradlew spotlessCheck checkImportBoundaries checkNeoForgeGameTestRegistration --console=plain
+      - name: Run static checks
+        run: |
+          set -euo pipefail
+          ./gradlew spotlessCheck checkImportBoundaries checkNeoForgeGameTestRegistration --console=plain
 
   unit-test:
     name: unit-test
     needs: wrapper-validation
     runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: '21'
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
-        with:
-          cache-read-only: ${{ github.event_name == 'pull_request' }}
-      - name: Run unit tests
-        run: ./gradlew test testCoverage --console=plain 2>&1 | tee unit-test.log
-      - name: Upload unit test reports
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: unit-test-reports-${{ github.run_id }}-${{ github.run_attempt }}
-          retention-days: 14
-          path: |
-            unit-test.log
-            common/build/reports/
-            neoforge/build/reports/
-            build/reports/jacoco/
-
-  neoforge-build:
-    name: neoforge-build
-    needs: wrapper-validation
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     env:
       MOD_VERSION: ci-${{ github.sha }}
     steps:
@@ -91,35 +64,56 @@ jobs:
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           cache-read-only: ${{ github.event_name == 'pull_request' }}
-      - name: Build NeoForge jar
-        run: ./gradlew :neoforge:assemble :common:apiJar --console=plain 2>&1 | tee build.log
-      - name: Collect installable jar
+      - name: Run root build and unit tests
         run: |
           set -euo pipefail
-          mkdir -p dist
-          jar="$(find neoforge/build/libs -maxdepth 1 -type f -name 'logistics-*.jar' ! -name '*sources*' ! -name '*gametest*' | sort | head -1)"
-          test -n "$jar"
-          out="dist/logistics-neoforge-mc1.21.1-${GITHUB_SHA}.jar"
-          cp "$jar" "$out"
-          sha256sum "$out" > "${out}.sha256"
-          ls -l dist
+          ./gradlew build testCoverage --console=plain 2>&1 | tee unit-test.log
+      - name: Upload unit test reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: unit-test-reports-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 14
+          path: |
+            unit-test.log
+            common/build/reports/
+            neoforge/build/reports/
+            build/reports/jacoco/
+      - name: Upload Gradle build jars for packaging validation
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: gradle-build-libs-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 1
+          path: neoforge/build/libs/
+
+  neoforge-build:
+    name: neoforge-build
+    needs: [wrapper-validation, unit-test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gradle-build-libs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: downloaded-libs
+      - name: Select and verify exactly one installable jar
+        run: |
+          set -euo pipefail
+          out="logistics-neoforge-mc1.21.1-${GITHUB_SHA}.jar"
+          tools/ci/collect_dist_jar.sh downloaded-libs dist "$out"
+          test "$(find dist -maxdepth 1 -type f -name '*.jar' | wc -l)" -eq 1
+          test "$(find dist -maxdepth 1 -type f -name '*.sha256' | wc -l)" -eq 1
+          test "$(awk 'NR == 1 { print $2 }' "dist/${out}.sha256")" = "$out"
       - name: Upload NeoForge jar
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: logistics-neoforge-jar-${{ github.sha }}
           retention-days: 30
           path: dist/
-      - name: Upload build diagnostics
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: build-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
-          retention-days: 14
-          path: |
-            build.log
-            build/reports/
-            common/build/reports/
-            neoforge/build/reports/
 
   neoforge-gametest:
     name: neoforge-gametest
@@ -138,9 +132,13 @@ jobs:
         with:
           cache-read-only: ${{ github.event_name == 'pull_request' }}
       - name: Clean previous GameTest world
-        run: rm -rf neoforge/runs/gameTestServer
+        run: |
+          set -euo pipefail
+          rm -rf neoforge/runs/gameTestServer
       - name: Run NeoForge GameTests
-        run: tools/ci/run_gametest.sh gametest-console.log
+        run: |
+          set -euo pipefail
+          tools/ci/run_gametest.sh gametest-console.log
       - name: Upload GameTest logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
