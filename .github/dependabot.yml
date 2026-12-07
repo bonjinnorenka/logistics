@@ -2,7 +2,7 @@ version: 2
 updates:
   - package-ecosystem: "gradle"
     directory: "/"
-    target-branch: "mc/1.21.1-remote"
+    target-branch: "main"
     schedule:
       interval: "weekly"
     commit-message:
@@ -17,7 +17,7 @@ updates:
 
   - package-ecosystem: "github-actions"
     directory: "/"
-    target-branch: "mc/1.21.1-remote"
+    target-branch: "main"
     schedule:
       interval: "weekly"
     commit-message:
