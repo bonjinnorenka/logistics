@@ -1,0 +1,112 @@
+name: Transport Benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      baseline_ref:
+        description: Optional commit/tag/branch to benchmark as before on this same runner
+        required: false
+        type: string
+      distances:
+        description: Comma-separated pipe distances
+        required: true
+        default: '10,50,100'
+        type: string
+      speeds:
+        description: Comma-separated gold-pipe speed settings
+        required: true
+        default: '0.8,1.0'
+        type: string
+      loads:
+        description: Comma-separated load profiles
+        required: true
+        default: 'fixed,saturated'
+        type: string
+      repetitions:
+        description: Repetitions per scenario
+        required: true
+        default: '2'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: transport-benchmark-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  benchmark:
+    name: transport-benchmark
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      BASELINE_REF: ${{ inputs.baseline_ref }}
+      DISTANCES: ${{ inputs.distances }}
+      SPEEDS: ${{ inputs.speeds }}
+      LOADS: ${{ inputs.loads }}
+      REPETITIONS: ${{ inputs.repetitions }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
+      - name: Validate benchmark inputs
+        run: |
+          set -euo pipefail
+          tools/ci/validate_benchmark_inputs.sh
+
+      - name: Benchmark current revision
+        env:
+          LOGISTICS_BENCHMARK: '1'
+          LOGISTICS_BENCHMARK_LABEL: after
+          LOGISTICS_BENCHMARK_OUTPUT: ${{ github.workspace }}/benchmark/after.jsonl
+        run: |
+          set -euo pipefail
+          mkdir -p benchmark
+          rm -rf neoforge/runs/gameTestServer
+          export LOGISTICS_BENCHMARK_DISTANCES="$DISTANCES"
+          export LOGISTICS_BENCHMARK_SPEEDS="$SPEEDS"
+          export LOGISTICS_BENCHMARK_LOADS="$LOADS"
+          export LOGISTICS_BENCHMARK_REPETITIONS="$REPETITIONS"
+          ./gradlew :neoforge:runGameTestServer --console=plain 2>&1 | tee benchmark/after.log
+          test -s benchmark/after.jsonl
+
+      - name: Checkout and benchmark baseline revision
+        if: inputs.baseline_ref != ''
+        env:
+          LOGISTICS_BENCHMARK: '1'
+          LOGISTICS_BENCHMARK_LABEL: before
+          LOGISTICS_BENCHMARK_OUTPUT: ${{ github.workspace }}/benchmark/before.jsonl
+        run: |
+          set -euo pipefail
+          mkdir -p benchmark
+          git fetch --all --tags --prune
+          git rev-parse --verify "${BASELINE_REF}^{commit}" >/dev/null
+          git worktree add --detach /tmp/logistics-benchmark-baseline "$BASELINE_REF"
+          cd /tmp/logistics-benchmark-baseline
+          rm -rf neoforge/runs/gameTestServer
+          export LOGISTICS_BENCHMARK_DISTANCES="$DISTANCES"
+          export LOGISTICS_BENCHMARK_SPEEDS="$SPEEDS"
+          export LOGISTICS_BENCHMARK_LOADS="$LOADS"
+          export LOGISTICS_BENCHMARK_REPETITIONS="$REPETITIONS"
+          ./gradlew :neoforge:runGameTestServer --console=plain 2>&1 | tee "${GITHUB_WORKSPACE}/benchmark/before.log"
+          test -s "${LOGISTICS_BENCHMARK_OUTPUT}"
+
+      - name: Compare same-runner results
+        run: |
+          set -euo pipefail
+          python3 tools/ci/compare_benchmarks.py benchmark/before.jsonl benchmark/after.jsonl benchmark/comparison.md
+
+      - name: Upload benchmark results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: transport-benchmark-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 30
+          path: benchmark/

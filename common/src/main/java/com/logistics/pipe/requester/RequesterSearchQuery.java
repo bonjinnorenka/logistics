@@ -66,8 +66,9 @@ public final class RequesterSearchQuery {
                 return namespace.contains(mod) || modName.contains(mod);
             }
             if (raw.startsWith("#")) {
-                ResourceLocation tagId = ResourceLocation.tryParse(raw.substring(1));
-                if (tagId == null) return false;
+                var parsedTagId = com.logistics.core.lib.resource.ResourceId.tryParse(raw.substring(1));
+                if (parsedTagId == null) return false;
+                ResourceLocation tagId = parsedTagId.toIdentifier();
                 TagKey<Item> tag = TagKey.create(Registries.ITEM, tagId);
                 return stack.is(tag);
             }

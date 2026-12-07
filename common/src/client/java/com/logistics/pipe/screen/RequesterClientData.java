@@ -286,8 +286,9 @@ public final class RequesterClientData {
             }
         }
         String[] parts = encoded.split("\\|", 2);
-        ResourceLocation item = ResourceLocation.tryParse(parts[0]);
-        if (item == null) return ItemStack.EMPTY;
+        var itemId = com.logistics.core.lib.resource.ResourceId.tryParse(parts[0]);
+        if (itemId == null) return ItemStack.EMPTY;
+        ResourceLocation item = itemId.toIdentifier();
         Item value = BuiltInRegistries.ITEM.get(item);
         if (value == null) return ItemStack.EMPTY;
         return new ItemStack(value);

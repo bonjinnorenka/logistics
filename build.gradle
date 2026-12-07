@@ -116,15 +116,10 @@ tasks.register('checkImportBoundaries') {
             failures << "loader import found in common/: ${rootDir.toPath().relativize(it.toPath())}"
         }
 
-        // Our own loader adapter packages are just as loader-specific as net.fabricmc/net.neoforged,
-        // but don't match the rule above. common/src/gametest is compiled into BOTH loaders, so a
-        // com.logistics.fabric.* import there builds fine on Fabric and only breaks on NeoForge.
-        importMatches('common/src', /^import (static )?com\.logistics\.(fabric|neoforge)\..*/).each {
+        // common/src/gametest is compiled into the NeoForge gametest source set, so a
+        // com.logistics.neoforge.* import there would make common depend on the adapter it feeds.
+        importMatches('common/src', /^import (static )?com\.logistics\.neoforge\..*/).each {
             failures << "loader adapter import found in common/: ${rootDir.toPath().relativize(it.toPath())}"
-        }
-
-        importMatches('fabric/src', /^import (static )?net\.neoforged\..*/).each {
-            failures << "neoforge import found in fabric/: ${rootDir.toPath().relativize(it.toPath())}"
         }
 
         importMatches('neoforge/src', /^import (static )?net\.fabricmc\..*/).each {
@@ -141,10 +136,10 @@ tasks.register('checkImportBoundaries') {
 
         // Raw Minecraft Identifier/ResourceLocation must not be *constructed* outside ResourceId.java;
         // route construction through ResourceId / LogisticsMod.modId. (1.21.1's older APIs force the
-        // raw type in many vanilla/Fabric interface overrides, so the type itself is allowed; only
+        // raw type in many vanilla interface overrides, so the type itself is allowed; only
         // construction is forbidden.) A construction that must stay raw opts out with // raw-id-ok.
         def rawCtor = /(Identifier|ResourceLocation)\.(fromNamespaceAndPath|parse|of|tryParse|withDefaultNamespace)\(|new\s+(Identifier|ResourceLocation)\s*\(/
-        ['common/src', 'fabric/src', 'neoforge/src'].each { srcRoot ->
+        ['common/src', 'neoforge/src'].each { srcRoot ->
             fileTree(srcRoot) {
                 include '**/*.java'
                 exclude '**/ResourceId.java'
@@ -194,8 +189,7 @@ tasks.register('repoFix') {
 project(':common').tasks.named('lint') {
     dependsOn rootProject.tasks.named('repoLint')
     dependsOn rootProject.tasks.named('checkImportBoundaries')
-    dependsOn rootProject.tasks.named('checkFeatureTestParity')
-    dependsOn rootProject.tasks.named('checkResourceParity')
+    dependsOn rootProject.tasks.named('checkNeoForgeGameTestRegistration')
 }
 
 tasks.named('spotlessCheck') {
@@ -206,15 +200,15 @@ tasks.named('spotlessApply') {
     dependsOn subprojects.collect { "${it.path}:spotlessApply" }
 }
 
-tasks.register('checkFeatureTestParity') {
-    description = 'Check every shared feature test is wired on both loaders'
+tasks.register('checkNeoForgeGameTestRegistration') {
+    description = 'Check every shared feature test is registered on NeoForge'
     group = 'verification'
 
     doLast {
         def javaFiles = { String dir -> fileTree(dir) { include '**/*.java' }.files.sort() }
 
         // The catalog is the shared bodies themselves: every public static method taking a
-        // GameTestHelper in a *GameTestBody class is a test both loaders are expected to run.
+        // GameTestHelper in a *GameTestBody class is a test NeoForge is expected to run.
         // Other classes in the source set are shared helpers, not tests.
         def catalog = [] as Set
         javaFiles('common/src/gametest').findAll { it.name.endsWith('GameTestBody.java') }.each { file ->
@@ -223,35 +217,8 @@ tasks.register('checkFeatureTestParity') {
             }
         }
 
-        // Fabric: an @GameTest method either delegates to a shared body, or is unshared and must
-        // say why — "loader-only:" for genuinely loader-native APIs, "not-yet-shared:" for a
-        // tracked gap that should eventually move into common/src/gametest.
-        def fabricShared = [] as Set
-        def undocumented = []
-        def notYetShared = []
-        javaFiles('fabric/src/gametest').each { file ->
-            def text = file.text
-            (text =~ /@GameTest(?:\s*\([^)]*\))?\s+public\s+void\s+(\w+)\s*\(\s*GameTestHelper\s+\w+\s*\)\s*\{/).each { m ->
-                def start = text.indexOf(m[0]) + m[0].length()
-                def body = text.substring(start, Math.min(text.length(), start + 1500))
-                def call = body =~ /(\w*GameTestBody)\.(\w+)\s*\(/
-                def id = "${file.name - '.java'}#${m[1]}".toString()
-                def marked = { String marker ->
-                    text =~ /${marker}:[^\n]*\n(?:[^\n]*\n){0,12}?\s*public\s+void\s+${m[1]}\b/
-                }
-                if (call) {
-                    fabricShared << "${call[0][1]}#${call[0][2]}".toString()
-                } else if (marked('not-yet-shared')) {
-                    notYetShared << id
-                } else if (!marked('loader-only')) {
-                    undocumented << id
-                }
-            }
-        }
-
-        // NeoForge: MC 1.21.1 predates the TEST_FUNCTION registry, so a registration is a
-        // @GameTest-annotated public static method that delegates straight to a shared body
-        // (newer branches build a GameTestCase list instead — see TESTING.md).
+        // MC 1.21.1 predates the TEST_FUNCTION registry, so a registration is a @GameTest-annotated
+        // public static method that delegates straight to a shared body.
         def neoShared = [] as Set
         javaFiles('neoforge/src/gametest').each { file ->
             def text = file.text
@@ -267,26 +234,13 @@ tasks.register('checkFeatureTestParity') {
         (catalog - neoShared).sort().each {
             failures << "shared feature test not registered on NeoForge (add a @GameTest wrapper): ${it}"
         }
-        (catalog - fabricShared).sort().each {
-            failures << "shared feature test not wrapped on Fabric (add an @GameTest method): ${it}"
-        }
         (neoShared - catalog).sort().each {
             failures << "NeoForge registers an unknown body method: ${it}"
         }
-        (fabricShared - catalog).sort().each {
-            failures << "Fabric wraps an unknown body method: ${it}"
-        }
-        undocumented.sort().each {
-            failures << "unshared feature test needs a '// loader-only: <reason>' or " +
-                    "'// not-yet-shared: <reason>' comment: ${it}"
-        }
+
         // Being wired is not the same as being discovered. A test class can be correctly written
-        // and correctly registered in source, yet never run, because the step that makes the
-        // runtime aware of it is missing. That failure is silent on both loaders — no error, no
-        // log line, the test simply isn't in the count — so each discovery path is checked here.
-        // On 1.21.1 NeoForge discovers tests by scanning annotated classes rather than by a
-        // bootstrap() call from LogisticsGameTestMod (newer branches check that instead). A
-        // registration class missing @GameTestHolder is simply never scanned.
+        // and correctly registered in source, yet never run, because the step that makes the runtime
+        // aware of it is missing. On 1.21.1 NeoForge discovers tests by scanning annotated classes.
         javaFiles('neoforge/src/gametest').each { file ->
             def name = file.name - '.java'
             def text = file.text
@@ -300,117 +254,16 @@ tasks.register('checkFeatureTestParity') {
             }
         }
 
-        def modJson = file('fabric/src/gametest/resources/fabric.mod.json').text
-        javaFiles('fabric/src/gametest').each { file ->
-            def text = file.text
-            def qualified = "${(text =~ /package ([\w.]+);/)[0][1]}.${file.name - '.java'}"
-            // No client-gametest branch here: fabric-client-gametest-api-v1 is not published for
-            // the 1.21.1 Fabric API line, so this branch has no client feature tests to discover.
-            def annotated = text =~ /@GameTest(?:\s*\([^)]*\))?\s+public\s+void\s+\w+\s*\(\s*GameTestHelper/
-            if (annotated && !modJson.contains("\"${qualified}\"")) {
-                failures << "Fabric test class never discovered (add it to fabric.mod.json's " +
-                        "fabric-gametest entrypoints): ${qualified}"
-            }
-        }
-
         // Deletion alarm: the catalog only ever grows in normal work.
         if (catalog.size() < 210) {
             failures << "shared feature-test catalog shrank to ${catalog.size()} (expected >= 210); " +
-                    "if tests were deliberately removed, lower the floor in checkFeatureTestParity"
-        }
-        // Ratchet: the not-yet-shared backlog may shrink, never grow.
-        if (notYetShared.size() > 0) {
-            failures << "not-yet-shared feature tests grew to ${notYetShared.size()} (expected <= 0): " +
-                    notYetShared.sort().join(', ')
+                    "if tests were deliberately removed, lower the floor in checkNeoForgeGameTestRegistration"
         }
 
         if (!failures.isEmpty()) {
             throw new GradleException(failures.join(System.lineSeparator()))
         }
-        logger.lifecycle("feature-test parity: ${catalog.size()} shared tests wired on both loaders; " +
-                "${notYetShared.size()} Fabric tests not yet shared")
-    }
-}
-
-tasks.register('checkResourceParity') {
-    description = 'Check both loaders ship the same game content'
-    group = 'verification'
-
-    // Content that genuinely exists on one loader only, because the mechanism does. Fabric injects
-    // worldgen and furnace fuels in code; NeoForge drives them from data. Keep this list specific —
-    // a new entry means a player-visible difference between loaders unless the code compensates.
-    def loaderOnly = [
-        'neoforge': [
-            'data/logistics/neoforge/': 'NeoForge biome modifiers; Fabric injects worldgen from code',
-            'data/neoforge/'          : 'NeoForge data maps; Fabric registers the same values from code',
-            // NeoForge draws cables through the logistics:cable_model loader, so its blockstate
-            // points at a *_cable_dynamic model that only its own model loader can read. Fabric
-            // builds the same geometry from the shared model at runtime instead.
-            'assets/logistics/models/block/power/basic_cable_dynamic.json'     :
-                    'NeoForge cable model loader; Fabric builds the same geometry from code',
-            'assets/logistics/models/block/power/conductive_cable_dynamic.json':
-                    'NeoForge cable model loader; Fabric builds the same geometry from code',
-            'assets/logistics/models/block/power/resonant_cable_dynamic.json'  :
-                    'NeoForge cable model loader; Fabric builds the same geometry from code',
-            'assets/logistics/models/block/power/deep_cable_dynamic.json'      :
-                    'NeoForge cable model loader; Fabric builds the same geometry from code',
-        ],
-        'fabric'  : [:],
-    ]
-
-    doLast {
-        // Only game content is compared. Mod manifests and META-INF/services are code wiring, and
-        // the ServiceLoader smoke tests in each loader already cover those.
-        def contentOf = { String module ->
-            def found = [:]
-            ['main', 'client'].each { sourceSet ->
-                def root = file("${module}/src/${sourceSet}/resources")
-                if (!root.isDirectory()) return
-                fileTree(root).files.each { f ->
-                    def id = root.toPath().relativize(f.toPath()).toString().replace(File.separator, '/')
-                    if (id.startsWith('assets/') || id.startsWith('data/')) found[id] = f
-                }
-            }
-            found
-        }
-
-        def common = contentOf('common')
-        def fabric = contentOf('fabric')
-        def neoforge = contentOf('neoforge')
-
-        def excused = { String loader, String id ->
-            loaderOnly[loader].keySet().any { id.startsWith(it) }
-        }
-
-        def failures = []
-        def effective = { Map loaderFiles, String loader ->
-            (common.keySet() + loaderFiles.keySet()).findAll { !excused(loader, it) } as Set
-        }
-
-        def onlyFabric = (effective(fabric, 'fabric') - effective(neoforge, 'neoforge')).sort()
-        def onlyNeoForge = (effective(neoforge, 'neoforge') - effective(fabric, 'fabric')).sort()
-        onlyFabric.each {
-            failures << "content ships on Fabric but not NeoForge: ${it}"
-        }
-        onlyNeoForge.each {
-            failures << "content ships on NeoForge but not Fabric: ${it}"
-        }
-
-        // A file duplicated identically in both loaders belongs in common: two copies drift, and
-        // the loader that misses a fix is the one nobody notices.
-        def duplicated = fabric.keySet().intersect(neoforge.keySet()).findAll { id ->
-            !common.containsKey(id) && fabric[id].bytes == neoforge[id].bytes
-        }.sort()
-        if (!duplicated.isEmpty()) {
-            failures << "identical files duplicated in both loaders: ${duplicated.size()} " +
-                    "(expected none) — move these to common/src/main/resources instead: " + duplicated.join(', ')
-        }
-
-        if (!failures.isEmpty()) {
-            throw new GradleException(failures.join(System.lineSeparator()))
-        }
-        logger.lifecycle("resource parity: ${effective(fabric, 'fabric').size()} content files on each loader; " +
-                "no identical duplicates")
+        logger.lifecycle("NeoForge feature-test registration: ${catalog.size()} shared tests wired")
     }
 }
 
@@ -422,12 +275,6 @@ tasks.register('unitTest') {
     dependsOn subprojects.collect { "${it.path}:test" }
 }
 
-tasks.register('featureTestFabric') {
-    description = 'Run Fabric feature tests (GameTest, real server)'
-    group = 'verification'
-    dependsOn ':fabric:runGameTest'
-}
-
 tasks.register('featureTestNeoForge') {
     description = 'Run NeoForge feature tests (GameTest, real server)'
     group = 'verification'
@@ -435,25 +282,9 @@ tasks.register('featureTestNeoForge') {
 }
 
 tasks.register('featureTest') {
-    description = 'Run feature tests on every loader'
+    description = 'Run NeoForge feature tests (GameTest, real server)'
     group = 'verification'
-    dependsOn 'featureTestFabric', 'featureTestNeoForge'
-}
-
-// Loom and ModDev each register runClient/runServer, so an unqualified `./gradlew runClient` runs
-// the task in *every* subproject that has one. That launches one Minecraft per loader at once --
-// and for runServer, two dev servers racing for port 25565. Neither is ever what was meant, and a
-// window you did not ask for is a window you can verify the wrong thing in. Refuse, and name the
-// loader. Disabled tasks (:common disables both) are in the graph but never run, so they do not count.
-gradle.taskGraph.whenReady { graph ->
-    ['runClient', 'runServer'].each { taskName ->
-        def scheduled = graph.allTasks.findAll { it.name == taskName && it.enabled }
-        if (scheduled.size() > 1) {
-            throw new GradleException(
-                    "`${taskName}` matches ${scheduled.collect { it.path }.join(' and ')}, which would " +
-                    "start one Minecraft per loader. Name the one you want, e.g. `./gradlew :fabric:${taskName}`.")
-        }
-    }
+    dependsOn 'featureTestNeoForge'
 }
 
 tasks.register('testCoverage', JacocoReport) {
@@ -525,9 +356,8 @@ tasks.register('installGitHooks') {
     }
 }
 
-// Aggregate build: delegates to loader subprojects.
+// Aggregate build: delegates to the NeoForge loader and shared-library verification.
 tasks.named('build') {
-    dependsOn ':fabric:build'
     dependsOn ':neoforge:build'
     dependsOn ':common:test'
     dependsOn ':common:apiJar'

@@ -1,14 +1,9 @@
-// Common subproject — shared domain code, compiles against vanilla MC via Loom.
-// splitEnvironmentSourceSets() creates src/main (server-safe) and src/client (client-only).
-//
-// TODO(multiloader): swap net.fabricmc.fabric-loom-remap here for net.neoforged.moddev once
-//   NeoForge support is fully wired. When that happens:
-//   - Replace the loom {} block with neoForge { neoFormVersion = neoform_version }
-//   - Remove Fabric API / fabric-loader dependencies (common should depend only on vanilla MC)
-//   - Move FabricBlockEntityTypeBuilder usage out of LogisticsMod.java behind an abstraction
+// Common subproject — shared domain code, compiled against vanilla Minecraft through NeoForm.
+// NeoForge remains the only supported loader; common/ exists to keep game logic separate from the
+// NeoForge adapter, not to preserve multi-loader support.
 plugins {
     id 'multiloader-common'
-    id 'net.fabricmc.fabric-loom-remap'
+    id 'net.neoforged.moddev'
 }
 
 repositories {
@@ -34,63 +29,48 @@ repositories {
     }
 }
 
-loom {
-    splitEnvironmentSourceSets()
-    // No mods {} block — common is a compilation target, not a runnable mod.
-    accessWidenerPath = file("src/main/resources/logistics.accesswidener")
-}
-
-// Loom registers runClient/runServer in every project it is applied to, but there is no mod here
-// to launch: the client dies in mixin transformation, and an unqualified `./gradlew runClient` at
-// the root fans out and takes the whole invocation down with it. Disable rather than fix — a run
-// from :common has no meaning even when it starts.
-tasks.matching { it.name in ['runClient', 'runServer'] }.configureEach {
-    enabled = false
+neoForge {
+    neoFormVersion = rootProject.neoform_version
+    // Vanilla NeoForm does not know NeoForge's runtime access transformations. Apply the same
+    // transformations here so common/ compiles against the API surface it has on NeoForge.
+    accessTransformers.from file('src/main/resources/META-INF/logistics-common-accesstransformer.cfg')
 }
 
 dependencies {
-    minecraft "com.mojang:minecraft:${rootProject.minecraft_version}"
-    mappings loom.officialMojangMappings()
-
-    modImplementation "net.fabricmc:fabric-loader:${rootProject.fabric_loader_version}"
-    // fabric-api remains on the compile classpath in 1.21.1: StirlingEngineBlockEntity and
-    // StirlingEngineScreenHandler use FuelRegistry, which has no vanilla equivalent until 26.1.
-    // Remove once FuelRegistry usage is abstracted behind a platform service.
-    modImplementation "net.fabricmc.fabric-api:fabric-api:${rootProject.fabric_version}"
-
-    // Team Reborn Energy API (bundled into the Fabric jar via include in fabric/build.gradle)
-    modApi("teamreborn:energy:${rootProject.fabric_energy_version}")
-
-    // Sentry SDK for opt-in crash reporting (pure Java, no transitive deps). Bundled per loader
-    // via include (Fabric) / jarJar (NeoForge); here it compiles common and runs the unit tests.
+    // Sentry SDK for opt-in crash reporting (pure Java, no transitive deps). Bundled by NeoForge
+    // via jarJar; here it compiles common and runs the unit tests.
     implementation("io.sentry:sentry:${rootProject.sentry_version}")
 
     // Configory config library (pure Java; only transitive dep is Gson, already on the MC classpath).
-    // Bundled per loader via include (Fabric) / jarJar (NeoForge). Pinned to an exact version — a range
-    // makes Gradle resolve it from the Modrinth maven's metadata, which is unreliable.
+    // Bundled by NeoForge via jarJar. Pinned to an exact version — a range makes Gradle resolve it
+    // from the Modrinth maven's metadata, which is unreliable.
     implementation("maven.modrinth:configory:${rootProject.configory_version}")
 
-    // JEI — compile only; players install separately at runtime
-    modCompileOnly("mezz.jei:jei-${rootProject.jei_mc_version}-fabric-api:${rootProject.jei_version}")
+    // JEI — compile only; players install separately at runtime.
+    compileOnly("mezz.jei:jei-${rootProject.jei_mc_version}-neoforge-api:${rootProject.jei_version}")
 
-    // Jade HUD — compile only; players install separately at runtime. The Jade API is identical across
-    // loaders, so the shared compat.jade providers compile here once and both loaders reuse them; each
-    // loader still declares its own Jade dependency for its runtime/plugin-registration half.
-    modCompileOnly("maven.modrinth:jade:${rootProject.jade_fabric_version}")
+    // Jade HUD — compile only; players install separately at runtime.
+    compileOnly("maven.modrinth:jade:${rootProject.jade_neoforge_version}")
 
-    // Test infrastructure
+    // Test infrastructure. The tests bootstrap vanilla registries directly and need no loader JUnit runner.
     testImplementation "org.junit.jupiter:junit-jupiter:${rootProject.junit_version}"
-    testImplementation "net.fabricmc:fabric-loader-junit:${rootProject.fabric_loader_version}"
+    testRuntimeOnly "org.junit.platform:junit-platform-launcher"
     testImplementation "org.assertj:assertj-core:${rootProject.assertj_version}"
 }
 
 sourceSets {
-    test {
-        java { srcDir 'src/test/java' }
+    client {
+        java.srcDir('src/client/java')
+        resources.srcDir('src/client/resources')
+        compileClasspath += sourceSets.main.compileClasspath + sourceSets.main.output
+        runtimeClasspath += sourceSets.main.runtimeClasspath + sourceSets.main.output
     }
-    // Shared GameTest bodies (plain vanilla GameTestHelper logic, no Fabric/NeoForge imports) —
-    // consumed as raw source by fabric/src/gametest and neoforge/src/gametest, the same way
-    // `client` is consumed by each loader's own client source set. Not part of the shipped jar.
+    test {
+        compileClasspath += sourceSets.main.compileClasspath + sourceSets.client.output
+        runtimeClasspath += sourceSets.main.runtimeClasspath + sourceSets.client.output
+    }
+    // Shared GameTest bodies (plain vanilla GameTestHelper logic, no NeoForge imports) — consumed as
+    // raw source by neoforge/src/gametest. Not part of the shipped jar.
     gametest {
         compileClasspath += sourceSets.main.compileClasspath + sourceSets.main.output
         runtimeClasspath += sourceSets.main.runtimeClasspath + sourceSets.main.output
@@ -110,16 +90,6 @@ test {
     }
     failFast = false
     maxParallelForks = Runtime.runtime.availableProcessors().intdiv(2) ?: 1
-
-    // fabric-loader-junit boots the real loader in every test worker, and the loader creates its
-    // mods directory with Files.createDirectory -- the singular form, which throws
-    // FileAlreadyExistsException rather than tolerating a directory another worker just made.
-    // Workers fork in parallel, so on a checkout where the directory does not exist yet they race
-    // and a loser dies with "Could not create directory". Creating it once, before any worker
-    // forks, leaves every worker on the Files.exists() path.
-    doFirst {
-        file('mods').mkdirs()
-    }
 }
 
 java {
@@ -139,10 +109,8 @@ jar {
 // Loader-independent API jar — the cross-mod tank/fluid contract for downstream mods (e.g. irontanks).
 //
 // These packages are loader-agnostic and compile against Mojang official mappings (verified: public
-// signatures use net.minecraft.world.level.Level, not intermediary class_*), so ONE jar serves both
-// Fabric and NeoForge consumers. Consume it with plain `compileOnly` (NOT modCompileOnly, so Loom
-// leaves it un-remapped) and guard use behind a mod-loaded check; the consumer's own remap carries
-// call sites to its runtime mappings, matching the separately-installed logistics mod jar.
+// signatures use net.minecraft.world.level.Level, not implementation-specific class names), so one jar
+// serves downstream consumers. Consume it with plain `compileOnly` and guard use behind a mod-loaded check.
 //
 // Scope is the full transitive closure of the public contract — keep it minimal so internals stay
 // off downstream classpaths.

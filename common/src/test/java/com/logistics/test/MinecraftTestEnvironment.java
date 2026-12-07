@@ -2,9 +2,11 @@ package com.logistics.test;
 
 import com.logistics.core.lib.storage.ItemStorageLookup;
 import net.minecraft.SharedConstants;
+import net.minecraft.core.MappedRegistry;
 import net.minecraft.core.Registry;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.server.Bootstrap;
 import org.junit.jupiter.api.BeforeAll;
 
@@ -35,6 +37,7 @@ public abstract class MinecraftTestEnvironment {
                 // Bootstrap registries (blocks, items, entities, etc.)
                 // This is equivalent to what Minecraft does on startup
                 Bootstrap.bootStrap();
+                unfreezeRegistriesForContentRegistration();
 
                 // Register the test-environment key factory so ItemStorageLookup.of() works
                 // without a loader-specific implementation (Fabric/NeoForge).
@@ -51,6 +54,36 @@ public abstract class MinecraftTestEnvironment {
             }
 
             bootstrapped = true;
+        }
+    }
+
+    /**
+     * Vanilla Bootstrap freezes every built-in registry, while these unit tests intentionally
+     * register the mod's real content so they exercise production registration data. Loader test
+     * frameworks normally hide this implementation detail; in loader-free vanilla tests reflection
+     * is confined to this one bootstrap hook.
+     */
+    private static void unfreezeRegistriesForContentRegistration() throws Exception {
+        java.lang.reflect.Field frozen = MappedRegistry.class.getDeclaredField("frozen");
+        frozen.setAccessible(true);
+        java.lang.reflect.Field intrusiveHolders = MappedRegistry.class.getDeclaredField("unregisteredIntrusiveHolders");
+        intrusiveHolders.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        Registry<Registry<?>> root = (Registry<Registry<?>>) BuiltInRegistries.REGISTRY;
+        if (root instanceof MappedRegistry<?> mapped) {
+            frozen.setBoolean(mapped, false);
+        }
+        for (Registry<?> registry : root) {
+            if (registry instanceof MappedRegistry<?> mapped) {
+                frozen.setBoolean(mapped, false);
+                // Blocks, items and block entity types allocate their holders in their constructors.
+                // freeze() discards the empty pending-holder map, so restore it only for those registries.
+                if ((mapped.key() == Registries.BLOCK || mapped.key() == Registries.ITEM
+                                || mapped.key() == Registries.BLOCK_ENTITY_TYPE)
+                        && intrusiveHolders.get(mapped) == null) {
+                    intrusiveHolders.set(mapped, new java.util.IdentityHashMap<>());
+                }
+            }
         }
     }
 
