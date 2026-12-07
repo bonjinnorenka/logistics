@@ -577,7 +577,7 @@ public class ProcessModule implements MenuModule, TickingModule, RoutingModule, 
                     int chunk = (int) Math.min(rem, Integer.MAX_VALUE);
                     TravelingItem t = new TravelingItem(
                             key.toStack(chunk), dir.getOpposite(),
-                            LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_INJECT_SPEED), requester);
+                            LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_LOGISTICS_SPEED), requester);
                     t.setDeliveryId(getFirstEntryDeliveryId(ctx));
                     ctx.pipeAccess().forceAddItem(t, dir);
                     rem -= chunk;
@@ -588,7 +588,7 @@ public class ProcessModule implements MenuModule, TickingModule, RoutingModule, 
                     int chunk = (int) Math.min(rem, Integer.MAX_VALUE);
                     TravelingItem t = new TravelingItem(
                             key.toStack(chunk), dir.getOpposite(),
-                            LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_INJECT_SPEED), null);
+                            LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_LOGISTICS_SPEED), null);
                     ctx.pipeAccess().forceAddItem(t, dir);
                     rem -= chunk;
                 }

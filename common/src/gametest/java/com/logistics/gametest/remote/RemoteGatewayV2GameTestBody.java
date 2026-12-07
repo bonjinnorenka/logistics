@@ -1030,8 +1030,12 @@ public final class RemoteGatewayV2GameTestBody {
                 .setSupplyConfig(pipeContext(context, EDGE_CONSUMER_PIPE), 0, "minecraft:diamond", 16));
 
         context.runAfterDelay(4, () -> linkAndStock(context, Items.DIAMOND, 32, () ->
-                poll(context, new int[]{0}, () -> count(context, CENTRAL_CHEST, Items.DIAMOND) <= 16, () ->
-                        context.runAfterDelay(1, () -> {
+                poll(context, new int[]{0}, () -> {
+                    HubGatewayBlockEntity hub = (HubGatewayBlockEntity) context.getBlockEntity(HUB);
+                    return hub.orderBook().all().stream().anyMatch(order -> order.committedAtCentral() >= 16);
+                }, () -> {
+                            // Restart in the same tick that central dispatch is observed. At 1.0 b/t,
+                            // delaying even one tick lets the first cargo finish before the simulated restart.
                             // This is the closest in-process model of a full restart: gateway state
                             // makes an NBT round trip, then every network order book and reservation
                             // disappears while pipes and their serialized cargo remain in the world.
@@ -1088,7 +1092,7 @@ public final class RemoteGatewayV2GameTestBody {
                             }, () -> "the original remote delivery never completed after the simulated restart"),
                                     () -> "the edge never restored the original in-flight requester accounting after restart"),
                                     () -> "the hub never restored the original central order accounting after restart");
-                        }), () -> "the first 16 central diamonds were never dispatched before the restart")));
+                }, () -> "the first 16 central diamonds were never dispatched before the restart")));
     }
 
 

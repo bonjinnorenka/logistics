@@ -134,4 +134,11 @@ public final class NetworkIntegrationGameTestRegistration {
         NetworkIntegrationGameTestBody.testProviderExternalInventoryIncreaseRefreshesSupply(context);
     }
 
+
+    /** High-volume stack conservation through real provider/logistics/requester pipes. */
+    @GameTest(template = "empty", batch = "networkintegration", timeoutTicks = 1000)
+    public static void testLogisticsPipeHighVolumeConservation(GameTestHelper context) {
+        NetworkIntegrationGameTestBody.testLogisticsPipeHighVolumeConservation(context);
+    }
+
 }

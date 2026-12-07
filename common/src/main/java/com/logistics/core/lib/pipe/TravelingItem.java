@@ -61,13 +61,14 @@ public class TravelingItem {
                     Codec.BOOL.optionalFieldOf("fallbackSinkDelivery", false).forGetter(t -> t.fallbackSinkDelivery),
                     Codec.STRING.xmap(java.util.UUID::fromString, java.util.UUID::toString)
                             .optionalFieldOf("deliveryId")
-                            .forGetter(t -> java.util.Optional.ofNullable(t.deliveryId)))
+                            .forGetter(t -> java.util.Optional.ofNullable(t.deliveryId)),
+                    Codec.LONG.optionalFieldOf("insertedAtGameTime", -1L).forGetter(t -> t.insertedAtGameTime))
             .apply(instance, TravelingItem::fromCodec));
 
     private static TravelingItem fromCodec(
             ItemStack stack, Direction direction, float speed, float progress, boolean routed,
             java.util.Optional<BlockPos> destination, int remainingTtl, boolean remoteOrderDelivery,
-            boolean fallbackSinkDelivery, java.util.Optional<java.util.UUID> deliveryId) {
+            boolean fallbackSinkDelivery, java.util.Optional<java.util.UUID> deliveryId, long insertedAtGameTime) {
         TravelingItem item = new TravelingItem(stack, direction, speed);
         item.progress = progress;
         item.routed = routed;
@@ -76,6 +77,7 @@ public class TravelingItem {
         item.remoteOrderDelivery = remoteOrderDelivery;
         item.fallbackSinkDelivery = fallbackSinkDelivery;
         item.deliveryId = deliveryId.orElse(null);
+        item.insertedAtGameTime = insertedAtGameTime;
         return item;
     }
 
@@ -89,6 +91,12 @@ public class TravelingItem {
     // Serialized so an unloaded chunk can resume the same in-flight accounting in the same server
     // session. A full restart still rebuilds network order books independently of this id.
     @Nullable private UUID deliveryId;
+    /**
+     * Game time at which this item entered its current pipe. Server processing skips that same
+     * tick so a 1.0 block/tick hand-off cannot cascade through several pipes according to block
+     * entity tick order. Serialized so save/reload and client sync keep the same phase.
+     */
+    private long insertedAtGameTime = -1L;
     /**
      * Whether this packet is cargo already supplied through a remote gateway for a local order.
      * The flag lives only while the stack is a TravelingItem: once it enters the requester's
@@ -120,20 +128,26 @@ public class TravelingItem {
     }
 
     /**
-     * Update the item's position along the pipe.
-     * Applies acceleration or drag, and if above max speed, decelerates to hit max at the segment exit.
-     * @param accelerationRate How quickly to adjust speed (positive or negative)
-     * @param dragCoefficient Fraction of speed lost per tick when not accelerating
-     * @param maxSpeed Maximum allowed speed
-     * @param minSpeed Speed floor; the pipe's configured minimum, not a constant
+     * Update the item's position along the pipe at the fixed speed of the pipe currently carrying it.
+     * Any speed carried over from another pipe or an old save is replaced immediately; there is no
+     * inertia, acceleration, drag, or exit-profile deceleration.
+     *
+     * @param fixedSpeed pipe-determined speed in blocks per tick
      * @return true if item reached the end of this pipe segment
      */
-    public boolean tick(float accelerationRate, float dragCoefficient, float maxSpeed, float minSpeed) {
-        speed = new TravelingItemPhysics(minSpeed)
-                .updateSpeed(speed, progress, accelerationRate, dragCoefficient, maxSpeed);
+    public boolean tick(float fixedSpeed) {
+        speed = sanitizeFixedSpeed(fixedSpeed);
         progress += speed;
         if (destination != null && remainingTtl > 0) remainingTtl--;
         return progress >= SERVER_EXIT_THRESHOLD;
+    }
+
+    /** Defensive guard for bypassed or corrupt config values; normal validation rejects them earlier. */
+    private static float sanitizeFixedSpeed(float fixedSpeed) {
+        if (!Float.isFinite(fixedSpeed) || fixedSpeed <= 0.0f) {
+            return DEFAULT_MIN_SPEED;
+        }
+        return Math.min(fixedSpeed, SERVER_EXIT_THRESHOLD);
     }
 
     /**
@@ -269,5 +283,13 @@ public class TravelingItem {
 
     public void clearFallbackSinkDelivery() {
         this.fallbackSinkDelivery = false;
+    }
+
+    public long getInsertedAtGameTime() {
+        return insertedAtGameTime;
+    }
+
+    public void setInsertedAtGameTime(long insertedAtGameTime) {
+        this.insertedAtGameTime = insertedAtGameTime;
     }
 }

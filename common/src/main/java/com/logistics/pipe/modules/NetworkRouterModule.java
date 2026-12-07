@@ -32,20 +32,12 @@ import java.util.List;
  * Regular transport pipes (copper, iron, etc.) should NOT have this module.
  */
 public class NetworkRouterModule implements Module, RoutingModule {
-    // Accelerate aggressively so items reach ITEM_NETWORK_SPEED within one pipe segment.
-    // ITEM_NETWORK_SPEED (0.2) - ITEM_MIN_SPEED (0.02) = 0.18 over ~5 ticks → 0.036/tick.
-    private static final float NETWORK_ACCELERATION = 0.04f;
     // Energy cost to assign a destination for an unrouted item.
     private static final long RF_PER_ROUTE = 2;
     // Power-status tint: green = powered network link, red = anything else (unpowered, inventory, machine).
     // Package-private so the arm-tint test can assert against them without duplicating the literals.
     static final int ARM_TINT_POWERED = 0x00FF00;
     static final int ARM_TINT_UNPOWERED = 0xFF0000;
-
-    @Override
-    public float getAcceleration(PipeContext ctx) {
-        return NETWORK_ACCELERATION;
-    }
 
     /**
      * Tints this smart pipe's arms by status: green when the arm links into a powered network (a
@@ -71,7 +63,7 @@ public class NetworkRouterModule implements Module, RoutingModule {
 
     @Override
     public float getMaxSpeed(PipeContext ctx) {
-        return LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_INJECT_SPEED);
+        return LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_LOGISTICS_SPEED);
     }
 
     @Override

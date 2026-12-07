@@ -2,8 +2,6 @@ package com.logistics.pipe.modules;
 
 import com.logistics.LogisticsConfigHost;
 import com.logistics.LogisticsPipe;
-
-import com.logistics.LogisticsPipe;
 import com.logistics.core.lib.pipe.Module;
 import com.logistics.core.lib.resource.ResourceId;
 import com.logistics.core.lib.pipe.PipeContext;
@@ -13,13 +11,10 @@ import org.jetbrains.annotations.Nullable;
 public class BoostModule implements Module {
 
     @Override
-    public float getAcceleration(PipeContext ctx) {
-        return ctx.isPowered() ? LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_ACCELERATION) : 0f;
-    }
-
-    @Override
     public float getMaxSpeed(PipeContext ctx) {
-        return LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_MAX_SPEED) * 4.0f;
+        return ctx.isPowered()
+                ? LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_GOLD_POWERED_SPEED)
+                : 0f;
     }
 
     @Override

@@ -451,32 +451,6 @@ public class ChassisPipe extends ItemPipe {
     }
 
     @Override
-    public float getAccelerationRate(PipeContext ctx) {
-        for (DynamicModule entry : getDynamicModuleEntries(ctx)) {
-            float accel = entry.module().getAcceleration(entry.scopedContext(ctx));
-            if (accel > 0f) return accel;
-        }
-        for (Module module : getStaticModules()) {
-            float accel = module.getAcceleration(ctx);
-            if (accel > 0f) return accel;
-        }
-        return 0f;
-    }
-
-    @Override
-    public float getDrag(PipeContext ctx) {
-        for (DynamicModule entry : getDynamicModuleEntries(ctx)) {
-            float drag = entry.module().getDrag(entry.scopedContext(ctx));
-            if (drag > 0f) return drag;
-        }
-        for (Module module : getStaticModules()) {
-            float drag = module.getDrag(ctx);
-            if (drag > 0f) return drag;
-        }
-        return LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_DRAG);
-    }
-
-    @Override
     public float getMaxSpeed(PipeContext ctx) {
         for (DynamicModule entry : getDynamicModuleEntries(ctx)) {
             float max = entry.module().getMaxSpeed(entry.scopedContext(ctx));
