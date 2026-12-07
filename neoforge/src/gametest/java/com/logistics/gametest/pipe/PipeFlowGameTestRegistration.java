@@ -178,4 +178,17 @@ public final class PipeFlowGameTestRegistration {
         PipeFlowGameTestBody.testFullDestinationConservesBlockedCargo(context);
     }
 
+
+    /** Breaking a pipe mid-transit intentionally drops and conserves its cargo. */
+    @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 60)
+    public static void testBrokenPipeDropsAndConservesInTransitCargo(GameTestHelper context) {
+        PipeFlowGameTestBody.testBrokenPipeDropsAndConservesInTransitCargo(context);
+    }
+
+    /** Partial destination insertion accounts for every blocked remainder item. */
+    @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 60)
+    public static void testPartialDestinationInsertionConservesRemainder(GameTestHelper context) {
+        PipeFlowGameTestBody.testPartialDestinationInsertionConservesRemainder(context);
+    }
+
 }

@@ -889,6 +889,94 @@ public class PipeFlowGameTestBody {
         });
     }
 
+
+    /** Breaking a pipe mid-transit drops its cargo as world entities; those drops are accounted, not loss. */
+    public static void testBrokenPipeDropsAndConservesInTransitCargo(GameTestHelper context) {
+        BlockPos pipe1 = new BlockPos(1, 2, 1);
+        BlockPos pipe2 = new BlockPos(2, 2, 1);
+        BlockPos chestPos = new BlockPos(3, 2, 1);
+        context.setBlock(chestPos, Blocks.CHEST);
+        context.setBlock(pipe2, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        context.setBlock(pipe1, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        PipeBlockEntity entry = (PipeBlockEntity) context.getBlockEntity(pipe1);
+        if (!entry.forceAddItem(new TravelingItem(new ItemStack(Items.DIAMOND, 5), Direction.WEST, 0.2f), Direction.WEST)) {
+            context.fail("Broken-pipe lane should accept cargo");
+            return;
+        }
+        boolean[] broken = {false};
+        context.onEachTick(() -> {
+            if (broken[0]) {
+                return;
+            }
+            PipeBlockEntity middle = (PipeBlockEntity) context.getBlockEntity(pipe2);
+            if (middle != null && !middle.getTravelingItems().isEmpty()) {
+                context.setBlock(pipe2, Blocks.AIR);
+                broken[0] = true;
+            }
+        });
+        context.runAfterDelay(35, () -> {
+            if (!broken[0]) {
+                context.fail("Cargo never entered the pipe selected for destruction");
+                return;
+            }
+            int inPipe = entry.getTravelingItems().stream().mapToInt(item -> item.getStack().getCount()).sum();
+            int inChest = 0;
+            ChestBlockEntity chest = (ChestBlockEntity) context.getBlockEntity(chestPos);
+            for (int slot = 0; slot < chest.getContainerSize(); slot++) {
+                ItemStack stack = chest.getItem(slot);
+                if (stack.is(Items.DIAMOND)) inChest += stack.getCount();
+            }
+            AABB around = new AABB(context.absolutePos(pipe2)).inflate(2.0);
+            long dropped = context.getLevel().getEntitiesOfClass(ItemEntity.class, around,
+                    entity -> entity.getItem().is(Items.DIAMOND)).stream()
+                    .mapToLong(entity -> entity.getItem().getCount()).sum();
+            if (dropped != 5 || inPipe + inChest + dropped != 5) {
+                context.fail("Broken-pipe conservation mismatch: inPipe=" + inPipe + ", inChest=" + inChest
+                        + ", dropped=" + dropped + " (expected all 5 as intentional drops)");
+                return;
+            }
+            context.succeed();
+        });
+    }
+
+    /** A nearly full destination accepts only the available remainder; every blocked item remains accounted. */
+    public static void testPartialDestinationInsertionConservesRemainder(GameTestHelper context) {
+        BlockPos pipePos = new BlockPos(1, 2, 1);
+        BlockPos chestPos = new BlockPos(2, 2, 1);
+        context.setBlock(chestPos, Blocks.CHEST);
+        context.setBlock(pipePos, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        ChestBlockEntity chest = (ChestBlockEntity) context.getBlockEntity(chestPos);
+        chest.setItem(0, new ItemStack(Items.DIAMOND, 63));
+        for (int slot = 1; slot < chest.getContainerSize(); slot++) {
+            chest.setItem(slot, new ItemStack(Items.COBBLESTONE, 64));
+        }
+        PipeBlockEntity pipe = (PipeBlockEntity) context.getBlockEntity(pipePos);
+        if (!pipe.forceAddItem(new TravelingItem(new ItemStack(Items.DIAMOND, 64), Direction.WEST, 0.2f), Direction.WEST)) {
+            context.fail("Partial-insertion lane should accept cargo");
+            return;
+        }
+        context.runAfterDelay(40, () -> {
+            int inPipe = pipe.getTravelingItems().stream().mapToInt(item -> item.getStack().getCount()).sum();
+            int diamondsInChest = 0;
+            for (int slot = 0; slot < chest.getContainerSize(); slot++) {
+                ItemStack stack = chest.getItem(slot);
+                if (stack.is(Items.DIAMOND)) diamondsInChest += stack.getCount();
+            }
+            int deliveredDelta = diamondsInChest - 63;
+            AABB around = new AABB(context.absolutePos(pipePos)).inflate(2.0);
+            long dropped = context.getLevel().getEntitiesOfClass(ItemEntity.class, around,
+                    entity -> entity.getItem().is(Items.DIAMOND)).stream()
+                    .mapToLong(entity -> entity.getItem().getCount()).sum();
+            if (deliveredDelta != 1 || inPipe + deliveredDelta + dropped != 64) {
+                context.fail("Partial insertion conservation mismatch: deliveredDelta=" + deliveredDelta
+                        + ", inPipe=" + inPipe + ", dropped=" + dropped
+                        + " (expected exactly 1 delivered and 63 accounted)");
+                return;
+            }
+            context.succeed();
+        });
+    }
+
     private static String describeItems(PipeBlockEntity pipe) {
         StringBuilder out = new StringBuilder("[");
         for (TravelingItem item : pipe.getTravelingItems()) {

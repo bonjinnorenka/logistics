@@ -23,9 +23,11 @@ import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
+import net.minecraft.world.phys.AABB;
 
 /**
  * Shared network-integration GameTest bodies (see {@code common/build.gradle}). The original
@@ -524,6 +526,104 @@ public class NetworkIntegrationGameTestBody {
                     context.succeed();
                 });
             });
+        });
+    }
+
+
+    /**
+     * High-volume conservation through real logistics pipes: 9 full stacks (576 individual
+     * diamonds) move provider → basic logistics pipe → requester. After delivery settles, the exact
+     * source/destination/transit/world-drop/order-reservation accounting must close with zero residue.
+     */
+    public static void testLogisticsPipeHighVolumeConservation(GameTestHelper context) {
+        final int totalItems = 576;
+        BlockPos sourceChestPos = new BlockPos(0, 1, 0);
+        BlockPos providerPos = new BlockPos(1, 1, 0);
+        BlockPos transportPos = new BlockPos(2, 1, 0);
+        BlockPos requesterPos = new BlockPos(3, 1, 0);
+        BlockPos destChestPos = new BlockPos(4, 1, 0);
+
+        context.setBlock(destChestPos, Blocks.CHEST);
+        context.setBlock(requesterPos, LogisticsPipe.BLOCK.REQUESTER_LOGISTICS_PIPE);
+        context.setBlock(transportPos, LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+        context.setBlock(providerPos, LogisticsPipe.BLOCK.PROVIDER_LOGISTICS_PIPE);
+        context.setBlock(sourceChestPos, Blocks.CHEST);
+        placeChargedPowerJunction(context, transportPos.above());
+
+        ChestBlockEntity sourceChest = (ChestBlockEntity) context.getBlockEntity(sourceChestPos);
+        for (int slot = 0; slot < 9; slot++) {
+            sourceChest.setItem(slot, new ItemStack(Items.DIAMOND, 64));
+        }
+        PipeBlockEntity requesterEntity = (PipeBlockEntity) context.getBlockEntity(requesterPos);
+        PipeBlock requesterBlock = (PipeBlock) requesterEntity.getBlockState().getBlock();
+        RequesterModule requester = requesterBlock.getPipe().getModule(RequesterModule.class, requesterEntity);
+        final PipeContext requesterContext = requesterEntity.createContext();
+        final RequesterModule finalRequester = requester;
+        boolean[] orderedOnce = {false};
+        context.runAfterDelay(20, () -> {
+            var result = finalRequester.requestItem(requesterContext, new ItemStack(Items.DIAMOND), totalItems);
+            if (result.status() != com.logistics.pipe.requester.OrderRequestResult.Status.ACCEPTED) {
+                context.fail("High-volume manual order should be accepted, got " + result.status());
+                return;
+            }
+            orderedOnce[0] = true;
+        });
+
+        int[] maxTravelingObjects = {0};
+        int[] maxInTransitItems = {0};
+        context.onEachTick(() -> {
+            int objects = 0;
+            int items = 0;
+            for (BlockPos pos : new BlockPos[] {providerPos, transportPos, requesterPos}) {
+                PipeBlockEntity pipe = (PipeBlockEntity) context.getBlockEntity(pos);
+                if (pipe == null) continue;
+                objects += pipe.getTravelingItems().size();
+                for (TravelingItem item : pipe.getTravelingItems()) {
+                    items += item.getStack().getCount();
+                }
+            }
+            maxTravelingObjects[0] = Math.max(maxTravelingObjects[0], objects);
+            maxInTransitItems[0] = Math.max(maxInTransitItems[0], items);
+        });
+
+        context.runAfterDelay(800, () -> {
+            if (!orderedOnce[0]) {
+                context.fail("High-volume manual order was never accepted");
+                return;
+            }
+            int source = countItems(context, sourceChestPos, Items.DIAMOND);
+            int delivered = countItems(context, destChestPos, Items.DIAMOND);
+            int inTransitItems = 0;
+            int travelingObjects = 0;
+            for (BlockPos pos : new BlockPos[] {providerPos, transportPos, requesterPos}) {
+                PipeBlockEntity pipe = (PipeBlockEntity) context.getBlockEntity(pos);
+                travelingObjects += pipe.getTravelingItems().size();
+                for (TravelingItem item : pipe.getTravelingItems()) {
+                    if (item.getStack().is(Items.DIAMOND)) {
+                        inTransitItems += item.getStack().getCount();
+                    }
+                }
+            }
+            AABB bounds = new AABB(context.absolutePos(sourceChestPos)).minmax(
+                    new AABB(context.absolutePos(destChestPos))).inflate(2.0);
+            long dropped = context.getLevel().getEntitiesOfClass(ItemEntity.class, bounds,
+                    entity -> entity.getItem().is(Items.DIAMOND)).stream()
+                    .mapToLong(entity -> entity.getItem().getCount()).sum();
+            PipeNetwork network = NetworkRegistry.getNetwork(context.getLevel(), context.absolutePos(requesterPos));
+            long ordered = network == null ? -1 : network.getOrderedAmountFor(
+                    context.absolutePos(requesterPos), new ItemStack(Items.DIAMOND));
+            long accounted = source + delivered + inTransitItems + dropped;
+            if (source != 0 || delivered != totalItems || inTransitItems != 0 || dropped != 0
+                    || ordered != 0 || accounted != totalItems) {
+                context.fail("Logistics high-volume conservation mismatch: inputItems=" + totalItems
+                        + ", source=" + source + ", delivered=" + delivered
+                        + ", inTransitItems=" + inTransitItems + ", travelingObjects=" + travelingObjects
+                        + ", dropped=" + dropped + ", orderedReservation=" + ordered
+                        + ", accounted=" + accounted + ", maxInTransitItems=" + maxInTransitItems[0]
+                        + ", maxTravelingObjects=" + maxTravelingObjects[0]);
+                return;
+            }
+            context.succeed();
         });
     }
 

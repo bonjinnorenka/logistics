@@ -152,4 +152,11 @@ public class NetworkIntegrationGameTest {
         NetworkIntegrationGameTestBody.testProviderExternalInventoryIncreaseRefreshesSupply(context);
     }
 
+
+    /** High-volume stack conservation through real provider/logistics/requester pipes. */
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 1000)
+    public void testLogisticsPipeHighVolumeConservation(GameTestHelper context) {
+        NetworkIntegrationGameTestBody.testLogisticsPipeHighVolumeConservation(context);
+    }
+
 }
