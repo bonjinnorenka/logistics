@@ -19,7 +19,7 @@ import net.minecraft.world.phys.AABB;
  * same world and requires the cargo to finish exactly once. Without the env var the test is inert.
  */
 public final class PipeRestartPersistenceGameTestBody {
-    private static final BlockPos LANE_ORIGIN = new BlockPos(1024, 80, 1024);
+    private static final BlockPos LANE_ORIGIN = new BlockPos(1023, 80, 1024);
     private static final int CARGO_ITEMS = 5;
 
     private PipeRestartPersistenceGameTestBody() {}
