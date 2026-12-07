@@ -182,4 +182,47 @@ public class PipeFlowGameTest {
         PipeFlowGameTestBody.testHighSpeedSustainedThroughputConservation(context);
     }
 
+
+    /** Strict one-pipe-per-tick ownership eastward with reverse placement order. */
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 20)
+    public void testStrictGoldLaneEastReversePlacement(GameTestHelper context) {
+        PipeFlowGameTestBody.testStrictGoldLaneEastReversePlacement(context);
+    }
+
+    /** Strict one-pipe-per-tick ownership westward with forward placement order. */
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 20)
+    public void testStrictGoldLaneWestForwardPlacement(GameTestHelper context) {
+        PipeFlowGameTestBody.testStrictGoldLaneWestForwardPlacement(context);
+    }
+
+    /** Strict one-pipe-per-tick ownership northward with reverse placement order. */
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 20)
+    public void testStrictGoldLaneNorthReversePlacement(GameTestHelper context) {
+        PipeFlowGameTestBody.testStrictGoldLaneNorthReversePlacement(context);
+    }
+
+    /** Strict one-pipe-per-tick ownership southward with forward placement order. */
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 20)
+    public void testStrictGoldLaneSouthForwardPlacement(GameTestHelper context) {
+        PipeFlowGameTestBody.testStrictGoldLaneSouthForwardPlacement(context);
+    }
+
+    /** Million-item, multi-lane stack throughput conservation stress. */
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 1300)
+    public void testMillionItemHighThroughputConservation(GameTestHelper context) {
+        PipeFlowGameTestBody.testMillionItemHighThroughputConservation(context);
+    }
+
+    /** Removing redstone power mid-transit slows but conserves the item. */
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 80)
+    public void testRedstonePowerRemovedMidTransit(GameTestHelper context) {
+        PipeFlowGameTestBody.testRedstonePowerRemovedMidTransit(context);
+    }
+
+    /** Full destination chest must not delete blocked cargo. */
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 60)
+    public void testFullDestinationConservesBlockedCargo(GameTestHelper context) {
+        PipeFlowGameTestBody.testFullDestinationConservesBlockedCargo(context);
+    }
+
 }

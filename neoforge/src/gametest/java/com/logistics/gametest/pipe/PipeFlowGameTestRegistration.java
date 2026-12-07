@@ -134,4 +134,48 @@ public final class PipeFlowGameTestRegistration {
         PipeFlowGameTestBody.testHighSpeedSustainedThroughputConservation(context);
     }
 
+
+    /** Strict one-pipe-per-tick ownership eastward with reverse placement order. */
+    @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 20)
+    public static void testStrictGoldLaneEastReversePlacement(GameTestHelper context) {
+        PipeFlowGameTestBody.testStrictGoldLaneEastReversePlacement(context);
+    }
+
+    /** Strict one-pipe-per-tick ownership westward with forward placement order. */
+    @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 20)
+    public static void testStrictGoldLaneWestForwardPlacement(GameTestHelper context) {
+        PipeFlowGameTestBody.testStrictGoldLaneWestForwardPlacement(context);
+    }
+
+    /** Strict one-pipe-per-tick ownership northward with reverse placement order. */
+    @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 20)
+    public static void testStrictGoldLaneNorthReversePlacement(GameTestHelper context) {
+        PipeFlowGameTestBody.testStrictGoldLaneNorthReversePlacement(context);
+    }
+
+    /** Strict one-pipe-per-tick ownership southward with forward placement order. */
+    @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 20)
+    public static void testStrictGoldLaneSouthForwardPlacement(GameTestHelper context) {
+        PipeFlowGameTestBody.testStrictGoldLaneSouthForwardPlacement(context);
+    }
+
+
+    /** Million-item, multi-lane stack throughput conservation stress. */
+    @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 1300)
+    public static void testMillionItemHighThroughputConservation(GameTestHelper context) {
+        PipeFlowGameTestBody.testMillionItemHighThroughputConservation(context);
+    }
+
+    /** Removing redstone power mid-transit slows but conserves the item. */
+    @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 80)
+    public static void testRedstonePowerRemovedMidTransit(GameTestHelper context) {
+        PipeFlowGameTestBody.testRedstonePowerRemovedMidTransit(context);
+    }
+
+    /** Full destination chest must not delete blocked cargo. */
+    @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 60)
+    public static void testFullDestinationConservesBlockedCargo(GameTestHelper context) {
+        PipeFlowGameTestBody.testFullDestinationConservesBlockedCargo(context);
+    }
+
 }

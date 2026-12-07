@@ -113,6 +113,6 @@ class SimpleModulesTest extends MinecraftTestEnvironment {
     @DisplayName("NetworkRouterModule.getMaxSpeed returns pipe.injectSpeed from config")
     void networkRouterModule_getMaxSpeed_returnsNetworkSpeed() {
         NetworkRouterModule module = new NetworkRouterModule();
-        assertThat(module.getMaxSpeed(ctx)).isEqualTo(LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_INJECT_SPEED));
+        assertThat(module.getMaxSpeed(ctx)).isEqualTo(LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_LOGISTICS_SPEED));
     }
 }

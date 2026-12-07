@@ -156,7 +156,16 @@ public final class LogisticsPipe extends LogisticsMod implements DomainBootstrap
                 .describe("Fixed item speed in a redstone-powered gold transport pipe (blocks/tick, max 1.0)")
                 .register();
 
-        public static final ConfigKey<Float> PIPE_INJECT_SPEED = pipes.defineFloat("inject_speed", 1.0f)
+        // Retained so existing config files keep loading. This was the pre-fixed-speed initial
+        // injection speed and is no longer a transport-speed control.
+        public static final ConfigKey<Float> PIPE_INJECT_SPEED = pipes.defineFloat("inject_speed", 0.2f)
+                .finite()
+                .greaterThan(0.0f)
+                .max(1.0f)
+                .describe("Deprecated and unused: initial network injection speed before fixed-speed transport")
+                .register();
+
+        public static final ConfigKey<Float> PIPE_LOGISTICS_SPEED = pipes.defineFloat("logistics_speed", 1.0f)
                 .finite()
                 .greaterThan(0.0f)
                 .max(1.0f)

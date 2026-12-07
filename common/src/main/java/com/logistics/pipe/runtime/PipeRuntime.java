@@ -245,11 +245,10 @@ public final class PipeRuntime {
     }
 
     private static void processItem(TickContext ctx, TravelingItem item, ItemTickState itemState) {
-        // A hand-off happens after the source pipe's item processing. Without this phase guard a
-        // 1.0 block/tick item inserted into a pipe that has not ticked yet would cross and leave
-        // that pipe in the same game tick, making traversal distance depend on block entity order.
-        if (ctx.fixedSpeed() >= TravelingItem.SERVER_EXIT_THRESHOLD
-                && item.getInsertedAtGameTime() == ctx.world().getGameTime()) {
+        // A hand-off happens after the source pipe's item processing. The receiving pipe must not
+        // advance that item again until the next game tick at any fixed speed: otherwise traversal
+        // time depends on whether the receiver's block entity ticks before or after the sender.
+        if (item.getInsertedAtGameTime() == ctx.world().getGameTime()) {
             return;
         }
 

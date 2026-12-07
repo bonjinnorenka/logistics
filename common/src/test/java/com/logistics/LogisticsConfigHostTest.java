@@ -130,11 +130,12 @@ class LogisticsConfigHostTest {
         List<ConfigKey<Float>> keys = List.of(
                 LogisticsPipe.CONFIG.PIPE_MAX_SPEED,
                 LogisticsPipe.CONFIG.PIPE_GOLD_POWERED_SPEED,
-                LogisticsPipe.CONFIG.PIPE_INJECT_SPEED);
+                LogisticsPipe.CONFIG.PIPE_LOGISTICS_SPEED);
 
         assertThat(LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_MAX_SPEED)).isEqualTo(0.16f);
         assertThat(LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_GOLD_POWERED_SPEED)).isEqualTo(1.0f);
-        assertThat(LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_INJECT_SPEED)).isEqualTo(1.0f);
+        assertThat(LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_LOGISTICS_SPEED)).isEqualTo(1.0f);
+        assertThat(LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_INJECT_SPEED)).isEqualTo(0.2f);
 
         for (ConfigKey<Float> key : keys) {
             float original = LogisticsConfigHost.get(key);
@@ -149,6 +150,24 @@ class LogisticsConfigHostTest {
             } finally {
                 pipes.set(key, original);
             }
+        }
+    }
+
+
+    @Test
+    @DisplayName("legacy inject_speed remains untouched while logistics_speed independently defaults to 1.0")
+    void legacyInjectSpeedDoesNotControlFixedLogisticsSpeed() {
+        Config pipes = ConfigRegistry.config(LogisticsPipe.CONFIG.PIPE_INJECT_SPEED.configId());
+        float originalLegacy = LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_INJECT_SPEED);
+        float originalLogistics = LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_LOGISTICS_SPEED);
+        try {
+            assertThat(pipes.trySet(LogisticsPipe.CONFIG.PIPE_INJECT_SPEED, 0.2f)).isTrue();
+
+            assertThat(LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_INJECT_SPEED)).isEqualTo(0.2f);
+            assertThat(LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_LOGISTICS_SPEED)).isEqualTo(1.0f);
+        } finally {
+            pipes.set(LogisticsPipe.CONFIG.PIPE_INJECT_SPEED, originalLegacy);
+            pipes.set(LogisticsPipe.CONFIG.PIPE_LOGISTICS_SPEED, originalLogistics);
         }
     }
 

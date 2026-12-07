@@ -578,6 +578,317 @@ public class PipeFlowGameTestBody {
         context.succeedWhen(() -> assertChestCount(context, chestPos, Items.DIAMOND, 1024));
     }
 
+
+    /**
+     * Strict one-pipe-per-tick check for a straight powered-gold lane. The first observed
+     * handoff defines tick zero; pipe2 must own the item that tick, pipe3 exactly the next
+     * tick, and the chest exactly one tick later, with no overlap or cascade.
+     */
+    public static void testStrictGoldLaneEastReversePlacement(GameTestHelper context) {
+        runStrictGoldLane(context, Direction.EAST, false);
+    }
+
+    /** Same strict timing in the opposite horizontal direction, with forward placement order. */
+    public static void testStrictGoldLaneWestForwardPlacement(GameTestHelper context) {
+        runStrictGoldLane(context, Direction.WEST, true);
+    }
+
+    /** Same strict timing northward; guards against axis-specific tick-order assumptions. */
+    public static void testStrictGoldLaneNorthReversePlacement(GameTestHelper context) {
+        runStrictGoldLane(context, Direction.NORTH, false);
+    }
+
+    /** Same strict timing southward, with forward placement order. */
+    public static void testStrictGoldLaneSouthForwardPlacement(GameTestHelper context) {
+        runStrictGoldLane(context, Direction.SOUTH, true);
+    }
+
+    private static void runStrictGoldLane(GameTestHelper context, Direction travel, boolean placeForward) {
+        boolean positive = travel.getAxisDirection() == Direction.AxisDirection.POSITIVE;
+        int start = positive ? 1 : 4;
+        int step = positive ? 1 : -1;
+        BlockPos pipe1 = lanePos(travel, start);
+        BlockPos pipe2 = lanePos(travel, start + step);
+        BlockPos pipe3 = lanePos(travel, start + 2 * step);
+        BlockPos chestPos = lanePos(travel, start + 3 * step);
+
+        context.setBlock(chestPos, Blocks.CHEST);
+        BlockPos[] placementOrder = placeForward
+                ? new BlockPos[] {pipe1, pipe2, pipe3}
+                : new BlockPos[] {pipe3, pipe2, pipe1};
+        for (BlockPos pos : placementOrder) {
+            context.setBlock(pos, LogisticsPipe.BLOCK.GOLD_TRANSPORT_PIPE);
+        }
+        for (BlockPos pos : new BlockPos[] {pipe1, pipe2, pipe3}) {
+            context.setBlock(pos.below(), Blocks.REDSTONE_BLOCK);
+        }
+
+        PipeBlockEntity entry = (PipeBlockEntity) context.getBlockEntity(pipe1);
+        PipeBlockEntity middle = (PipeBlockEntity) context.getBlockEntity(pipe2);
+        PipeBlockEntity exit = (PipeBlockEntity) context.getBlockEntity(pipe3);
+        if (entry == null || middle == null || exit == null) {
+            context.fail("Strict gold lane pipes should have block entities");
+            return;
+        }
+        if (!entry.isPowered() || !middle.isPowered() || !exit.isPowered()) {
+            context.fail("Strict gold lane setup should power every pipe");
+            return;
+        }
+        if (!entry.forceAddItem(
+                new TravelingItem(new ItemStack(Items.DIAMOND), travel.getOpposite(), 1.0f), travel.getOpposite())) {
+            context.fail("Strict gold lane should accept the diamond");
+            return;
+        }
+
+        long[] handoffTick = {-1L};
+        boolean[] complete = {false};
+        String[] failure = {null};
+        context.onEachTick(() -> {
+            if (complete[0] || failure[0] != null) {
+                return;
+            }
+            long now = context.getLevel().getGameTime();
+            if (handoffTick[0] < 0) {
+                if (entry.getTravelingItems().isEmpty() && !middle.getTravelingItems().isEmpty()) {
+                    handoffTick[0] = now;
+                } else {
+                    return;
+                }
+            }
+            long phase = now - handoffTick[0];
+            if (phase == 0) {
+                failure[0] = assertOnlyOwner(context, chestPos, entry, middle, exit, 1, "handoff tick");
+            } else if (phase == 1) {
+                failure[0] = assertOnlyOwner(context, chestPos, entry, middle, exit, 2, "next tick");
+            } else if (phase == 2) {
+                failure[0] = assertOnlyOwner(context, chestPos, entry, middle, exit, 3, "arrival tick");
+                complete[0] = failure[0] == null;
+            } else if (phase > 2) {
+                failure[0] = "Diamond did not reach the chest exactly one tick after pipe3 ownership";
+            }
+        });
+
+        context.runAfterDelay(10, () -> {
+            if (failure[0] != null) {
+                context.fail(failure[0]);
+                return;
+            }
+            if (!complete[0]) {
+                context.fail("Strict gold lane never completed the expected handoff sequence");
+                return;
+            }
+            context.succeed();
+        });
+    }
+
+    private static BlockPos lanePos(Direction travel, int coordinate) {
+        return travel.getAxis() == Direction.Axis.X
+                ? new BlockPos(coordinate, 2, 1)
+                : new BlockPos(1, 2, coordinate);
+    }
+
+    /**
+     * owner 1/2 = pipe2/pipe3, owner 3 = destination chest. Returns null on exact ownership.
+     */
+    private static String assertOnlyOwner(
+            GameTestHelper context,
+            BlockPos chestPos,
+            PipeBlockEntity pipe1,
+            PipeBlockEntity pipe2,
+            PipeBlockEntity pipe3,
+            int owner,
+            String label) {
+        boolean p1 = !pipe1.getTravelingItems().isEmpty();
+        boolean p2 = !pipe2.getTravelingItems().isEmpty();
+        boolean p3 = !pipe3.getTravelingItems().isEmpty();
+        ChestBlockEntity chest = (ChestBlockEntity) context.getBlockEntity(chestPos);
+        boolean inChest = chest != null && chest.hasAnyMatching(stack -> stack.is(Items.DIAMOND));
+        boolean correct = switch (owner) {
+            case 1 -> !p1 && p2 && !p3 && !inChest;
+            case 2 -> !p1 && !p2 && p3 && !inChest;
+            default -> !p1 && !p2 && !p3 && inChest;
+        };
+        if (!correct) {
+            return "Wrong owner at " + label + ": pipe1=" + p1 + ", pipe2=" + p2 + ", pipe3=" + p3
+                    + ", chest=" + inChest;
+        }
+        return null;
+    }
+
+
+    /**
+     * Million-item conservation stress: sixteen independent powered-gold lanes each receive one
+     * full stack per tick until 15,632 TravelingItem objects / 1,000,448 individual diamonds have
+     * been accepted. Delivered items are counted every tick and then removed by the test harness so
+     * the small structure does not fill; those harness removals are part of the delivered total.
+     */
+    public static void testMillionItemHighThroughputConservation(GameTestHelper context) {
+        final int lanes = 16;
+        final int targetStacks = 15_632; // 15,632 * 64 = 1,000,448 individual items
+        PipeBlockEntity[] entries = new PipeBlockEntity[lanes];
+        PipeBlockEntity[] exits = new PipeBlockEntity[lanes];
+        BlockPos[] chestPositions = new BlockPos[lanes];
+        int lane = 0;
+        for (int y = 1; y <= 7; y += 2) {
+            for (int z = 1; z <= 7; z += 2) {
+                BlockPos pipe1 = new BlockPos(1, y, z);
+                BlockPos pipe2 = new BlockPos(2, y, z);
+                BlockPos chestPos = new BlockPos(3, y, z);
+                context.setBlock(chestPos, Blocks.CHEST);
+                context.setBlock(pipe2, LogisticsPipe.BLOCK.GOLD_TRANSPORT_PIPE);
+                context.setBlock(pipe1, LogisticsPipe.BLOCK.GOLD_TRANSPORT_PIPE);
+                context.setBlock(pipe1.below(), Blocks.REDSTONE_BLOCK);
+                context.setBlock(pipe2.below(), Blocks.REDSTONE_BLOCK);
+                entries[lane] = (PipeBlockEntity) context.getBlockEntity(pipe1);
+                exits[lane] = (PipeBlockEntity) context.getBlockEntity(pipe2);
+                chestPositions[lane] = chestPos;
+                lane++;
+            }
+        }
+        for (int i = 0; i < lanes; i++) {
+            if (entries[i] == null || exits[i] == null || !entries[i].isPowered() || !exits[i].isPowered()) {
+                context.fail("Million-item stress lane setup failed at lane " + i);
+                return;
+            }
+        }
+
+        AtomicInteger acceptedStacks = new AtomicInteger();
+        long[] deliveredItems = {0L};
+        context.onEachTick(() -> {
+            for (int i = 0; i < lanes; i++) {
+                ChestBlockEntity chest = (ChestBlockEntity) context.getBlockEntity(chestPositions[i]);
+                if (chest != null) {
+                    for (int slot = 0; slot < chest.getContainerSize(); slot++) {
+                        ItemStack stack = chest.getItem(slot);
+                        if (stack.is(Items.DIAMOND)) {
+                            deliveredItems[0] += stack.getCount();
+                            chest.setItem(slot, ItemStack.EMPTY);
+                        }
+                    }
+                }
+            }
+            if (acceptedStacks.get() >= targetStacks) {
+                return;
+            }
+            for (PipeBlockEntity entry : entries) {
+                if (acceptedStacks.get() >= targetStacks) {
+                    break;
+                }
+                TravelingItem stack = new TravelingItem(new ItemStack(Items.DIAMOND, 64), Direction.WEST, 1.0f);
+                // Capacity-refused offers were never inserted, so not counting them preserves exact input accounting.
+                if (entry.forceAddItem(stack, Direction.WEST)) {
+                    acceptedStacks.incrementAndGet();
+                }
+            }
+        });
+
+        // At full throughput injection finishes around tick 977. The remainder gives rejected-input
+        // retries, draining, and several post-completion verification ticks without hiding failure.
+        context.runAfterDelay(1_250, () -> {
+            long inputItems = (long) acceptedStacks.get() * 64L;
+            long inTransitItems = 0L;
+            int travelingObjects = 0;
+            for (int i = 0; i < lanes; i++) {
+                for (PipeBlockEntity pipe : new PipeBlockEntity[] {entries[i], exits[i]}) {
+                    travelingObjects += pipe.getTravelingItems().size();
+                    for (TravelingItem item : pipe.getTravelingItems()) {
+                        inTransitItems += item.getStack().getCount();
+                    }
+                }
+            }
+            BlockPos absMin = context.absolutePos(new BlockPos(0, 0, 0));
+            BlockPos absMax = context.absolutePos(new BlockPos(7, 7, 7));
+            AABB bounds = new AABB(absMin.getX(), absMin.getY(), absMin.getZ(),
+                    absMax.getX() + 1.0, absMax.getY() + 1.0, absMax.getZ() + 1.0).inflate(1.0);
+            long droppedItems = context.getLevel().getEntitiesOfClass(ItemEntity.class, bounds,
+                    entity -> entity.getItem().is(Items.DIAMOND)).stream()
+                    .mapToLong(entity -> entity.getItem().getCount()).sum();
+            long conserved = deliveredItems[0] + inTransitItems + droppedItems;
+            if (acceptedStacks.get() != targetStacks) {
+                context.fail("Stress accepted only " + acceptedStacks.get() + "/" + targetStacks + " stacks");
+                return;
+            }
+            if (conserved != inputItems) {
+                context.fail("Million-item conservation mismatch: inputItems=" + inputItems
+                        + ", inputObjects=" + targetStacks + ", delivered=" + deliveredItems[0]
+                        + ", inTransitItems=" + inTransitItems + ", travelingObjects=" + travelingObjects
+                        + ", droppedItems=" + droppedItems + ", accounted=" + conserved);
+                return;
+            }
+            if (inTransitItems != 0 || travelingObjects != 0 || droppedItems != 0) {
+                context.fail("Transport drained without loss but left unexpected residue: inTransitItems="
+                        + inTransitItems + ", travelingObjects=" + travelingObjects + ", droppedItems=" + droppedItems);
+                return;
+            }
+            context.succeed();
+        });
+    }
+
+    /** Redstone withdrawn mid-transit must slow the item immediately without losing it. */
+    public static void testRedstonePowerRemovedMidTransit(GameTestHelper context) {
+        BlockPos gold1 = new BlockPos(1, 2, 1);
+        BlockPos gold2 = new BlockPos(2, 2, 1);
+        BlockPos chestPos = new BlockPos(3, 2, 1);
+        context.setBlock(chestPos, Blocks.CHEST);
+        context.setBlock(gold2, LogisticsPipe.BLOCK.GOLD_TRANSPORT_PIPE);
+        context.setBlock(gold1, LogisticsPipe.BLOCK.GOLD_TRANSPORT_PIPE);
+        context.setBlock(gold1.below(), Blocks.REDSTONE_BLOCK);
+        context.setBlock(gold2.below(), Blocks.REDSTONE_BLOCK);
+        PipeBlockEntity entry = (PipeBlockEntity) context.getBlockEntity(gold1);
+        PipeBlockEntity exit = (PipeBlockEntity) context.getBlockEntity(gold2);
+        if (entry == null || exit == null || !entry.isPowered() || !exit.isPowered()) {
+            context.fail("RS-switch lane setup failed");
+            return;
+        }
+        if (!entry.forceAddItem(new TravelingItem(new ItemStack(Items.EMERALD), Direction.WEST, 1.0f), Direction.WEST)) {
+            context.fail("RS-switch lane should accept emerald");
+            return;
+        }
+        context.runAfterDelay(2, () -> context.setBlock(gold2.below(), Blocks.AIR));
+        context.runAfterDelay(3, () -> {
+            if (!exit.isPowered()) {
+                return;
+            }
+            context.fail("Redstone block removal should unpower the downstream gold pipe");
+        });
+        context.succeedWhen(() -> context.assertContainerContains(chestPos, Items.EMERALD));
+    }
+
+    /** A full destination chest creates backpressure/returned residue but must not delete cargo. */
+    public static void testFullDestinationConservesBlockedCargo(GameTestHelper context) {
+        BlockPos pipePos = new BlockPos(1, 2, 1);
+        BlockPos chestPos = new BlockPos(2, 2, 1);
+        context.setBlock(chestPos, Blocks.CHEST);
+        context.setBlock(pipePos, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        ChestBlockEntity chest = (ChestBlockEntity) context.getBlockEntity(chestPos);
+        for (int slot = 0; slot < chest.getContainerSize(); slot++) {
+            chest.setItem(slot, new ItemStack(Items.COBBLESTONE, 64));
+        }
+        PipeBlockEntity pipe = (PipeBlockEntity) context.getBlockEntity(pipePos);
+        if (!pipe.forceAddItem(new TravelingItem(new ItemStack(Items.DIAMOND, 7), Direction.WEST, 0.2f), Direction.WEST)) {
+            context.fail("Full-chest lane should accept diamond cargo");
+            return;
+        }
+        context.runAfterDelay(40, () -> {
+            int inPipe = pipe.getTravelingItems().stream().mapToInt(item -> item.getStack().getCount()).sum();
+            int inChest = 0;
+            for (int slot = 0; slot < chest.getContainerSize(); slot++) {
+                ItemStack stack = chest.getItem(slot);
+                if (stack.is(Items.DIAMOND)) inChest += stack.getCount();
+            }
+            AABB around = new AABB(context.absolutePos(pipePos)).inflate(2.0);
+            long dropped = context.getLevel().getEntitiesOfClass(ItemEntity.class, around,
+                    entity -> entity.getItem().is(Items.DIAMOND)).stream()
+                    .mapToLong(entity -> entity.getItem().getCount()).sum();
+            if (inPipe + inChest + dropped != 7) {
+                context.fail("Blocked cargo conservation mismatch: inPipe=" + inPipe + ", inChest=" + inChest
+                        + ", dropped=" + dropped);
+                return;
+            }
+            context.succeed();
+        });
+    }
+
     private static String describeItems(PipeBlockEntity pipe) {
         StringBuilder out = new StringBuilder("[");
         for (TravelingItem item : pipe.getTravelingItems()) {

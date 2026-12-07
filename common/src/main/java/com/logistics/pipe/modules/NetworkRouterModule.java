@@ -63,7 +63,7 @@ public class NetworkRouterModule implements Module, RoutingModule {
 
     @Override
     public float getMaxSpeed(PipeContext ctx) {
-        return LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_INJECT_SPEED);
+        return LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_LOGISTICS_SPEED);
     }
 
     @Override
