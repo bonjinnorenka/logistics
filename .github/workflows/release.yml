@@ -143,6 +143,7 @@ jobs:
           fi
           gh release create "$RELEASE_TAG" \
             --repo "$GH_REPO" \
+            --verify-tag \
             --title "Logistics fork $RELEASE_TAG" \
             --notes "Minecraft 1.21.1 / NeoForge fork build. See the attached SHA-256 checksum. Back up worlds before updating." \
             release-dist/*

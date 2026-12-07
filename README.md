@@ -6,7 +6,7 @@ Logistics adds visible in-pipe item transport, fluid handling, power distributio
 
 ## Fork-only features
 
-This fork retains the fork-specific work merged on `mc/1.21.1-remote`, including:
+This fork retains the fork-specific feature work now maintained on `main`, including:
 
 - Remote Gateway and Remote Gateway v2
 - modern Request Pipe GUI

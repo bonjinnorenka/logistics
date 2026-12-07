@@ -11,7 +11,7 @@ fi
 
 commit="$(git rev-parse 'HEAD^{commit}')"
 on_line=0
-for branch in mc/1.21.1-remote main; do
+for branch in main; do
     if git fetch --no-tags --quiet origin "$branch" 2>/dev/null; then
         if git merge-base --is-ancestor "$commit" "origin/$branch"; then
             on_line=1

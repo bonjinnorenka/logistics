@@ -7,6 +7,7 @@ Guidance for coding agents working in `bonjinnorenka/logistics`.
 This is an independent **Minecraft 1.21.1 / NeoForge / Java 21** fork of upstream `indemnity83/logistics`.
 
 - Fabric support has been removed. Do not reintroduce Fabric-only dependencies, tasks, CI, or compatibility shims.
+- The single active development line is `main`; target new work and automation there. `mc/1.21.1-remote` is a retained migration reference, not an active development branch.
 - Do not update Minecraft or NeoForge compatibility versions unless explicitly requested.
 - Keep MOD ID `logistics` unchanged.
 - Preserve registry IDs, NBT formats, network protocol, and world compatibility unless the user explicitly approves a migration.
