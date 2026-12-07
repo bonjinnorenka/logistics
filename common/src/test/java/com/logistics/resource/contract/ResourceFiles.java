@@ -66,8 +66,8 @@ final class ResourceFiles {
         return DATA_ROOT;
     }
 
-    /** Loader modules that may ship a resource common deliberately leaves out. */
-    static final List<String> LOADER_MODULES = List.of("fabric", "neoforge");
+    /** Loader modules that may ship a resource common deliberately leaves out. This fork supports NeoForge only. */
+    static final List<String> LOADER_MODULES = List.of("neoforge");
 
     /**
      * {@code <module>/src/main/resources/assets/logistics}. Loader resources are not on the common

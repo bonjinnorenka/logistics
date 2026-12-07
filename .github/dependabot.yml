@@ -1,74 +1,24 @@
 version: 2
 updates:
-  # --- mc/26.2 ---
   - package-ecosystem: "gradle"
     directory: "/"
-    target-branch: "mc/26.2"
+    target-branch: "mc/1.21.1-remote"
     schedule:
       interval: "weekly"
     commit-message:
       prefix: "chore(build)"
       prefix-development: "chore(build)"
+    ignore:
+      # Minecraft/NeoForge compatibility pins are branch policy in gradle.properties and must not float automatically.
+      - dependency-name: "net.neoforged:neoforge"
+      - dependency-name: "net.neoforged:neoform"
+      - dependency-name: "mezz.jei:*"
+      - dependency-name: "maven.modrinth:jade"
 
   - package-ecosystem: "github-actions"
     directory: "/"
-    target-branch: "mc/26.2"
+    target-branch: "mc/1.21.1-remote"
     schedule:
       interval: "weekly"
     commit-message:
       prefix: "chore(ci)"
-
-  # --- mc/26.1 ---
-  - package-ecosystem: "gradle"
-    directory: "/"
-    target-branch: "mc/26.1"
-    schedule:
-      interval: "weekly"
-    commit-message:
-      prefix: "chore(build)"
-      prefix-development: "chore(build)"
-
-  - package-ecosystem: "github-actions"
-    directory: "/"
-    target-branch: "mc/26.1"
-    schedule:
-      interval: "weekly"
-    commit-message:
-      prefix: "chore(ci)"
-
-  # --- mc/1.21.11 ---
-  - package-ecosystem: "gradle"
-    directory: "/"
-    target-branch: "mc/1.21.11"
-    schedule:
-      interval: "weekly"
-    commit-message:
-      prefix: "chore(build)"
-      prefix-development: "chore(build)"
-
-  - package-ecosystem: "github-actions"
-    directory: "/"
-    target-branch: "mc/1.21.11"
-    schedule:
-      interval: "weekly"
-    commit-message:
-      prefix: "chore(ci)"
-
-  # --- mc/1.21.1 ---
-  - package-ecosystem: "gradle"
-    directory: "/"
-    target-branch: "mc/1.21.1"
-    schedule:
-      interval: "weekly"
-    commit-message:
-      prefix: "chore(build)"
-      prefix-development: "chore(build)"
-
-  - package-ecosystem: "github-actions"
-    directory: "/"
-    target-branch: "mc/1.21.1"
-    schedule:
-      interval: "weekly"
-    commit-message:
-      prefix: "chore(ci)"
-      

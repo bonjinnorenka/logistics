@@ -47,11 +47,10 @@ public final class CrashReporting {
     private static final Logger LOGGER = LoggerFactory.getLogger("logistics/crash");
 
     /**
-     * Public Sentry ingest key (DSN). NOT a secret — DSNs are designed to be embedded in shipped
-     * clients. Overridable per-install via the {@code reporting.dsn_override} config key.
+     * This fork has no upstream-controlled default crash-reporting endpoint. Reporting stays inert
+     * unless an installation explicitly supplies its own DSN through {@code reporting.dsn_override}.
      */
-    private static final String DEFAULT_DSN =
-            "https://677897aaa1709d6e63d47ebbed033218@o148290.ingest.us.sentry.io/4511488473169920";
+    private static final String DEFAULT_DSN = "";
 
     /** How long the exit hook waits for queued events to flush, in milliseconds. */
     private static final long FLUSH_TIMEOUT_MS = 2_000L;

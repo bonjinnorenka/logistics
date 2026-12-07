@@ -1,0 +1,42 @@
+name: Bug Report
+description: Report a bug in the NeoForge 1.21.1 fork
+title: "[Bug]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Report bugs in this fork only. Do not install this fork together with upstream Logistics: Automation. Back up worlds before reporting or testing migrations.
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: Mod version/commit, Minecraft version, NeoForge version, Java version
+      placeholder: logistics v0.1.0-fork-mc1.21.1-neoforge, MC 1.21.1, NeoForge 21.1.228, Java 21
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Reproduction steps
+      description: Include world setup, blocks/pipes involved, and whether the world came from upstream Logistics.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and crash reports
+      description: Paste relevant logs or attach files. Do not send secrets.
+    validations:
+      required: false

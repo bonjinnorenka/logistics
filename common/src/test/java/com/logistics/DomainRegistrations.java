@@ -34,5 +34,14 @@ public final class DomainRegistrations {
         LogisticsAutomation.BLOCK.register();
         LogisticsForestry.BLOCK.register();
         LogisticsForestry.ITEM.register();
+
+        // Vanilla populates this lookup inside Items.registerItem, while the mod's shared
+        // bootstrap registers through BuiltInRegistries directly. Loader registration hooks hide
+        // that difference in game; reproduce the resulting lookup here for loader-free tests.
+        net.minecraft.core.registries.BuiltInRegistries.ITEM.forEach(item -> {
+            if (item instanceof net.minecraft.world.item.BlockItem blockItem) {
+                blockItem.registerBlocks(net.minecraft.world.item.Item.BY_BLOCK, item);
+            }
+        });
     }
 }

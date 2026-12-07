@@ -2,7 +2,6 @@
 plugins {
     id 'multiloader-loader'
     id 'net.neoforged.moddev'
-    id 'io.sentry.jvm.gradle'
 }
 
 version = System.getenv("MOD_VERSION") ?: "0.0.0-dev.neoforge"
@@ -42,8 +41,7 @@ java {
 
 // Integration tests using the vanilla/NeoForge GameTest framework. Kept as a separate source
 // set (not `test`) because it boots a real dedicated server via the `gameTestServer` run,
-// rather than running in-process under the plain `test` task. Mirrors fabric/src/gametest,
-// and (like Fabric's separate "logistics_gametest" mod) ships as its own modid rather than
+// rather than running in-process under the plain `test` task. It ships as its own modid rather than
 // folding into the `logistics` mod — see neoforge/src/gametest/resources/META-INF/neoforge.mods.toml.
 sourceSets {
     gametest {
@@ -54,6 +52,7 @@ sourceSets {
 
 neoForge {
     version = neoforge_version
+    accessTransformers.from project(':common').file('src/main/resources/META-INF/logistics-common-accesstransformer.cfg')
     addModdingDependenciesTo sourceSets.gametest
     runs {
         client {
@@ -73,7 +72,7 @@ neoForge {
             // No --report: MC 1.21.1's game test server rejects that option ("report is not a
             // recognized option"), and it fails in the worst possible way — the server exits during
             // startup while the Gradle task still reports success, so every NeoForge feature test
-            // silently does not run. Newer branches pass it; per-test XML stays Fabric-only here.
+            // silently does not run. Newer branches pass it.
         }
     }
     mods {
@@ -111,7 +110,7 @@ dependencies {
 
     // Jade HUD — compile against the API only; loaded in dev via runClient, never bundled.
     // The runtime side is attached to the `client` run alone (below) rather than to runtimeOnly,
-    // mirroring Fabric's modClientRuntimeOnly scoping: Jade registers a server-side handler that
+    // Jade is scoped to the client run because it registers a server-side handler that
     // pings every joining player, which throws on the fake ServerPlayer that
     // GameTestHelper.makeMockServerPlayerInLevel() creates ("Payload jade:server_ping_v1 may not
     // be sent to the client") and wedges runGameTestServer into an endless retry of that test.
@@ -145,29 +144,6 @@ test {
         events "passed", "skipped", "failed"
         exceptionFormat = "full"
     }
-}
-
-// Sentry source-context upload (so stack traces show inline source in Sentry). Gated on the
-// SENTRY_AUTH_TOKEN secret: local/PR builds without it skip the upload entirely and never fail.
-// We manage the SDK dependency ourselves above, so the plugin's auto-install/telemetry stay off.
-def sentryAuthToken = System.getenv("SENTRY_AUTH_TOKEN")
-sentry {
-    includeSourceContext = sentryAuthToken != null && !sentryAuthToken.isEmpty()
-    org = "indmenity83"
-    projectName = "logistics-mod"
-    authToken = sentryAuthToken
-    autoInstallation {
-        enabled = false
-    }
-    telemetry = false
-}
-
-// The Sentry plugin emits generated metadata into the main resources, which withSourcesJar() also
-// picks up; declare the dependency so Gradle doesn't reject the implicit one on `build`.
-tasks.named('sourcesJar') {
-    dependsOn(tasks.matching {
-        it.name.toLowerCase().startsWith('generatesentry') || it.name == 'collectExternalDependenciesForSentry'
-    })
 }
 
 processResources {

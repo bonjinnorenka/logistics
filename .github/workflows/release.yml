@@ -1,0 +1,148 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*-fork-mc1.21.1-neoforge'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing fork tag to validate without publishing
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref_name }}-${{ inputs.tag || '' }}
+  cancel-in-progress: false
+
+jobs:
+  validate-build:
+    name: release-validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      mod_version: ${{ steps.version.outputs.mod_version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ inputs.tag || github.ref_name }}
+
+      - name: Validate release tag and target line
+        id: version
+        run: |
+          set -euo pipefail
+          tag="${{ inputs.tag || github.ref_name }}"
+          if [[ ! "$tag" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-fork-mc1\.21\.1-neoforge$ ]]; then
+            echo "::error::Tag '$tag' does not match v<semver>-fork-mc1.21.1-neoforge"
+            exit 1
+          fi
+          git fetch origin mc/1.21.1-remote main --no-tags || true
+          commit="$(git rev-parse HEAD^{commit})"
+          on_line=0
+          for branch in origin/mc/1.21.1-remote origin/main; do
+            if git rev-parse --verify --quiet "$branch" >/dev/null && git merge-base --is-ancestor "$commit" "$branch"; then
+              on_line=1
+            fi
+          done
+          if [[ "$on_line" != 1 ]]; then
+            echo "::error::Tag commit $commit is not on the accepted development line"
+            exit 1
+          fi
+          grep -qx 'minecraft_version=1.21.1' gradle.properties
+          grep -q '^neoforge_version=' gradle.properties
+          test -d neoforge
+          test ! -d fabric
+          mod_version="${BASH_REMATCH[1]}+mc1.21.1.neoforge.fork"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "mod_version=$mod_version" >> "$GITHUB_OUTPUT"
+          echo "Resolved MOD_VERSION=$mod_version"
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
+      - name: Build and run regression checks
+        env:
+          MOD_VERSION: ${{ steps.version.outputs.mod_version }}
+        run: ./gradlew build spotlessCheck --console=plain 2>&1 | tee release-build.log
+
+      - name: Run full NeoForge GameTest suite
+        run: |
+          rm -rf neoforge/runs/gameTestServer
+          tools/ci/run_gametest.sh release-gametest.log
+
+      - name: Run actual stop/restart persistence check
+        timeout-minutes: 90
+        run: |
+          set -euo pipefail
+          rm -rf neoforge/runs/gameTestServer
+          LOGISTICS_RESTART_PHASE=write tools/ci/run_gametest.sh release-restart-write.log
+          LOGISTICS_RESTART_PHASE=verify tools/ci/run_gametest.sh release-restart-verify.log
+
+      - name: Collect tested distribution jar
+        run: |
+          set -euo pipefail
+          mkdir -p release-dist
+          jar="$(find neoforge/build/libs -maxdepth 1 -type f -name 'logistics-*.jar' ! -name '*sources*' ! -name '*gametest*' | sort | head -1)"
+          test -n "$jar"
+          out="release-dist/logistics-neoforge-mc1.21.1-${{ steps.version.outputs.mod_version }}.jar"
+          cp "$jar" "$out"
+          sha256sum "$out" > "${out}.sha256"
+          cat "${out}.sha256"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 30
+          path: release-dist/
+
+      - name: Upload release validation logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-validation-logs-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 14
+          path: |
+            release-build.log
+            release-gametest.log
+            release-restart-write.log
+            release-restart-verify.log
+            neoforge/runs/gameTestServer/logs/
+
+  publish:
+    name: github-release-publish
+    if: github.event_name == 'push'
+    needs: validate-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: release-dist
+      - name: Publish GitHub Release
+        run: |
+          set -euo pipefail
+          tag="${{ needs.validate-build.outputs.tag }}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "::error::Release $tag already exists; refusing to overwrite it"
+            exit 1
+          fi
+          test "$(find release-dist -type f -name '*.jar' | wc -l)" -eq 1
+          test "$(find release-dist -type f -name '*.sha256' | wc -l)" -eq 1
+          gh release create "$tag" \
+            --title "Logistics fork $tag" \
+            --notes "Minecraft 1.21.1 / NeoForge fork build. See the attached SHA-256 checksum. Back up worlds before updating." \
+            release-dist/*
