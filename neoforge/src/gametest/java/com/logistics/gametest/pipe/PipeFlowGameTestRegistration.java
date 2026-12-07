@@ -191,4 +191,11 @@ public final class PipeFlowGameTestRegistration {
         PipeFlowGameTestBody.testPartialDestinationInsertionConservesRemainder(context);
     }
 
+
+    /** Real chunk unload/reload freezes then resumes in-transit cargo without loss. */
+    @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 260)
+    public static void testInTransitCargoSurvivesRealChunkUnloadReload(GameTestHelper context) {
+        PipeFlowGameTestBody.testInTransitCargoSurvivesRealChunkUnloadReload(context);
+    }
+
 }

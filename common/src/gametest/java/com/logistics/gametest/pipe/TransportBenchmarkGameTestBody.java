@@ -21,6 +21,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
+import net.minecraft.world.level.ChunkPos;
 
 /**
  * Dedicated transport benchmark harness. It is inert in normal GameTest runs unless
@@ -47,13 +48,21 @@ public final class TransportBenchmarkGameTestBody {
         long markerPipeTick = -1;
         int markerPipeIndex = -1;
         long markerChestTick = -1;
+        int markerFirstHandoffIndex = -1;
+        long markerFirstHandoffTick = -1;
+        int markerLastHandoffIndex = -1;
+        long markerLastHandoffTick = -1;
         long inputItems;
         long deliveredItems;
         long measurementDeliveredStart;
         long measurementGcCountStart;
         long measurementGcTimeStart;
+        long measurementDeliveredEnd;
+        long measurementGcCountEnd;
+        long measurementGcTimeEnd;
         long lastNano;
         List<Double> mspt = new ArrayList<>();
+        List<Long> forcedChunks = new ArrayList<>();
         long inFlightSum;
         int inFlightSamples;
         int maxInFlight;
@@ -111,6 +120,10 @@ public final class TransportBenchmarkGameTestBody {
         state.markerPipeTick = -1;
         state.markerPipeIndex = -1;
         state.markerChestTick = -1;
+        state.markerFirstHandoffIndex = -1;
+        state.markerFirstHandoffTick = -1;
+        state.markerLastHandoffIndex = -1;
+        state.markerLastHandoffTick = -1;
         state.mspt.clear();
         state.inFlightSum = 0;
         state.inFlightSamples = 0;
@@ -119,7 +132,19 @@ public final class TransportBenchmarkGameTestBody {
         state.pipePositions = new BlockPos[scenario.distance()];
 
         BlockPos origin = context.absolutePos(new BlockPos(0, 0, 0));
-        int z = 10 + state.scenarioIndex * 4;
+        int z = 10;
+        // Benchmark lanes intentionally extend beyond the tiny empty template. Keep every chunk
+        // they cross entity-ticking; otherwise later/s longer lanes silently freeze in unloaded chunks.
+        for (int i = 0; i <= scenario.distance() + 1; i++) {
+            BlockPos pos = origin.offset(i + 1, 2, z);
+            int cx = pos.getX() >> 4;
+            int cz = pos.getZ() >> 4;
+            long key = ChunkPos.asLong(cx, cz);
+            if (!state.forcedChunks.contains(key)) {
+                context.getLevel().setChunkForced(cx, cz, true);
+                state.forcedChunks.add(key);
+            }
+        }
         for (int i = 0; i < scenario.distance(); i++) {
             BlockPos pos = origin.offset(i + 1, 2, z);
             state.pipePositions[i] = pos;
@@ -153,10 +178,11 @@ public final class TransportBenchmarkGameTestBody {
         trackMarkerAndChest(context, state);
         offerLoad(state, scenario);
 
-        int travelTicks = (int) Math.ceil(scenario.distance() / configuredOrMeasuredUpperBound(scenario.speedSetting()));
-        int warmupTicks = travelTicks + 20;
+        // The marker itself establishes end-to-end warmup. A configured-speed estimate is misleading
+        // both for the old accelerating physics and for fractional fixed speeds that need two ticks
+        // to cross a pipe; waiting for the tracer plus a settling margin reaches steady state directly.
         if ("warmup".equals(state.phase)) {
-            if (++state.phaseTick >= warmupTicks) {
+            if (++state.phaseTick >= 20 && state.markerChestTick >= 0 && nowTick - state.markerChestTick >= 20) {
                 state.phase = "measure";
                 state.phaseTick = 0;
                 state.lastNano = System.nanoTime();
@@ -183,6 +209,9 @@ public final class TransportBenchmarkGameTestBody {
             state.inFlightSamples++;
             state.maxInFlight = Math.max(state.maxInFlight, inFlight);
             if (++state.phaseTick >= MEASURE_TICKS) {
+                state.measurementDeliveredEnd = state.deliveredItems;
+                state.measurementGcCountEnd = gcCount();
+                state.measurementGcTimeEnd = gcTimeMs();
                 state.phase = "drain";
                 state.phaseTick = 0;
             }
@@ -191,7 +220,7 @@ public final class TransportBenchmarkGameTestBody {
 
         if ("drain".equals(state.phase)) {
             state.phaseTick++;
-            if (!allPipesEmpty(state) && state.phaseTick < travelTicks + 100) {
+            if (!allPipesEmpty(state) && state.phaseTick < scenario.distance() * 3 + 100) {
                 return;
             }
             writeResult(context, state, scenario);
@@ -222,15 +251,25 @@ public final class TransportBenchmarkGameTestBody {
 
     private static void trackMarkerAndChest(GameTestHelper context, State state) {
         long now = context.getLevel().getGameTime();
-        if (state.markerPipeTick < 0) {
-            for (int i = 0; i < state.pipes.length; i++) {
-                boolean markerHere = state.pipes[i].getTravelingItems().stream()
-                        .anyMatch(item -> item.getStack().is(Items.EMERALD));
-                if (markerHere) {
+        for (int i = 0; i < state.pipes.length; i++) {
+            TravelingItem marker = state.pipes[i].getTravelingItems().stream()
+                    .filter(item -> item.getStack().is(Items.EMERALD))
+                    .findFirst()
+                    .orElse(null);
+            if (marker != null) {
+                if (state.markerPipeTick < 0) {
                     state.markerPipeTick = now;
                     state.markerPipeIndex = i;
-                    break;
                 }
+                if (i != state.markerLastHandoffIndex) {
+                    if (state.markerFirstHandoffIndex < 0) {
+                        state.markerFirstHandoffIndex = i;
+                        state.markerFirstHandoffTick = marker.getInsertedAtGameTime();
+                    }
+                    state.markerLastHandoffIndex = i;
+                    state.markerLastHandoffTick = marker.getInsertedAtGameTime();
+                }
+                break;
             }
         }
         ChestBlockEntity chest = (ChestBlockEntity) context.getLevel().getBlockEntity(state.chestPosition);
@@ -254,10 +293,15 @@ public final class TransportBenchmarkGameTestBody {
     }
 
     private static void writeResult(GameTestHelper context, State state, Scenario scenario) {
-        double measuredSpeed = state.markerPipeTick >= 0 && state.markerChestTick > state.markerPipeTick
-                ? (scenario.distance() - state.markerPipeIndex) / (double) (state.markerChestTick - state.markerPipeTick)
-                : Double.NaN;
-        long measuredDelivered = state.deliveredItems - state.measurementDeliveredStart;
+        double measuredSpeed = state.markerFirstHandoffIndex >= 0
+                        && state.markerLastHandoffIndex > state.markerFirstHandoffIndex
+                        && state.markerLastHandoffTick > state.markerFirstHandoffTick
+                ? (state.markerLastHandoffIndex - state.markerFirstHandoffIndex)
+                        / (double) (state.markerLastHandoffTick - state.markerFirstHandoffTick)
+                : state.markerPipeTick >= 0 && state.markerChestTick > state.markerPipeTick
+                        ? (scenario.distance() - state.markerPipeIndex) / (double) (state.markerChestTick - state.markerPipeTick)
+                        : Double.NaN;
+        long measuredDelivered = state.measurementDeliveredEnd - state.measurementDeliveredStart;
         double itemsPerSecond = measuredDelivered * 20.0 / MEASURE_TICKS;
         double avgMspt = state.mspt.stream().mapToDouble(Double::doubleValue).average().orElse(Double.NaN);
         List<Double> sorted = new ArrayList<>(state.mspt);
@@ -278,8 +322,8 @@ public final class TransportBenchmarkGameTestBody {
                 + "\"p99Mspt\":" + p99 + ","
                 + "\"avgInFlightObjects\":" + avgInFlight + ","
                 + "\"maxInFlightObjects\":" + state.maxInFlight + ","
-                + "\"gcCount\":" + (gcCount() - state.measurementGcCountStart) + ","
-                + "\"gcTimeMs\":" + (gcTimeMs() - state.measurementGcTimeStart) + ","
+                + "\"gcCount\":" + (state.measurementGcCountEnd - state.measurementGcCountStart) + ","
+                + "\"gcTimeMs\":" + (state.measurementGcTimeEnd - state.measurementGcTimeStart) + ","
                 + "\"inputItems\":" + state.inputItems + ","
                 + "\"deliveredItems\":" + state.deliveredItems
                 + "}\n";
@@ -298,6 +342,10 @@ public final class TransportBenchmarkGameTestBody {
             context.getLevel().setBlock(pos, Blocks.AIR.defaultBlockState(), 3);
         }
         context.getLevel().setBlock(state.chestPosition, Blocks.AIR.defaultBlockState(), 3);
+        for (long key : state.forcedChunks) {
+            context.getLevel().setChunkForced(ChunkPos.getX(key), ChunkPos.getZ(key), false);
+        }
+        state.forcedChunks.clear();
     }
 
     private static boolean allPipesEmpty(State state) {
@@ -322,13 +370,6 @@ public final class TransportBenchmarkGameTestBody {
         } catch (NoSuchFieldException | IllegalAccessException | RuntimeException ignored) {
             // The pre-fixed-speed baseline does not have this key; it intentionally keeps stock physics.
         }
-    }
-
-    private static double configuredOrMeasuredUpperBound(String speedSetting) {
-        if ("before".equals(speedSetting)) {
-            return 0.64; // stock gold powered ceiling: max_speed 0.16 * 4
-        }
-        return Double.parseDouble(speedSetting);
     }
 
     private static double percentile(List<Double> sorted, double fraction) {

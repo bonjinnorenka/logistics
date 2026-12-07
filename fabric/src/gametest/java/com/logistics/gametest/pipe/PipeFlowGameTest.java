@@ -238,4 +238,11 @@ public class PipeFlowGameTest {
         PipeFlowGameTestBody.testPartialDestinationInsertionConservesRemainder(context);
     }
 
+
+    /** Real chunk unload/reload freezes then resumes in-transit cargo without loss. */
+    @GameTest(template = "fabric-gametest-api-v1:empty", timeoutTicks = 260)
+    public void testInTransitCargoSurvivesRealChunkUnloadReload(GameTestHelper context) {
+        PipeFlowGameTestBody.testInTransitCargoSurvivesRealChunkUnloadReload(context);
+    }
+
 }

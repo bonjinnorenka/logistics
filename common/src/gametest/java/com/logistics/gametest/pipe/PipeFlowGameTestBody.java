@@ -23,6 +23,7 @@ import net.minecraft.world.item.enchantment.Enchantment;
 import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.item.enchantment.ItemEnchantments;
 import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.block.entity.HopperBlockEntity;
@@ -971,6 +972,130 @@ public class PipeFlowGameTestBody {
                 context.fail("Partial insertion conservation mismatch: deliveredDelta=" + deliveredDelta
                         + ", inPipe=" + inPipe + ", dropped=" + dropped
                         + " (expected exactly 1 delivered and 63 accounted)");
+                return;
+            }
+            context.succeed();
+        });
+    }
+
+
+    /**
+     * Real chunk unload/reload conservation: cargo is frozen by removing the lane's forced-chunk
+     * tickets, the test waits until the chunks stop entity-ticking, then reloads them and requires
+     * the same five diamonds to complete with no drops or residue.
+     */
+    public static void testInTransitCargoSurvivesRealChunkUnloadReload(GameTestHelper context) {
+        ServerLevel level = context.getLevel();
+        BlockPos origin = context.absolutePos(new BlockPos(0, 0, 0)).offset(128, 2, 128);
+        BlockPos pipe1 = origin;
+        BlockPos pipe2 = origin.east();
+        BlockPos pipe3 = origin.east(2);
+        BlockPos chestPos = origin.east(3);
+        List<Long> chunks = new ArrayList<>();
+        for (int x = 0; x <= 3; x++) {
+            BlockPos pos = origin.east(x);
+            long key = ChunkPos.asLong(pos.getX() >> 4, pos.getZ() >> 4);
+            if (!chunks.contains(key)) chunks.add(key);
+        }
+
+        String[] phase = {"force"};
+        int[] phaseTicks = {0};
+        boolean[] unloadObserved = {false};
+        boolean[] complete = {false};
+        int[] inputObjects = {0};
+        context.onEachTick(() -> {
+            if (complete[0]) return;
+            boolean ticking = chunks.stream().allMatch(key ->
+                    level.isPositionEntityTicking(new BlockPos(ChunkPos.getX(key) * 16 + 8, 2, ChunkPos.getZ(key) * 16 + 8)));
+            switch (phase[0]) {
+                case "force" -> {
+                    for (long key : chunks) level.setChunkForced(ChunkPos.getX(key), ChunkPos.getZ(key), true);
+                    if (ticking) {
+                        level.setBlock(chestPos, Blocks.CHEST.defaultBlockState(), 3);
+                        level.setBlock(pipe3, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE.defaultBlockState(), 3);
+                        level.setBlock(pipe2, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE.defaultBlockState(), 3);
+                        level.setBlock(pipe1, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE.defaultBlockState(), 3);
+                        PipeBlockEntity entry = (PipeBlockEntity) level.getBlockEntity(pipe1);
+                        if (entry == null || !entry.forceAddItem(
+                                new TravelingItem(new ItemStack(Items.DIAMOND, 5), Direction.WEST, 0.2f), Direction.WEST)) {
+                            context.fail("Chunk-reload lane should accept cargo");
+                            return;
+                        }
+                        inputObjects[0] = 1;
+                        phase[0] = "waitMiddle";
+                    }
+                }
+                case "waitMiddle" -> {
+                    PipeBlockEntity middle = (PipeBlockEntity) level.getBlockEntity(pipe2);
+                    if (middle != null && !middle.getTravelingItems().isEmpty()) {
+                        for (long key : chunks) level.setChunkForced(ChunkPos.getX(key), ChunkPos.getZ(key), false);
+                        phase[0] = "waitUnload";
+                        phaseTicks[0] = 0;
+                    }
+                }
+                case "waitUnload" -> {
+                    phaseTicks[0]++;
+                    if (!ticking) {
+                        unloadObserved[0] = true;
+                        phase[0] = "unloadedSettle";
+                        phaseTicks[0] = 0;
+                    }
+                }
+                case "unloadedSettle" -> {
+                    if (++phaseTicks[0] >= 10) {
+                        for (long key : chunks) level.setChunkForced(ChunkPos.getX(key), ChunkPos.getZ(key), true);
+                        phase[0] = "waitReload";
+                    }
+                }
+                case "waitReload" -> {
+                    if (ticking) {
+                        phase[0] = "drain";
+                        phaseTicks[0] = 0;
+                    }
+                }
+                case "drain" -> {
+                    phaseTicks[0]++;
+                    ChestBlockEntity chest = (ChestBlockEntity) level.getBlockEntity(chestPos);
+                    int delivered = 0;
+                    if (chest != null) {
+                        for (int slot = 0; slot < chest.getContainerSize(); slot++) {
+                            ItemStack stack = chest.getItem(slot);
+                            if (stack.is(Items.DIAMOND)) delivered += stack.getCount();
+                        }
+                    }
+                    if (delivered == 5) {
+                        int inTransitItems = 0;
+                        int objects = 0;
+                        for (BlockPos pos : new BlockPos[] {pipe1, pipe2, pipe3}) {
+                            PipeBlockEntity pipe = (PipeBlockEntity) level.getBlockEntity(pos);
+                            if (pipe != null) {
+                                objects += pipe.getTravelingItems().size();
+                                for (TravelingItem item : pipe.getTravelingItems()) {
+                                    inTransitItems += item.getStack().getCount();
+                                }
+                            }
+                        }
+                        if (inTransitItems == 0 && objects == 0) {
+                            complete[0] = true;
+                        } else {
+                            context.fail("Chunk reload delivered cargo but left residue: items="
+                                    + inTransitItems + ", objects=" + objects);
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+
+        context.runAfterDelay(240, () -> {
+            for (long key : chunks) level.setChunkForced(ChunkPos.getX(key), ChunkPos.getZ(key), false);
+            if (!unloadObserved[0]) {
+                context.fail("Lane chunks never stopped entity-ticking after tickets were removed; phase=" + phase[0]);
+                return;
+            }
+            if (!complete[0]) {
+                context.fail("Chunk unload/reload cargo did not complete conserved delivery; phase=" + phase[0]
+                        + ", inputItems=5, inputObjects=" + inputObjects[0]);
                 return;
             }
             context.succeed();

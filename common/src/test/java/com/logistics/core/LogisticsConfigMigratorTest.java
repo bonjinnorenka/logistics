@@ -22,6 +22,7 @@ class LogisticsConfigMigratorTest {
     private static final ConfigKey<?>[] TOUCHED = {
         LogisticsAutomation.CONFIG.QUARRY_AREA, LogisticsAutomation.CONFIG.QUARRY_SCAN_RATE,
         LogisticsPipe.CONFIG.PIPE_MIN_SPEED, LogisticsPipe.CONFIG.PIPE_MAX_SPEED,
+        LogisticsPipe.CONFIG.PIPE_INJECT_SPEED, LogisticsPipe.CONFIG.PIPE_LOGISTICS_SPEED,
         LogisticsCore.CONFIG.REDSTONE_OUTPUT, LogisticsCore.CONFIG.CRASH_REPORTING_ENABLED,
         LogisticsPower.CONFIG.BATTERY_BASIC_CAPACITY, LogisticsPower.CONFIG.BATTERY_BASIC_MAX_IO,
         LogisticsPower.CONFIG.BATTERY_BASIC_OUTPUT_PER_SIDE,
@@ -76,6 +77,23 @@ class LogisticsConfigMigratorTest {
                 .isLessThanOrEqualTo(LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_MAX_SPEED)); // repaired
         assertThat(LogisticsConfigHost.get(LogisticsCore.CONFIG.REDSTONE_OUTPUT)).isEqualTo(99L);
         assertThat(LogisticsConfigHost.get(LogisticsCore.CONFIG.CRASH_REPORTING_ENABLED)).isTrue();
+    }
+
+
+    /** Legacy injectSpeed remains inert compatibility data; it must not become the fixed logistics speed. */
+    @Test
+    @DisplayName("legacy injectSpeed migrates only to the deprecated key and never overwrites logistics_speed")
+    void legacyInjectSpeedDoesNotOverwriteLogisticsSpeed() {
+        LogisticsConfigMigrator.mapLegacy("pipe", "injectSpeed", LogisticsPipe.CONFIG.PIPE_INJECT_SPEED);
+        JsonObject root = new JsonObject();
+        JsonObject pipe = new JsonObject();
+        pipe.addProperty("injectSpeed", 0.2);
+        root.add("pipe", pipe);
+
+        LogisticsConfigMigrator.apply(root);
+
+        assertThat(LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_INJECT_SPEED)).isEqualTo(0.2f);
+        assertThat(LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_LOGISTICS_SPEED)).isEqualTo(1.0f);
     }
 
     /**
