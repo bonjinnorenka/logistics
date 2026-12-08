@@ -96,7 +96,7 @@ public class ProviderModule implements MenuModule, TickingModule, DispatchableMo
     public static final String FILTER_ITEMS = "filter_items";
     public static final String FILTER_INVERTED = "filter_inverted";
     // Dispatch queue NBT keys
-    private static final String DISPATCH_QUEUE = "dispatch_queue";
+    public static final String DISPATCH_QUEUE = "dispatch_queue";
     private static final String DQ_ITEM = "item";
     private static final String DQ_ITEM_TAG = "item_tag";
     private static final String DQ_AMOUNT = "amount";
@@ -553,11 +553,19 @@ public class ProviderModule implements MenuModule, TickingModule, DispatchableMo
             CompoundTag itemTag = entry.contains(DQ_ITEM_TAG) ? entry.getCompound(DQ_ITEM_TAG) : null;
             queue.enqueue(itemId, itemTag, amount, requester, deliveryId);
         }
+        // enqueue() is also the mutation API, so reconstruction from storage starts dirty unless
+        // the flag is cleared here. Only post-load work may trigger a rewrite below.
+        queue.consumeDirty();
         return queue;
     }
 
-    /** Persist the dispatch queue to NBT state. */
+    /**
+     * Persist the dispatch queue when it changed. The queue is server runtime state: it must be
+     * written with world saves, but changes to it are not a visual block update and therefore do
+     * not need a client sync or neighbor update of their own.
+     */
     void saveQueue(PipeContext ctx, ProviderDispatchQueue queue) {
+        if (!queue.consumeDirty()) return;
         if (queue.isEmpty()) {
             ctx.moduleState(this).remove(DISPATCH_QUEUE);
         } else {
@@ -573,7 +581,7 @@ public class ProviderModule implements MenuModule, TickingModule, DispatchableMo
             }
             ctx.moduleState(this).put(DISPATCH_QUEUE, tag);
         }
-        ctx.markDirtyAndSync();
+        ctx.markDirty();
     }
 
     @Override

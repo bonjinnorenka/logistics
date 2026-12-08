@@ -26,7 +26,7 @@ import org.jetbrains.annotations.Nullable;
  */
 public abstract class BaseBlockEntity extends BlockEntity {
 
-    private static final String DATA_KEY = "LogisticsData";
+    protected static final String DATA_KEY = "LogisticsData";
 
     protected BaseBlockEntity(BlockEntityType<?> type, BlockPos pos, BlockState state) {
         super(type, pos, state);
