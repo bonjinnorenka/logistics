@@ -123,6 +123,10 @@ public class NetworkController implements PlanningView {
     // out by nextDispatchable() are still being executed. See claimStray.
     private boolean draining;
 
+    // Orders restored from the persistent ledger on this server boot. Physical cargo reconciliation
+    // must not add their counts a second time when the pipe carrying them chunks in.
+    private final Set<UUID> ledgerRestoredOrders = new HashSet<>();
+
     @Nullable
     private OrderFailureListener failureListener;
 
@@ -892,6 +896,7 @@ public class NetworkController implements PlanningView {
     public void addRestoredInTransit(UUID orderId, IItemKey item, long amount,
             BlockPos requester, FulfillmentMode fulfillmentMode) {
         if (orderId == null || item == null || requester == null || amount <= 0) return;
+        if (isLedgerRestoredOrder(orderId)) return;
         Order existing = inTransitOrders.get(orderId);
         if (existing == null) {
             restoreOrderState(orderId, item, 0, amount, requester, fulfillmentMode);
@@ -902,6 +907,42 @@ public class NetworkController implements PlanningView {
         orderedForRequester
                 .computeIfAbsent(requester, k -> new HashMap<>())
                 .merge(item, amount, Long::sum);
+    }
+
+    /** Complete active-order state in a form suitable for world persistence. */
+    record ActiveOrderState(UUID orderId, IItemKey item, long queued, long inTransit,
+            BlockPos requester, FulfillmentMode fulfillmentMode) {}
+
+    List<ActiveOrderState> activeOrderStates() {
+        List<ActiveOrderState> result = new ArrayList<>();
+        Set<UUID> ids = new LinkedHashSet<>(orderQueue.keySet());
+        ids.addAll(inTransitOrders.keySet());
+        for (UUID id : ids) {
+            Order queuedOrder = orderQueue.get(id);
+            Order transit = inTransitOrders.get(id);
+            Order basis = queuedOrder != null ? queuedOrder : transit;
+            if (basis == null) continue;
+            result.add(new ActiveOrderState(
+                    id,
+                    basis.item(),
+                    queuedOrder == null ? 0 : queuedOrder.amount(),
+                    transit == null ? 0 : transit.amount(),
+                    basis.requester(),
+                    basis.fulfillmentMode()));
+        }
+        return result;
+    }
+
+    /** Restore one order loaded from the persistent ledger and mark it as ledger-owned for this boot. */
+    void restorePersistedOrder(UUID orderId, IItemKey item, long queuedAmount, long inTransitAmount,
+            BlockPos requester, FulfillmentMode fulfillmentMode) {
+        if (orderQueue.containsKey(orderId) || inTransitOrders.containsKey(orderId)) return;
+        restoreOrderState(orderId, item, queuedAmount, inTransitAmount, requester, fulfillmentMode);
+        ledgerRestoredOrders.add(orderId);
+    }
+
+    boolean isLedgerRestoredOrder(UUID orderId) {
+        return ledgerRestoredOrders.contains(orderId);
     }
 
     // ===== Order Query =====
@@ -1088,6 +1129,7 @@ public class NetworkController implements PlanningView {
     private void archiveTerminal(UUID id, String state, List<IItemKey> missing) {
         Long original = originalOrderAmounts.remove(id);
         if (original == null) return;
+        ledgerRestoredOrders.remove(id);
         if (terminalOrderListener != null) {
             terminalOrderListener.onTerminalOrder(id, state);
         }

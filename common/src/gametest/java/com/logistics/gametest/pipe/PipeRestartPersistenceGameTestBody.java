@@ -4,6 +4,8 @@ import com.logistics.LogisticsPipe;
 import com.logistics.pipe.block.entity.PipeBlockEntity;
 import com.logistics.pipe.network.PipeNetwork;
 import com.logistics.pipe.network.NetworkRegistry;
+import com.logistics.core.lib.network.FulfillmentMode;
+import com.logistics.core.lib.storage.ItemStorageLookup;
 import com.logistics.core.lib.pipe.TravelingItem;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -51,7 +53,13 @@ public final class PipeRestartPersistenceGameTestBody {
             PipeBlockEntity entry = (PipeBlockEntity) level.getBlockEntity(pipe1);
             TravelingItem cargo = new TravelingItem(
                     new ItemStack(Items.DIAMOND, CARGO_ITEMS), Direction.WEST, 0.2f, pipe3);
-            cargo.setDeliveryId(java.util.UUID.randomUUID());
+            java.util.UUID deliveryId = java.util.UUID.fromString("7f1a63f4-92b4-4d68-9c86-d3f26bb4e9ad");
+            cargo.setDeliveryId(deliveryId);
+            PipeNetwork writeNetwork = NetworkRegistry.getOrCreateNetwork(level, pipe1);
+            if (writeNetwork != null) {
+                writeNetwork.restoreOrderState(deliveryId, ItemStorageLookup.of(cargo.getStack()),
+                        0, CARGO_ITEMS, pipe3, FulfillmentMode.PARTIAL);
+            }
             if (entry == null || !entry.forceAddItem(cargo, Direction.WEST)) {
                 context.fail("Restart persistence lane rejected its cargo");
                 return;

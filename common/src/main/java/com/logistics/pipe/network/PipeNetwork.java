@@ -118,6 +118,7 @@ public class PipeNetwork implements ILogisticsNetwork {
 
     public void addPipe(BlockPos pos) {
         graph.addNode(pos);
+        restorePersistedOrdersFor(pos);
     }
 
     public void removePipe(BlockPos pos) {
@@ -131,6 +132,39 @@ public class PipeNetwork implements ILogisticsNetwork {
         sinkResolver.remove(pos);
         fallbackSinks.remove(pos);
         satellites.entrySet().removeIf(e -> pos.equals(e.getValue()));
+    }
+
+    /** Restore ledger orders owned by a requester as soon as that requester joins this network. */
+    private void restorePersistedOrdersFor(BlockPos pos) {
+        if (!(worldView instanceof MinecraftWorldView minecraftWorld)) return;
+        for (LogisticsWorldData.ActiveOrder order : LogisticsWorldData.activeOrderSnapshot(minecraftWorld.level())) {
+            if (!order.requester().equals(pos)
+                    || LogisticsWorldData.isTerminalOrder(minecraftWorld.level(), order.orderId())) {
+                continue;
+            }
+            controller.restorePersistedOrder(
+                    order.orderId(),
+                    ItemStorageLookup.of(order.item()),
+                    order.queued(),
+                    order.inTransit(),
+                    order.requester(),
+                    order.fulfillmentMode());
+        }
+    }
+
+    /** Mirror the controller's active logical orders into world-scoped restart state. */
+    private void syncActiveOrderLedger() {
+        if (!(worldView instanceof MinecraftWorldView minecraftWorld)) return;
+        for (NetworkController.ActiveOrderState order : controller.activeOrderStates()) {
+            LogisticsWorldData.upsertActiveOrder(
+                    minecraftWorld.level(),
+                    order.orderId(),
+                    order.item().toStack(1),
+                    order.queued(),
+                    order.inTransit(),
+                    order.requester(),
+                    order.fulfillmentMode());
+        }
     }
 
     public boolean contains(BlockPos pos) {
@@ -411,6 +445,7 @@ public class PipeNetwork implements ILogisticsNetwork {
         } finally {
             LogisticsProfiler.pop();
         }
+        syncActiveOrderLedger();
     }
 
     private void tickDispatch() {

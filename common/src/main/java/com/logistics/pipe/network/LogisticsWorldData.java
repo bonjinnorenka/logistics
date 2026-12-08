@@ -1,15 +1,25 @@
 package com.logistics.pipe.network;
 
+import com.logistics.core.lib.network.FulfillmentMode;
+import com.logistics.core.lib.resource.ResourceId;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
+import net.minecraft.nbt.NbtOps;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.RegistryOps;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.util.datafix.DataFixTypes;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.saveddata.SavedData;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.WeakHashMap;
@@ -21,20 +31,35 @@ import java.util.WeakHashMap;
  */
 public class LogisticsWorldData extends SavedData {
     private static final String NAME = "logistics_world_data";
-    private static final int VERSION = 1;
+    private static final int VERSION = 2;
     private static final Map<MinecraftServer, Long> BOOT_EPOCHS = new WeakHashMap<>();
 
     private static final int MAX_TERMINAL_ORDERS = 10000;
 
+    /** Logical order state that must survive a normal server restart. Amounts are items, not stacks. */
+    public record ActiveOrder(
+            UUID orderId,
+            ItemStack item,
+            long queued,
+            long inTransit,
+            BlockPos requester,
+            ResourceKey<Level> dimension,
+            FulfillmentMode fulfillmentMode) {
+        ActiveOrder copy() {
+            return new ActiveOrder(orderId, item.copy(), queued, inTransit, requester, dimension, fulfillmentMode);
+        }
+    }
+
     private long bootEpoch;
     private final LinkedHashMap<UUID, String> terminalOrders = new LinkedHashMap<>();
+    private final LinkedHashMap<UUID, ActiveOrder> activeOrders = new LinkedHashMap<>();
 
     public static final Factory<LogisticsWorldData> FACTORY = new Factory<>(
             LogisticsWorldData::new,
-            (tag, registries) -> load(tag),
+            LogisticsWorldData::load,
             DataFixTypes.SAVED_DATA_COMMAND_STORAGE);
 
-    private static LogisticsWorldData load(CompoundTag tag) {
+    private static LogisticsWorldData load(CompoundTag tag, HolderLookup.Provider registries) {
         LogisticsWorldData data = new LogisticsWorldData();
         data.bootEpoch = tag.getLong("boot_epoch");
         ListTag terminal = tag.getList("terminal_orders", Tag.TAG_COMPOUND);
@@ -42,6 +67,39 @@ public class LogisticsWorldData extends SavedData {
             CompoundTag entry = terminal.getCompound(i);
             try {
                 data.terminalOrders.put(UUID.fromString(entry.getString("id")), entry.getString("state"));
+            } catch (IllegalArgumentException ignored) {
+                // Skip corrupt entries rather than rejecting the world save.
+            }
+        }
+        RegistryOps<Tag> ops = registries.createSerializationContext(NbtOps.INSTANCE);
+        ListTag active = tag.getList("active_orders", Tag.TAG_COMPOUND);
+        for (int i = 0; i < active.size(); i++) {
+            CompoundTag entry = active.getCompound(i);
+            try {
+                UUID id = UUID.fromString(entry.getString("id"));
+                var parsedItem = ItemStack.CODEC.parse(ops, entry.getCompound("item")).result();
+                int[] requesterArray = entry.getIntArray("requester");
+                if (parsedItem.isEmpty() || requesterArray.length < 3) continue;
+                FulfillmentMode mode;
+                try {
+                    mode = FulfillmentMode.valueOf(entry.getString("fulfillment_mode"));
+                } catch (IllegalArgumentException unknownMode) {
+                    mode = FulfillmentMode.PARTIAL;
+                }
+                ResourceId dimensionId = ResourceId.tryParse(entry.getString("dimension"));
+                ResourceKey<Level> dimension = dimensionId == null
+                        ? Level.OVERWORLD
+                        : ResourceKey.create(Registries.DIMENSION, dimensionId.toIdentifier());
+                if (!data.terminalOrders.containsKey(id)) {
+                    data.activeOrders.put(id, new ActiveOrder(
+                        id,
+                        parsedItem.get(),
+                        entry.getLong("queued"),
+                        entry.getLong("in_transit"),
+                        new BlockPos(requesterArray[0], requesterArray[1], requesterArray[2]),
+                        dimension,
+                        mode));
+                }
             } catch (IllegalArgumentException ignored) {
                 // Skip corrupt entries rather than rejecting the world save.
             }
@@ -61,6 +119,23 @@ public class LogisticsWorldData extends SavedData {
             terminal.add(entryTag);
         }
         tag.put("terminal_orders", terminal);
+        RegistryOps<Tag> ops = registries.createSerializationContext(NbtOps.INSTANCE);
+        ListTag active = new ListTag();
+        for (Map.Entry<UUID, ActiveOrder> activeEntry : activeOrders.entrySet()) {
+            ActiveOrder order = activeEntry.getValue();
+            CompoundTag entryTag = new CompoundTag();
+            entryTag.putString("id", activeEntry.getKey().toString());
+            ItemStack.CODEC.encodeStart(ops, order.item().copyWithCount(1)).result()
+                    .ifPresent(itemTag -> entryTag.put("item", itemTag));
+            entryTag.putLong("queued", order.queued());
+            entryTag.putLong("in_transit", order.inTransit());
+            entryTag.putIntArray("requester", new int[] {
+                    order.requester().getX(), order.requester().getY(), order.requester().getZ()});
+            entryTag.putString("dimension", order.dimension().location().toString());
+            entryTag.putString("fulfillment_mode", order.fulfillmentMode().name());
+            active.add(entryTag);
+        }
+        tag.put("active_orders", active);
         return tag;
     }
 
@@ -85,6 +160,7 @@ public class LogisticsWorldData extends SavedData {
     public static synchronized void recordTerminalOrder(Level level, UUID orderId, String state) {
         if (level.isClientSide() || orderId == null) return;
         LogisticsWorldData data = get(level);
+        data.activeOrders.remove(orderId);
         data.terminalOrders.remove(orderId);
         data.terminalOrders.put(orderId, state);
         while (data.terminalOrders.size() > MAX_TERMINAL_ORDERS) {
@@ -97,5 +173,37 @@ public class LogisticsWorldData extends SavedData {
     /** Whether this order reached a terminal state in a previous or current server run. */
     public static synchronized boolean isTerminalOrder(Level level, UUID orderId) {
         return orderId != null && get(level).terminalOrders.containsKey(orderId);
+    }
+
+    /** Upsert one active logical order. No dirty mark is written when nothing changed. */
+    public static synchronized void upsertActiveOrder(Level level, UUID orderId, ItemStack item,
+            long queued, long inTransit, BlockPos requester, FulfillmentMode fulfillmentMode) {
+        if (level.isClientSide() || orderId == null || item == null || requester == null) return;
+        if (queued <= 0 && inTransit <= 0) return;
+        LogisticsWorldData data = get(level);
+        ItemStack template = item.copyWithCount(1);
+        ActiveOrder existing = data.activeOrders.get(orderId);
+        ActiveOrder updated = new ActiveOrder(
+                orderId, template, queued, inTransit, requester, level.dimension(), fulfillmentMode);
+        if (existing != null && existing.queued() == queued && existing.inTransit() == inTransit
+                && existing.requester().equals(requester) && existing.dimension().equals(level.dimension())
+                && existing.fulfillmentMode() == fulfillmentMode
+                && ItemStack.isSameItemSameComponents(existing.item(), template)) {
+            return;
+        }
+        data.activeOrders.remove(orderId);
+        data.activeOrders.put(orderId, updated);
+        data.setDirty();
+    }
+
+    /** Immutable snapshot used when a requester joins a network after world load. */
+    public static synchronized List<ActiveOrder> activeOrderSnapshot(Level level) {
+        List<ActiveOrder> result = new ArrayList<>();
+        for (ActiveOrder order : get(level).activeOrders.values()) {
+            if (order.dimension().equals(level.dimension())) {
+                result.add(order.copy());
+            }
+        }
+        return result;
     }
 }
