@@ -160,7 +160,9 @@ public final class PipeRestartPersistenceGameTestBody {
                     removed[0] = level.setBlock(pipe2, Blocks.AIR.defaultBlockState(), 3);
                     return;
                 }
-                if (++settledTicks[0] == 20) {
+                // The drop is synchronous once the forced chunks are entity-ticking. Keeping this
+                // write short also leaves the separate restart cargo lane in transit at shutdown.
+                if (++settledTicks[0] == 5) {
                     long freshlyDropped = countDroppedDiamonds(level);
                     if (freshlyDropped != CARGO_ITEMS) {
                         context.fail("Pipe removal dropped " + freshlyDropped + " diamonds in the write run, expected "

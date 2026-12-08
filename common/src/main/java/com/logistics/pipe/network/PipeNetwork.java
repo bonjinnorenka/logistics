@@ -604,7 +604,7 @@ public class PipeNetwork implements ILogisticsNetwork {
     /** Add physically conserved restart cargo to restored in-flight accounting. */
     public void addRestoredInTransit(UUID orderId, IItemKey item, long amount,
             BlockPos requester, FulfillmentMode fulfillmentMode) {
-        if (isTerminalOrder(orderId) || isPersistedActiveOrder(orderId)) return;
+        if (isTerminalOrder(orderId)) return;
         controller.addRestoredInTransit(orderId, item, amount, requester, fulfillmentMode);
     }
 
@@ -618,11 +618,6 @@ public class PipeNetwork implements ILogisticsNetwork {
     private boolean isTerminalOrder(UUID orderId) {
         return worldView instanceof MinecraftWorldView minecraftWorld
                 && LogisticsWorldData.isTerminalOrder(minecraftWorld.level(), orderId);
-    }
-
-    private boolean isPersistedActiveOrder(UUID orderId) {
-        return worldView instanceof MinecraftWorldView minecraftWorld
-                && LogisticsWorldData.isActiveOrder(minecraftWorld.level(), orderId);
     }
 
     @Override

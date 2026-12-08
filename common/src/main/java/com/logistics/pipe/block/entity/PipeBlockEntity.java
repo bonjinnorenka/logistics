@@ -444,6 +444,7 @@ public class PipeBlockEntity extends BaseBlockEntity
 
         Map<UUID, PersistedDelivery> deliveries = new HashMap<>();
         for (TravelingItem traveling : travelingItems) {
+            if (!traveling.isPersistedCargo()) continue;
             UUID deliveryId = traveling.getDeliveryId();
             BlockPos requester = traveling.getDestination();
             if (deliveryId == null || requester == null) continue;
@@ -465,6 +466,7 @@ public class PipeBlockEntity extends BaseBlockEntity
             network.addRestoredInTransit(entry.getKey(), delivery.item(), delivery.amount(),
                     delivery.requester(), FulfillmentMode.PARTIAL);
         }
+        travelingItems.forEach(TravelingItem::clearPersistedCargo);
 
         inTransitRestoreEpoch = bootEpoch;
         setChanged();
@@ -785,6 +787,7 @@ public class PipeBlockEntity extends BaseBlockEntity
         newItem.setRemainingTtl(source.getRemainingTtl());
         if (source.isRemoteOrderDelivery()) newItem.markRemoteOrderDelivery();
         if (source.isFallbackSinkDelivery()) newItem.markFallbackSinkDelivery();
+        newItem.copyPersistedCargoFrom(source);
         travelingItems.add(newItem);
         markDirtyAndSync();
     }
