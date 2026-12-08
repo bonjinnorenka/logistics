@@ -953,6 +953,31 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
     }
 
     @Test
+    void testTransferOrdersForRequesters_movesQueuedInTransitAndAccounting() {
+        controller.registerSupply(PROVIDER1, Map.of(diamond(), 100L), 1);
+        UUID inFlightId = controller.placeOrder(diamond(), 100L, REQUESTER);
+        NetworkController.DispatchCommand cmd = controller.nextDispatchable();
+        assertNotNull(cmd);
+        controller.recordDispatched(inFlightId, 100L);
+
+        UUID queuedId = controller.placeOrder(emerald(), 7L, REQUESTER);
+        UUID unrelatedId = controller.placeOrder(oakLog(), 3L, REQUESTER2);
+
+        NetworkController target = new NetworkController();
+        controller.transferOrdersForRequesters(java.util.Set.of(REQUESTER), target);
+
+        assertFalse(controller.isOrderActive(inFlightId));
+        assertFalse(controller.isOrderActive(queuedId));
+        assertTrue(target.isOrderActive(inFlightId));
+        assertTrue(target.isOrderActive(queuedId));
+        assertEquals(100L, target.getInTransitAmount(inFlightId));
+        assertEquals(100L, target.getOrderedAmountFor(REQUESTER, diamond()));
+        assertEquals(7L, target.getOrderedAmountFor(REQUESTER, emerald()));
+        assertEquals(3L, controller.getOrderedAmountFor(REQUESTER2, oakLog()));
+        assertTrue(controller.isOrderActive(unrelatedId));
+    }
+
+    @Test
     void testRequeueInTransit_unknownOrderIsNoop() {
         assertEquals(0L, controller.requeueInTransitOrder(UUID.randomUUID(), 64L));
     }

@@ -2,6 +2,8 @@ package com.logistics.gametest.pipe;
 
 import com.logistics.LogisticsPipe;
 import com.logistics.pipe.block.entity.PipeBlockEntity;
+import com.logistics.pipe.network.PipeNetwork;
+import com.logistics.pipe.network.NetworkRegistry;
 import com.logistics.core.lib.pipe.TravelingItem;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -43,12 +45,14 @@ public final class PipeRestartPersistenceGameTestBody {
 
         if ("write".equals(phase)) {
             level.setBlock(chestPos, Blocks.CHEST.defaultBlockState(), 3);
-            level.setBlock(pipe3, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE.defaultBlockState(), 3);
+            level.setBlock(pipe3, LogisticsPipe.BLOCK.SUPPLIER_LOGISTICS_PIPE.defaultBlockState(), 3);
             level.setBlock(pipe2, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE.defaultBlockState(), 3);
             level.setBlock(pipe1, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE.defaultBlockState(), 3);
             PipeBlockEntity entry = (PipeBlockEntity) level.getBlockEntity(pipe1);
-            if (entry == null || !entry.forceAddItem(
-                    new TravelingItem(new ItemStack(Items.DIAMOND, CARGO_ITEMS), Direction.WEST, 0.2f), Direction.WEST)) {
+            TravelingItem cargo = new TravelingItem(
+                    new ItemStack(Items.DIAMOND, CARGO_ITEMS), Direction.WEST, 0.2f, pipe3);
+            cargo.setDeliveryId(java.util.UUID.randomUUID());
+            if (entry == null || !entry.forceAddItem(cargo, Direction.WEST)) {
                 context.fail("Restart persistence lane rejected its cargo");
                 return;
             }
@@ -59,14 +63,20 @@ public final class PipeRestartPersistenceGameTestBody {
         }
 
         boolean[] ticking = {false};
+        boolean[] observedRestoredAccounting = {false};
         int[] tickingTicks = {0};
         context.onEachTick(() -> {
             if (laneEntityTicking(level)) {
                 ticking[0] = true;
                 tickingTicks[0]++;
+                PipeNetwork network = NetworkRegistry.getNetwork(level, pipe3);
+                if (network != null && network.getOrderedAmountFor(
+                        pipe3, new ItemStack(Items.DIAMOND)) == CARGO_ITEMS) {
+                    observedRestoredAccounting[0] = true;
+                }
             }
             if (tickingTicks[0] == 80) {
-                verifyRestartedCargo(context, level, pipe1, pipe2, pipe3, chestPos);
+                verifyRestartedCargo(context, level, pipe1, pipe2, pipe3, chestPos, observedRestoredAccounting[0]);
             }
         });
         context.runAfterDelay(450, () -> {
@@ -74,7 +84,7 @@ public final class PipeRestartPersistenceGameTestBody {
                 context.fail("Restart persistence lane chunks never became entity-ticking");
                 return;
             }
-            verifyRestartedCargo(context, level, pipe1, pipe2, pipe3, chestPos);
+            verifyRestartedCargo(context, level, pipe1, pipe2, pipe3, chestPos, observedRestoredAccounting[0]);
         });
     }
 
@@ -90,7 +100,7 @@ public final class PipeRestartPersistenceGameTestBody {
     }
 
     private static void verifyRestartedCargo(GameTestHelper context, ServerLevel level, BlockPos pipe1, BlockPos pipe2,
-            BlockPos pipe3, BlockPos chestPos) {
+            BlockPos pipe3, BlockPos chestPos, boolean observedRestoredAccounting) {
         int delivered = 0;
         ChestBlockEntity chest = (ChestBlockEntity) level.getBlockEntity(chestPos);
         if (chest != null) {
@@ -121,14 +131,16 @@ public final class PipeRestartPersistenceGameTestBody {
                 .filter(entity -> entity.getItem().is(Items.DIAMOND))
                 .mapToInt(entity -> entity.getItem().getCount())
                 .sum();
-        if (delivered == CARGO_ITEMS && inTransitItems == 0 && inTransitObjects == 0 && droppedItems == 0) {
+        if (delivered == CARGO_ITEMS && inTransitItems == 0 && inTransitObjects == 0 && droppedItems == 0
+                && observedRestoredAccounting) {
             context.succeed();
             return;
         }
         context.fail("Actual restart conservation failed: inputItems=" + CARGO_ITEMS
                 + ", inputObjects=1, delivered=" + delivered
                 + ", inTransitItems=" + inTransitItems + ", inTransitObjects=" + inTransitObjects
-                + ", droppedItems=" + droppedItems + ", chestPresent=" + (chest != null)
+                + ", droppedItems=" + droppedItems + ", restoredAccountingObserved=" + observedRestoredAccounting
+                + ", chestPresent=" + (chest != null)
                 + ", pipeState=" + pipeState);
     }
 }

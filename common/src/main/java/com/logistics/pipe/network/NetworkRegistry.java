@@ -372,7 +372,7 @@ public class NetworkRegistry {
             levelPositions.remove(pos);
         }
 
-        createNetworksFromComponents(level, members, reachable, levelNetworks, levelPositions);
+        createNetworksFromComponents(level, network, members, reachable, levelNetworks, levelPositions);
     }
 
     /**
@@ -452,6 +452,7 @@ public class NetworkRegistry {
      */
     private static void createNetworksFromComponents(
         Level level,
+        PipeNetwork oldNetwork,
         Set<BlockPos> allMembers,
         Set<BlockPos> firstComponent,
         Map<UUID, PipeNetwork> levelNetworks,
@@ -468,6 +469,7 @@ public class NetworkRegistry {
             levelPositions.put(pos, firstId);
         }
         levelNetworks.put(firstId, firstNetwork);
+        oldNetwork.transferOrderStateTo(firstNetwork, firstComponent);
         requestReregistration(level, firstComponent);
 
         // Find remaining components
@@ -486,6 +488,7 @@ public class NetworkRegistry {
                 levelPositions.put(pos, id);
             }
             levelNetworks.put(id, network);
+            oldNetwork.transferOrderStateTo(network, component);
             requestReregistration(level, component);
 
             remaining.removeAll(component);

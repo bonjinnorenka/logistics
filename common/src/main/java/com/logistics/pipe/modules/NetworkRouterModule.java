@@ -173,9 +173,7 @@ public class NetworkRouterModule implements Module, RoutingModule {
      * {@code findSinkFor}. A claimed order is already committed in the network's books by the time it
      * comes back, so the delivery id travels with the item and its TTL starts over.
      *
-     * @param exclude a destination that just proved unreachable, or {@code null} for a fresh item;
-     *                non-null also means the sink lookup is skipped, since sinks were already tried
-     *                when this destination was first assigned
+     * @param exclude a destination that just proved unreachable, or {@code null} for a fresh item
      * @return {@code true} if the item now carries a destination
      */
     private static boolean assignDestination(

@@ -64,6 +64,12 @@ public class NetworkController implements PlanningView {
                            long amount, List<IItemKey> missing);
     }
 
+    /** Listener notified once an order is archived in a terminal state. */
+    @FunctionalInterface
+    public interface TerminalOrderListener {
+        void onTerminalOrder(UUID orderId, String state);
+    }
+
     // Per-item supply entries, held in the priority-then-position base order below. The base order
     // is what makes the table independent of registration order; the distance tier can only be
     // applied per dispatch, since it is measured from the requester (see orderedFor).
@@ -120,6 +126,9 @@ public class NetworkController implements PlanningView {
     @Nullable
     private OrderFailureListener failureListener;
 
+    @Nullable
+    private TerminalOrderListener terminalOrderListener;
+
     // ===== Provider Check Registration =====
 
     /** Creates a controller with no distance knowledge; priority ties fall through to position. */
@@ -144,6 +153,11 @@ public class NetworkController implements PlanningView {
 
     public void setOrderFailureListener(@Nullable OrderFailureListener listener) {
         this.failureListener = listener;
+    }
+
+
+    public void setTerminalOrderListener(@Nullable TerminalOrderListener listener) {
+        this.terminalOrderListener = listener;
     }
 
     // ===== Supply Registration =====
@@ -870,6 +884,26 @@ public class NetworkController implements PlanningView {
                 item.toStack(1).getItem(), requester);
     }
 
+    /**
+     * Add one physically persisted packet's remaining amount to restored order accounting. Unlike
+     * {@link #restoreOrderState}, this is additive because one order can be spread across several
+     * pipe block entities, each of which reconciles only the cargo it physically holds.
+     */
+    public void addRestoredInTransit(UUID orderId, IItemKey item, long amount,
+            BlockPos requester, FulfillmentMode fulfillmentMode) {
+        if (orderId == null || item == null || requester == null || amount <= 0) return;
+        Order existing = inTransitOrders.get(orderId);
+        if (existing == null) {
+            restoreOrderState(orderId, item, 0, amount, requester, fulfillmentMode);
+            return;
+        }
+        inTransitOrders.put(orderId, new Order(orderId, item,
+                existing.amount() + amount, requester, fulfillmentMode));
+        orderedForRequester
+                .computeIfAbsent(requester, k -> new HashMap<>())
+                .merge(item, amount, Long::sum);
+    }
+
     // ===== Order Query =====
 
     /** {@code true} if the order is still pending in the queue (not yet fully dispatched). */
@@ -1054,6 +1088,9 @@ public class NetworkController implements PlanningView {
     private void archiveTerminal(UUID id, String state, List<IItemKey> missing) {
         Long original = originalOrderAmounts.remove(id);
         if (original == null) return;
+        if (terminalOrderListener != null) {
+            terminalOrderListener.onTerminalOrder(id, state);
+        }
         long now = System.currentTimeMillis();
         long delivered = deliveredForOrder.getOrDefault(id, 0L);
         long failed = failedForOrder.getOrDefault(id, 0L);
@@ -1110,6 +1147,59 @@ public class NetworkController implements PlanningView {
         Order basis = queued != null ? queued : transit;
         BlockPos requester = terminalRequesters.get(id);
         return basis != null ? basis.requester() : requester != null ? requester : BlockPos.ZERO;
+    }
+
+    /**
+     * Move every queued, in-flight, and terminal order whose requester belongs to a split-off
+     * component into that component's controller. Reservations survive only when their provider is
+     * in the same component; cross-component reservations are released because the provider side
+     * will republish real stock independently after the topology split.
+     */
+    void transferOrdersForRequesters(java.util.Set<BlockPos> component, NetworkController target) {
+        java.util.Set<UUID> movedOrders = new HashSet<>();
+
+        for (var it = orderQueue.entrySet().iterator(); it.hasNext(); ) {
+            var entry = it.next();
+            if (!component.contains(entry.getValue().requester())) continue;
+            target.orderQueue.put(entry.getKey(), entry.getValue());
+            movedOrders.add(entry.getKey());
+            it.remove();
+        }
+        for (var it = inTransitOrders.entrySet().iterator(); it.hasNext(); ) {
+            var entry = it.next();
+            if (!component.contains(entry.getValue().requester())) continue;
+            target.inTransitOrders.put(entry.getKey(), entry.getValue());
+            movedOrders.add(entry.getKey());
+            it.remove();
+        }
+        for (BlockPos requester : component) {
+            Map<IItemKey, Long> ordered = orderedForRequester.remove(requester);
+            if (ordered != null) target.orderedForRequester.put(requester, ordered);
+        }
+
+        for (UUID orderId : movedOrders) {
+            transferKey(deliveredForOrder, target.deliveredForOrder, orderId);
+            transferKey(failedForOrder, target.failedForOrder, orderId);
+            transferKey(interruptedForOrder, target.interruptedForOrder, orderId);
+            transferKey(originalOrderAmounts, target.originalOrderAmounts, orderId);
+            transferKey(orderCreatedAt, target.orderCreatedAt, orderId);
+            transferKey(orderUpdatedAt, target.orderUpdatedAt, orderId);
+            transferKey(terminalItems, target.terminalItems, orderId);
+            transferKey(terminalRequesters, target.terminalRequesters, orderId);
+            reservationManager.transferByOrder(orderId, target.reservationManager, component);
+        }
+
+        for (var it = terminalOrders.entrySet().iterator(); it.hasNext(); ) {
+            var entry = it.next();
+            if (!component.contains(entry.getValue().requester())) continue;
+            target.terminalOrders.put(entry.getKey(), entry.getValue());
+            it.remove();
+        }
+    }
+
+    private static <T> void transferKey(Map<UUID, T> source, Map<UUID, T> target, UUID key) {
+        T value = source.remove(key);
+        if (value != null) target.put(key, value);
     }
 
     // ===== Merge =====

@@ -10,6 +10,7 @@ import com.logistics.core.lib.block.capability.HasEnergyStorage;
 import com.logistics.core.lib.block.capability.HasItemStorage;
 import com.logistics.core.lib.compat.NbtCompat;
 import com.logistics.core.lib.block.capability.PipeConnection;
+import com.logistics.core.lib.network.FulfillmentMode;
 import com.logistics.core.lib.network.ILogisticsNetwork;
 import com.logistics.core.lib.pipe.IPipeAccess;
 import com.logistics.core.lib.power.AcceptsLowTierEnergy;
@@ -21,14 +22,21 @@ import com.logistics.pipe.block.PipeBlock;
 import com.logistics.pipe.data.PipeDataComponents.WeatheringState;
 import com.logistics.pipe.modules.WeatheringModule;
 import com.logistics.pipe.item.ModuleItem;
+import com.logistics.pipe.network.LogisticsWorldData;
 import com.logistics.pipe.network.NetworkRegistry;
+import com.logistics.pipe.network.PipeNetwork;
 import com.logistics.pipe.runtime.PipeRuntime;
 import com.logistics.core.lib.pipe.TravelingItem;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 import java.util.Objects;
 
+import com.logistics.core.lib.storage.IItemKey;
 import com.logistics.core.lib.storage.IItemStorage;
+import com.logistics.core.lib.storage.ItemStorageLookup;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.HolderLookup;
@@ -60,6 +68,9 @@ public class PipeBlockEntity extends BaseBlockEntity
     // Per-arm power-status bitmask (one bit per direction; set = that arm is "powered"/green).
     // Computed on the server tick and synced to the client for arm tinting.
     private int poweredArmMask = 0;
+
+    private long inTransitRestoreEpoch;
+    private long nextInTransitOrderRestoreAttempt;
 
     // Connection type cache for rendering (updated when connections change)
     private final PipeConnection.Type[] connectionTypes = new PipeConnection.Type[6];
@@ -241,6 +252,10 @@ public class PipeBlockEntity extends BaseBlockEntity
             pipeData.put("ItemsInTransit", itemsList);
         }
 
+        if (inTransitRestoreEpoch != 0) {
+            pipeData.putLong("InTransitRestoreEpoch", inTransitRestoreEpoch);
+        }
+
         // Save module state
         if (!moduleState.isEmpty()) {
             pipeData.put("ModuleState", moduleState);
@@ -288,6 +303,9 @@ public class PipeBlockEntity extends BaseBlockEntity
             }
         });
 
+        inTransitRestoreEpoch = NbtCompat.getLong(pipeData, "InTransitRestoreEpoch", 0);
+        nextInTransitOrderRestoreAttempt = 0;
+
         // Load module state
         // CompoundTag lacks clear() method, so copy keys then remove each
         new ArrayList<>(moduleState.getAllKeys()).forEach(moduleState::remove);
@@ -330,7 +348,59 @@ public class PipeBlockEntity extends BaseBlockEntity
 
     public static void tick(
             Level world, BlockPos pos, BlockState state, PipeBlockEntity blockEntity) {
+        if (!world.isClientSide()) {
+            blockEntity.restorePersistedDeliveries(world, pos);
+        }
         PipeRuntime.tick(world, pos, state, blockEntity);
+    }
+
+    private record PersistedDelivery(IItemKey item, BlockPos requester, long amount) {}
+
+    /**
+     * Reconstruct order accounting for ordered cargo that was physically inside this pipe across a
+     * server restart. The item itself is the conserved physical evidence; restoring only its remaining
+     * count prevents the requester from ordering a duplicate while the original packet is still moving.
+     */
+    private void restorePersistedDeliveries(Level world, BlockPos pos) {
+        long bootEpoch = LogisticsWorldData.currentBootEpoch(world);
+        if (inTransitRestoreEpoch == bootEpoch) return;
+        if (travelingItems.isEmpty()) {
+            // No need to dirty an empty pipe: the first cargo insertion already marks it dirty and
+            // will persist this in-memory epoch together with the TravelingItem.
+            inTransitRestoreEpoch = bootEpoch;
+            return;
+        }
+        if (world.getGameTime() < nextInTransitOrderRestoreAttempt) return;
+        nextInTransitOrderRestoreAttempt = world.getGameTime() + 20;
+
+        if (!(NetworkRegistry.getOrCreateNetwork(world, pos) instanceof PipeNetwork network)) return;
+
+        Map<UUID, PersistedDelivery> deliveries = new HashMap<>();
+        for (TravelingItem traveling : travelingItems) {
+            UUID deliveryId = traveling.getDeliveryId();
+            BlockPos requester = traveling.getDestination();
+            if (deliveryId == null || requester == null) continue;
+            if (!network.contains(requester)) {
+                // Do not apply a partial subset now. If the destination pipe is merely late to join,
+                // retrying must not double-count entries that were already restored from this pipe.
+                return;
+            }
+            IItemKey key = ItemStorageLookup.of(traveling.getStack());
+            deliveries.merge(
+                    deliveryId,
+                    new PersistedDelivery(key, requester, traveling.getStack().getCount()),
+                    (existing, added) -> new PersistedDelivery(
+                            existing.item(), existing.requester(), existing.amount() + added.amount()));
+        }
+
+        for (Map.Entry<UUID, PersistedDelivery> entry : deliveries.entrySet()) {
+            PersistedDelivery delivery = entry.getValue();
+            network.addRestoredInTransit(entry.getKey(), delivery.item(), delivery.amount(),
+                    delivery.requester(), FulfillmentMode.PARTIAL);
+        }
+
+        inTransitRestoreEpoch = bootEpoch;
+        setChanged();
     }
 
     /**

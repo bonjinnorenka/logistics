@@ -39,6 +39,10 @@ public class MinecraftWorldView implements IWorldView {
         this.level = level;
     }
 
+    public Level level() {
+        return level;
+    }
+
     @Override
     public boolean isPipe(BlockPos pos) {
         BlockState state = level.getBlockState(pos);

@@ -69,6 +69,24 @@ public final class NetworkIntegrationGameTestRegistration {
         NetworkIntegrationGameTestBody.testReinsertedProviderDoesNotDrainOrphanedDispatchQueue(context);
     }
 
+    /** A new pipe at an old requester coordinate must not inherit orphaned dispatch work. */
+    @GameTest(template = "empty", batch = "networkintegration", timeoutTicks = 60)
+    public static void testReplacementRequesterAtSameCoordinateDoesNotInheritOrphanedQueue(GameTestHelper context) {
+        NetworkIntegrationGameTestBody.testReplacementRequesterAtSameCoordinateDoesNotInheritOrphanedQueue(context);
+    }
+
+    /** Provider removal, supplier removal, and reinsertion must preserve logical and physical accounting. */
+    @GameTest(template = "empty", batch = "networkintegration", timeoutTicks = 160)
+    public static void testProviderModuleRemovalSupplierRemovalAndReinsertionLifecycle(GameTestHelper context) {
+        NetworkIntegrationGameTestBody.testProviderModuleRemovalSupplierRemovalAndReinsertionLifecycle(context);
+    }
+
+    /** A world-scale legacy provider queue must migrate without extraction or config loss. */
+    @GameTest(template = "empty", batch = "networkintegration", timeoutTicks = 70)
+    public static void testLegacyProviderModuleMigratesWorldScaleDispatchQueue(GameTestHelper context) {
+        NetworkIntegrationGameTestBody.testLegacyProviderModuleMigratesWorldScaleDispatchQueue(context);
+    }
+
     /** Ordered cargo whose destination disappeared should re-home to a default-route sink. */
     @GameTest(template = "empty", batch = "networkintegration", timeoutTicks = 100)
     public static void testUnreachableOrderedCargoFallsBackToDefaultSink(GameTestHelper context) {

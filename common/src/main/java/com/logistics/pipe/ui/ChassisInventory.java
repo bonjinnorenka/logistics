@@ -241,10 +241,11 @@ public class ChassisInventory implements Container {
     @Override
     public void clearContent() {
         for (int slot = 0; slot < items.size(); slot++) {
-            detachModule(items.get(slot));
-        }
-        for (int i = 0; i < items.size(); i++) {
-            items.set(i, ItemStack.EMPTY);
+            ItemStack stack = items.get(slot);
+            if (!stack.isEmpty()) {
+                releaseModule(stack);
+            }
+            items.set(slot, ItemStack.EMPTY);
         }
         saveToEntity();
     }

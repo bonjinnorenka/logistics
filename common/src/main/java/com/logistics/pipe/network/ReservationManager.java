@@ -204,6 +204,24 @@ public class ReservationManager {
         return result;
     }
 
+    /**
+     * Move active reservations for an order into another manager when a network split moves that
+     * order. Reservations backed by a provider outside the surviving component are dropped: their
+     * provider will re-publish only its actual remaining stock, and keeping the cross-component
+     * reservation would hide nothing there while permanently binding the moved order.
+     */
+    public void transferByOrder(UUID orderId, ReservationManager target, java.util.Set<BlockPos> component) {
+        for (var it = byId.entrySet().iterator(); it.hasNext(); ) {
+            var entry = it.next();
+            ItemReservation res = entry.getValue();
+            if (!res.orderId.equals(orderId)) continue;
+            it.remove();
+            if (component.contains(res.provider)) {
+                target.byId.put(entry.getKey(), res);
+            }
+        }
+    }
+
     // ===== Merge =====
 
     /**

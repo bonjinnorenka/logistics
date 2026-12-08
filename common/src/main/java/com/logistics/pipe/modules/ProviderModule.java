@@ -474,6 +474,7 @@ public class ProviderModule implements MenuModule, TickingModule, DispatchableMo
     private DispatchValidation validateDispatchHead(PipeContext ctx, ProviderDispatchQueue.Entry head) {
         if (head.deliveryId() == null) return DispatchValidation.DISCARD;
 
+        if (ctx.world() == null) return DispatchValidation.VALID; // pure-Java module tests have no level
         ILogisticsNetwork network = NetworkRegistry.getNetwork(ctx.world(), ctx.pos());
         if (network == null || !network.contains(ctx.pos())) return DispatchValidation.HOLD;
 
@@ -488,10 +489,17 @@ public class ProviderModule implements MenuModule, TickingModule, DispatchableMo
             return DispatchValidation.HOLD;
         }
 
-        if (requesterInNetwork || isDefinitelyMissing(ctx, head.requester())) {
+        if (requesterInNetwork || isDefinitelyMissing(ctx, head.requester())
+                || isInAnotherNetwork(ctx, network, head.requester())) {
             return DispatchValidation.DISCARD;
         }
         return DispatchValidation.HOLD;
+    }
+
+    /** True when the requester is already a member of a different live network after a split. */
+    private static boolean isInAnotherNetwork(PipeContext ctx, ILogisticsNetwork ownNetwork, BlockPos requester) {
+        ILogisticsNetwork requesterNetwork = NetworkRegistry.getNetwork(ctx.world(), requester);
+        return requesterNetwork != null && requesterNetwork != ownNetwork && requesterNetwork.contains(requester);
     }
 
     /** True only when the requester chunk is loaded and the position no longer contains a pipe. */
