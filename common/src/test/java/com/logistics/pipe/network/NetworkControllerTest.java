@@ -978,6 +978,26 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
     }
 
     @Test
+    void testLedgerRestoredMarkerTransfersAndMergesWithoutDoubleCountingPhysicalCargo() {
+        UUID orderId = UUID.randomUUID();
+        controller.restorePersistedOrder(orderId, diamond(), 0L, 5L, REQUESTER, FulfillmentMode.PARTIAL);
+        assertTrue(controller.isLedgerRestoredOrder(orderId));
+
+        NetworkController split = new NetworkController();
+        controller.transferOrdersForRequesters(java.util.Set.of(REQUESTER), split);
+        assertFalse(controller.isLedgerRestoredOrder(orderId));
+        assertTrue(split.isLedgerRestoredOrder(orderId));
+
+        split.addRestoredInTransit(orderId, diamond(), 5L, REQUESTER, FulfillmentMode.PARTIAL);
+        assertEquals(5L, split.getInTransitAmount(orderId));
+
+        controller.merge(split);
+        assertTrue(controller.isLedgerRestoredOrder(orderId));
+        controller.addRestoredInTransit(orderId, diamond(), 5L, REQUESTER, FulfillmentMode.PARTIAL);
+        assertEquals(5L, controller.getInTransitAmount(orderId));
+    }
+
+    @Test
     void testRequeueInTransit_unknownOrderIsNoop() {
         assertEquals(0L, controller.requeueInTransitOrder(UUID.randomUUID(), 64L));
     }

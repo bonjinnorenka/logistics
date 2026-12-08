@@ -219,6 +219,11 @@ public class LogisticsWorldData extends SavedData {
         data.setDirty();
     }
 
+    /** Whether this order is already represented by the persistent active-order ledger. */
+    public static synchronized boolean isActiveOrder(Level level, UUID orderId) {
+        return orderId != null && get(level).activeOrders.containsKey(orderId);
+    }
+
     /** Visit restorable active orders for one requester without copying the whole ledger. */
     public static synchronized void forEachRestorableActiveOrder(Level level, BlockPos requester,
             java.util.function.Consumer<ActiveOrder> visitor) {

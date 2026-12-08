@@ -600,11 +600,16 @@ public class ProviderModule implements MenuModule, TickingModule, DispatchableMo
     }
 
     private static void requeueUnextracted(PipeContext ctx, ProviderDispatchQueue queue) {
-        ILogisticsNetwork network = NetworkRegistry.getNetwork(ctx.world(), ctx.pos());
-        if (network == null) return;
+        ILogisticsNetwork ownNetwork = NetworkRegistry.getNetwork(ctx.world(), ctx.pos());
         for (ProviderDispatchQueue.Entry entry : queue.entries()) {
-            if (entry.deliveryId() != null) {
-                network.requeueInTransitOrder(entry.deliveryId(), entry.remaining());
+            if (entry.deliveryId() == null) continue;
+            ILogisticsNetwork owner = ownNetwork;
+            ILogisticsNetwork requesterNetwork = NetworkRegistry.getNetwork(ctx.world(), entry.requester());
+            if (requesterNetwork != null && requesterNetwork != ownNetwork && requesterNetwork.contains(entry.requester())) {
+                owner = requesterNetwork;
+            }
+            if (owner != null) {
+                owner.requeueInTransitOrder(entry.deliveryId(), entry.remaining());
             }
         }
     }

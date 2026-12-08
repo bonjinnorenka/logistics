@@ -808,6 +808,11 @@ public class NetworkIntegrationGameTestBody {
      * unextracted provider state.
      */
     private static void runSplitReconciliationScenario(GameTestHelper context, boolean waitForPhysicalExtraction) {
+        runSplitReconciliationScenario(context, waitForPhysicalExtraction, false);
+    }
+
+    private static void runSplitReconciliationScenario(GameTestHelper context, boolean waitForPhysicalExtraction,
+            boolean detachProviderAfterSplit) {
         SplitReconciliationLayout layout = buildSplitReconciliationLayout(context);
         if (layout == null) return;
         BlockPos absoluteSupplier = context.absolutePos(layout.supplier());
@@ -841,6 +846,9 @@ public class NetworkIntegrationGameTestBody {
             if (!waitForPhysicalExtraction) {
                 queueAtSplit[0] = 64;
                 context.setBlock(layout.bridge(), Blocks.AIR);
+                if (detachProviderAfterSplit) {
+                    new ChassisInventory(layout.chassisOne()).setItem(0, ItemStack.EMPTY);
+                }
                 split[0] = true;
             }
         });
@@ -1055,6 +1063,11 @@ public class NetworkIntegrationGameTestBody {
     /** A split must settle physical cargo and unextracted provider queue state independently. */
     public static void testSplitReconcilesPartiallyExtractedCrossComponentDispatch(GameTestHelper context) {
         runSplitReconciliationScenario(context, true);
+    }
+
+    /** Detaching a split-off provider must still return its unextracted queue to the requester network. */
+    public static void testSplitProviderDetachReturnsCrossComponentDispatch(GameTestHelper context) {
+        runSplitReconciliationScenario(context, false, true);
     }
 
     /**

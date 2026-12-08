@@ -1226,6 +1226,9 @@ public class NetworkController implements PlanningView {
             transferKey(orderUpdatedAt, target.orderUpdatedAt, orderId);
             transferKey(terminalItems, target.terminalItems, orderId);
             transferKey(terminalRequesters, target.terminalRequesters, orderId);
+            if (ledgerRestoredOrders.remove(orderId)) {
+                target.ledgerRestoredOrders.add(orderId);
+            }
             reservationManager.transferByOrder(orderId, target.reservationManager, component);
         }
 
@@ -1296,6 +1299,7 @@ public class NetworkController implements PlanningView {
         }
         terminalItems.putAll(other.terminalItems);
         terminalRequesters.putAll(other.terminalRequesters);
+        ledgerRestoredOrders.addAll(other.ledgerRestoredOrders);
         for (OrderSnapshot terminal : other.terminalOrders.values()) {
             terminalOrders.putIfAbsent(terminal.orderId(), terminal);
         }

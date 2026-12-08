@@ -111,6 +111,12 @@ public final class NetworkIntegrationGameTestRegistration {
         NetworkIntegrationGameTestBody.testSplitReconcilesPartiallyExtractedCrossComponentDispatch(context);
     }
 
+    /** Detaching a provider immediately after a split must not drop the requester-side logical order. */
+    @GameTest(template = "empty", batch = "networkintegration", timeoutTicks = 240)
+    public static void testSplitProviderDetachReturnsCrossComponentDispatch(GameTestHelper context) {
+        NetworkIntegrationGameTestBody.testSplitProviderDetachReturnsCrossComponentDispatch(context);
+    }
+
     /**
     * Verifies that the logistics network can be split and re-formed.
     *
