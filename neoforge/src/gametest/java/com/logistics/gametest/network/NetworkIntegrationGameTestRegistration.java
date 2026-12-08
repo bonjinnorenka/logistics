@@ -93,6 +93,24 @@ public final class NetworkIntegrationGameTestRegistration {
         NetworkIntegrationGameTestBody.testUnreachableOrderedCargoFallsBackToDefaultSink(context);
     }
 
+    /** Destroying a pipe carrying ordered cargo must settle the order before dropping the physical item. */
+    @GameTest(template = "empty", batch = "networkintegration", timeoutTicks = 240)
+    public static void testPipeRemovalSettlesInTransitOrderAndReorders(GameTestHelper context) {
+        NetworkIntegrationGameTestBody.testPipeRemovalSettlesInTransitOrderAndReorders(context);
+    }
+
+    /** A split must return a wholly unextracted cross-component provider queue to the requester network. */
+    @GameTest(template = "empty", batch = "networkintegration", timeoutTicks = 240)
+    public static void testSplitReturnsUnextractedCrossComponentDispatch(GameTestHelper context) {
+        NetworkIntegrationGameTestBody.testSplitReturnsUnextractedCrossComponentDispatch(context);
+    }
+
+    /** A split must settle physical cargo and unextracted provider queue state independently. */
+    @GameTest(template = "empty", batch = "networkintegration", timeoutTicks = 240)
+    public static void testSplitReconcilesPartiallyExtractedCrossComponentDispatch(GameTestHelper context) {
+        NetworkIntegrationGameTestBody.testSplitReconcilesPartiallyExtractedCrossComponentDispatch(context);
+    }
+
     /**
     * Verifies that the logistics network can be split and re-formed.
     *

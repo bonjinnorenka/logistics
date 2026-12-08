@@ -6,6 +6,7 @@ import com.logistics.LogisticsPipe;
 import com.logistics.core.lib.pipe.RoutingModule;
 
 import com.logistics.pipe.network.NetDbg;
+import com.logistics.pipe.network.NetworkRegistry;
 import com.logistics.core.lib.pipe.Module;
 import com.logistics.core.lib.network.ILogisticsNetwork;
 import com.logistics.core.lib.network.NetworkSinkHandler;
@@ -131,11 +132,11 @@ public class NetworkRouterModule implements Module, RoutingModule {
             }
         }
 
-        Deliveries.abandon(network, item);
+        Deliveries.abandon(network, item, destination -> NetworkRegistry.getNetwork(ctx.world(), destination));
         if (assignDestination(ctx, network, item, unreachable)) {
             Direction retry = network.getNextHop(ctx.pos(), item.getDestination());
             if (retry != null && options.contains(retry)) return RoutePlan.reroute(retry);
-            Deliveries.abandon(network, item);
+            Deliveries.abandon(network, item, destination -> NetworkRegistry.getNetwork(ctx.world(), destination));
         }
         if (network.hasFallbackSinks() || item.isFallbackSinkDelivery()) {
             return holdInNetwork(ctx, item, options);

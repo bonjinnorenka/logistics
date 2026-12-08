@@ -13,6 +13,7 @@ import com.logistics.core.lib.block.capability.PipeConnection;
 import com.logistics.core.lib.network.FulfillmentMode;
 import com.logistics.core.lib.network.ILogisticsNetwork;
 import com.logistics.core.lib.pipe.IPipeAccess;
+import com.logistics.core.lib.pipe.Deliveries;
 import com.logistics.core.lib.power.AcceptsLowTierEnergy;
 import com.logistics.core.lib.power.DirectEnergyReceiver;
 import com.logistics.pipe.ChassisPipe;
@@ -454,7 +455,10 @@ public class PipeBlockEntity extends BaseBlockEntity
         if (getBlockState().getBlock() instanceof PipeBlock pipeBlock) {
             pipeBlock.getPipe().detachModules(this);
         }
+        ILogisticsNetwork carryingNetwork = NetworkRegistry.getNetwork(level, pos);
         for (TravelingItem item : travelingItems) {
+            Deliveries.abandon(carryingNetwork, item,
+                    destination -> NetworkRegistry.getNetwork(level, destination));
             dropItem(level, pos, item);
         }
         dropChassisModules(pos);

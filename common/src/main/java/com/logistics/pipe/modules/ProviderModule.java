@@ -306,6 +306,7 @@ public class ProviderModule implements MenuModule, TickingModule, DispatchableMo
             DispatchValidation validation = validateDispatchHead(ctx, head);
             if (validation == DispatchValidation.HOLD) break;
             if (validation == DispatchValidation.DISCARD) {
+                settleDiscardedUnextracted(ctx, head);
                 queue.removeHead();
                 continue;
             }
@@ -494,6 +495,23 @@ public class ProviderModule implements MenuModule, TickingModule, DispatchableMo
             return DispatchValidation.DISCARD;
         }
         return DispatchValidation.HOLD;
+    }
+
+    /**
+     * Return unextracted cross-component work to the network that owns the logical order. The queue
+     * entry is only a provider-side promise: no physical cargo exists for it yet, so it must go back
+     * to the same order queue rather than being treated as a lost TravelingItem.
+     */
+    private static void settleDiscardedUnextracted(PipeContext ctx, ProviderDispatchQueue.Entry head) {
+        if (head.deliveryId() == null || ctx.world() == null) return;
+        ILogisticsNetwork ownNetwork = NetworkRegistry.getNetwork(ctx.world(), ctx.pos());
+        ILogisticsNetwork requesterNetwork = NetworkRegistry.getNetwork(ctx.world(), head.requester());
+        if (requesterNetwork == null || requesterNetwork == ownNetwork || !requesterNetwork.contains(head.requester())) {
+            return;
+        }
+        if (requesterNetwork.isOrderActive(head.deliveryId())) {
+            requesterNetwork.requeueInTransitOrder(head.deliveryId(), head.remaining());
+        }
     }
 
     /** True when the requester is already a member of a different live network after a split. */

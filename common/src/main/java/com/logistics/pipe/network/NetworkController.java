@@ -909,28 +909,26 @@ public class NetworkController implements PlanningView {
                 .merge(item, amount, Long::sum);
     }
 
-    /** Complete active-order state in a form suitable for world persistence. */
-    record ActiveOrderState(UUID orderId, IItemKey item, long queued, long inTransit,
-            BlockPos requester, FulfillmentMode fulfillmentMode) {}
+    /** Allocation-free active-order traversal used by the per-tick persistence mirror. */
+    @FunctionalInterface
+    interface ActiveOrderVisitor {
+        void visit(UUID orderId, IItemKey item, long queued, long inTransit,
+                BlockPos requester, FulfillmentMode fulfillmentMode);
+    }
 
-    List<ActiveOrderState> activeOrderStates() {
-        List<ActiveOrderState> result = new ArrayList<>();
-        Set<UUID> ids = new LinkedHashSet<>(orderQueue.keySet());
-        ids.addAll(inTransitOrders.keySet());
-        for (UUID id : ids) {
-            Order queuedOrder = orderQueue.get(id);
-            Order transit = inTransitOrders.get(id);
-            Order basis = queuedOrder != null ? queuedOrder : transit;
-            if (basis == null) continue;
-            result.add(new ActiveOrderState(
-                    id,
-                    basis.item(),
-                    queuedOrder == null ? 0 : queuedOrder.amount(),
-                    transit == null ? 0 : transit.amount(),
-                    basis.requester(),
-                    basis.fulfillmentMode()));
+    void forEachActiveOrder(ActiveOrderVisitor visitor) {
+        for (Map.Entry<UUID, Order> entry : orderQueue.entrySet()) {
+            Order queuedOrder = entry.getValue();
+            Order transit = inTransitOrders.get(entry.getKey());
+            visitor.visit(entry.getKey(), queuedOrder.item(), queuedOrder.amount(),
+                    transit == null ? 0 : transit.amount(), queuedOrder.requester(), queuedOrder.fulfillmentMode());
         }
-        return result;
+        for (Map.Entry<UUID, Order> entry : inTransitOrders.entrySet()) {
+            if (orderQueue.containsKey(entry.getKey())) continue;
+            Order transit = entry.getValue();
+            visitor.visit(entry.getKey(), transit.item(), 0, transit.amount(),
+                    transit.requester(), transit.fulfillmentMode());
+        }
     }
 
     /** Restore one order loaded from the persistent ledger and mark it as ledger-owned for this boot. */

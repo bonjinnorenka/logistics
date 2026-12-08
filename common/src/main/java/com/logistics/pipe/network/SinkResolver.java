@@ -94,6 +94,31 @@ class SinkResolver {
         genericInterests.remove(pos);
     }
 
+    /** Move registrations and interest entries owned by a split-off component. */
+    void transferTo(SinkResolver target, Set<BlockPos> component) {
+        for (var it = sinkRegistry.entrySet().iterator(); it.hasNext(); ) {
+            var entry = it.next();
+            if (!component.contains(entry.getKey())) continue;
+            target.sinkRegistry.put(entry.getKey(), entry.getValue());
+            it.remove();
+        }
+        for (var entry : specificInterests.entrySet()) {
+            Set<BlockPos> moved = new HashSet<>();
+            for (BlockPos pos : entry.getValue()) {
+                if (component.contains(pos)) moved.add(pos);
+            }
+            if (moved.isEmpty()) continue;
+            entry.getValue().removeAll(moved);
+            target.specificInterests.computeIfAbsent(entry.getKey(), key -> new HashSet<>()).addAll(moved);
+        }
+        specificInterests.values().removeIf(Set::isEmpty);
+        for (BlockPos pos : new HashSet<>(genericInterests)) {
+            if (!component.contains(pos)) continue;
+            genericInterests.remove(pos);
+            target.genericInterests.add(pos);
+        }
+    }
+
     // -------------------------------------------------------------------------
     // Resolution
     // -------------------------------------------------------------------------

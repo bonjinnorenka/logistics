@@ -2,6 +2,7 @@ package com.logistics.pipe.network;
 
 import com.logistics.core.lib.network.FulfillmentMode;
 import com.logistics.core.lib.resource.ResourceId;
+import com.logistics.core.lib.storage.IItemKey;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
@@ -181,19 +182,54 @@ public class LogisticsWorldData extends SavedData {
         if (level.isClientSide() || orderId == null || item == null || requester == null) return;
         if (queued <= 0 && inTransit <= 0) return;
         LogisticsWorldData data = get(level);
-        ItemStack template = item.copyWithCount(1);
         ActiveOrder existing = data.activeOrders.get(orderId);
-        ActiveOrder updated = new ActiveOrder(
-                orderId, template, queued, inTransit, requester, level.dimension(), fulfillmentMode);
-        if (existing != null && existing.queued() == queued && existing.inTransit() == inTransit
-                && existing.requester().equals(requester) && existing.dimension().equals(level.dimension())
-                && existing.fulfillmentMode() == fulfillmentMode
-                && ItemStack.isSameItemSameComponents(existing.item(), template)) {
+        if (isUnchanged(existing, level, queued, inTransit, requester, fulfillmentMode)
+                && ItemStack.isSameItemSameComponents(existing.item(), item)) {
             return;
         }
+        upsertActiveOrderTemplate(level, orderId, item.copyWithCount(1), queued, inTransit, requester, fulfillmentMode);
+    }
+
+    /** Item-key variant used on the hot path; unchanged entries allocate no replacement ItemStack. */
+    public static synchronized void upsertActiveOrder(Level level, UUID orderId, IItemKey item,
+            long queued, long inTransit, BlockPos requester, FulfillmentMode fulfillmentMode) {
+        if (level.isClientSide() || orderId == null || item == null || requester == null) return;
+        if (queued <= 0 && inTransit <= 0) return;
+        ActiveOrder existing = get(level).activeOrders.get(orderId);
+        if (isUnchanged(existing, level, queued, inTransit, requester, fulfillmentMode)
+                && item.matches(existing.item())) {
+            return;
+        }
+        upsertActiveOrderTemplate(level, orderId, item.toStack(1), queued, inTransit, requester, fulfillmentMode);
+    }
+
+    private static boolean isUnchanged(ActiveOrder existing, Level level, long queued, long inTransit,
+            BlockPos requester, FulfillmentMode fulfillmentMode) {
+        return existing != null && existing.queued() == queued && existing.inTransit() == inTransit
+                && existing.requester().equals(requester) && existing.dimension().equals(level.dimension())
+                && existing.fulfillmentMode() == fulfillmentMode;
+    }
+
+    private static synchronized void upsertActiveOrderTemplate(Level level, UUID orderId, ItemStack template,
+            long queued, long inTransit, BlockPos requester, FulfillmentMode fulfillmentMode) {
+        LogisticsWorldData data = get(level);
         data.activeOrders.remove(orderId);
-        data.activeOrders.put(orderId, updated);
+        data.activeOrders.put(orderId, new ActiveOrder(
+                orderId, template, queued, inTransit, requester, level.dimension(), fulfillmentMode));
         data.setDirty();
+    }
+
+    /** Visit restorable active orders for one requester without copying the whole ledger. */
+    public static synchronized void forEachRestorableActiveOrder(Level level, BlockPos requester,
+            java.util.function.Consumer<ActiveOrder> visitor) {
+        LogisticsWorldData data = get(level);
+        for (ActiveOrder order : data.activeOrders.values()) {
+            if (!order.dimension().equals(level.dimension()) || !order.requester().equals(requester)
+                    || data.terminalOrders.containsKey(order.orderId())) {
+                continue;
+            }
+            visitor.accept(order);
+        }
     }
 
     /** Immutable snapshot used when a requester joins a network after world load. */

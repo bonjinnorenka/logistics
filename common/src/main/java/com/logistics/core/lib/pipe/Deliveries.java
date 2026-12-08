@@ -3,6 +3,7 @@ package com.logistics.core.lib.pipe;
 import com.logistics.core.lib.network.ILogisticsNetwork;
 import com.logistics.core.lib.storage.ItemStorageLookup;
 import java.util.UUID;
+import java.util.function.Function;
 import net.minecraft.core.BlockPos;
 import org.jetbrains.annotations.Nullable;
 
@@ -22,6 +23,16 @@ public final class Deliveries {
      * arrival at an inventory, finds no id and releases nothing twice.
      */
     public static void abandon(@Nullable ILogisticsNetwork network, TravelingItem item) {
+        abandon(network, item, destination -> null);
+    }
+
+    /**
+     * Abandon a delivery using the network that owns its order, which may differ from the network
+     * carrying the cargo after a split. The cargo itself remains physical and is re-homed or dropped
+     * by the caller; only its already-committed amount is marked failed for reordering.
+     */
+    public static void abandon(@Nullable ILogisticsNetwork network, TravelingItem item,
+            Function<BlockPos, @Nullable ILogisticsNetwork> networkLookup) {
         UUID deliveryId = item.getDeliveryId();
         BlockPos destination = item.getDestination();
 
@@ -29,8 +40,14 @@ public final class Deliveries {
         item.setDeliveryId(null);
         item.clearFallbackSinkDelivery();
 
-        if (network == null || deliveryId == null || destination == null) return;
-        network.notifyDeliveryFailed(
+        if (deliveryId == null || destination == null) return;
+        ILogisticsNetwork owner = network;
+        if (owner == null || !owner.isOrderActive(deliveryId)) {
+            ILogisticsNetwork destinationNetwork = networkLookup.apply(destination);
+            if (destinationNetwork != null) owner = destinationNetwork;
+        }
+        if (owner == null) return;
+        owner.notifyDeliveryFailed(
                 deliveryId, destination, ItemStorageLookup.of(item.getStack()), item.getStack().getCount());
     }
 }

@@ -137,34 +137,22 @@ public class PipeNetwork implements ILogisticsNetwork {
     /** Restore ledger orders owned by a requester as soon as that requester joins this network. */
     private void restorePersistedOrdersFor(BlockPos pos) {
         if (!(worldView instanceof MinecraftWorldView minecraftWorld)) return;
-        for (LogisticsWorldData.ActiveOrder order : LogisticsWorldData.activeOrderSnapshot(minecraftWorld.level())) {
-            if (!order.requester().equals(pos)
-                    || LogisticsWorldData.isTerminalOrder(minecraftWorld.level(), order.orderId())) {
-                continue;
-            }
-            controller.restorePersistedOrder(
-                    order.orderId(),
-                    ItemStorageLookup.of(order.item()),
-                    order.queued(),
-                    order.inTransit(),
-                    order.requester(),
-                    order.fulfillmentMode());
-        }
+        LogisticsWorldData.forEachRestorableActiveOrder(minecraftWorld.level(), pos,
+                order -> controller.restorePersistedOrder(
+                        order.orderId(),
+                        ItemStorageLookup.of(order.item()),
+                        order.queued(),
+                        order.inTransit(),
+                        order.requester(),
+                        order.fulfillmentMode()));
     }
 
     /** Mirror the controller's active logical orders into world-scoped restart state. */
     private void syncActiveOrderLedger() {
         if (!(worldView instanceof MinecraftWorldView minecraftWorld)) return;
-        for (NetworkController.ActiveOrderState order : controller.activeOrderStates()) {
-            LogisticsWorldData.upsertActiveOrder(
-                    minecraftWorld.level(),
-                    order.orderId(),
-                    order.item().toStack(1),
-                    order.queued(),
-                    order.inTransit(),
-                    order.requester(),
-                    order.fulfillmentMode());
-        }
+        controller.forEachActiveOrder((orderId, item, queued, inTransit, requester, fulfillmentMode) ->
+                LogisticsWorldData.upsertActiveOrder(
+                        minecraftWorld.level(), orderId, item, queued, inTransit, requester, fulfillmentMode));
     }
 
     public boolean contains(BlockPos pos) {
@@ -815,9 +803,15 @@ public class PipeNetwork implements ILogisticsNetwork {
         return drawn >= amount;
     }
 
-    /** Move order state owned by requesters in a split-off component into that component. */
+    /** Move order, sink, and fallback state owned by a split-off component into that component. */
     void transferOrderStateTo(PipeNetwork target, Set<BlockPos> component) {
         controller.transferOrdersForRequesters(component, target.controller);
+        sinkResolver.transferTo(target.sinkResolver, component);
+        for (BlockPos pos : new LinkedHashSet<>(fallbackSinks)) {
+            if (!component.contains(pos)) continue;
+            fallbackSinks.remove(pos);
+            target.fallbackSinks.add(pos);
+        }
     }
 
     /**
