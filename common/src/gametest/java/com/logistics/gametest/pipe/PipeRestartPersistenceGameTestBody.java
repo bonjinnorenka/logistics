@@ -27,6 +27,9 @@ public final class PipeRestartPersistenceGameTestBody {
     private static final BlockPos LANE_ORIGIN = new BlockPos(1023, 80, 1025);
     private static final BlockPos REMOVAL_ORIGIN = new BlockPos(1023, 80, 1035);
     private static final int CARGO_ITEMS = 5;
+    private static final int RESTART_TRANSPORT_PIPES = 6;
+    private static final int RESTART_SUPPLIER_OFFSET = 6;
+    private static final int RESTART_CHEST_OFFSET = 7;
 
     private PipeRestartPersistenceGameTestBody() {}
 
@@ -40,9 +43,9 @@ public final class PipeRestartPersistenceGameTestBody {
         ServerLevel level = context.getLevel();
         BlockPos pipe1 = LANE_ORIGIN;
         BlockPos pipe2 = LANE_ORIGIN.east();
-        BlockPos pipe3 = LANE_ORIGIN.east(2);
-        BlockPos chestPos = LANE_ORIGIN.east(3);
-        for (int x = 0; x <= 3; x++) {
+        BlockPos pipe3 = LANE_ORIGIN.east(RESTART_SUPPLIER_OFFSET);
+        BlockPos chestPos = LANE_ORIGIN.east(RESTART_CHEST_OFFSET);
+        for (int x = 0; x <= RESTART_CHEST_OFFSET; x++) {
             BlockPos pos = LANE_ORIGIN.east(x);
             level.setChunkForced(pos.getX() >> 4, pos.getZ() >> 4, true);
         }
@@ -50,8 +53,9 @@ public final class PipeRestartPersistenceGameTestBody {
         if ("write".equals(phase)) {
             level.setBlock(chestPos, Blocks.CHEST.defaultBlockState(), 3);
             level.setBlock(pipe3, LogisticsPipe.BLOCK.SUPPLIER_LOGISTICS_PIPE.defaultBlockState(), 3);
-            level.setBlock(pipe2, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE.defaultBlockState(), 3);
-            level.setBlock(pipe1, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE.defaultBlockState(), 3);
+            for (int x = 0; x < RESTART_TRANSPORT_PIPES; x++) {
+                level.setBlock(LANE_ORIGIN.east(x), LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE.defaultBlockState(), 3);
+            }
             PipeBlockEntity entry = (PipeBlockEntity) level.getBlockEntity(pipe1);
             TravelingItem cargo = new TravelingItem(
                     new ItemStack(Items.DIAMOND, CARGO_ITEMS), Direction.WEST, 0.2f, pipe3);
@@ -160,9 +164,7 @@ public final class PipeRestartPersistenceGameTestBody {
                     removed[0] = level.setBlock(pipe2, Blocks.AIR.defaultBlockState(), 3);
                     return;
                 }
-                // The drop is synchronous once the forced chunks are entity-ticking. Keeping this
-                // write short also leaves the separate restart cargo lane in transit at shutdown.
-                if (++settledTicks[0] == 5) {
+                if (++settledTicks[0] == 20) {
                     long freshlyDropped = countDroppedDiamonds(level);
                     if (freshlyDropped != CARGO_ITEMS) {
                         context.fail("Pipe removal dropped " + freshlyDropped + " diamonds in the write run, expected "
@@ -205,11 +207,15 @@ public final class PipeRestartPersistenceGameTestBody {
     }
 
     private static boolean laneEntityTicking(ServerLevel level) {
-        return laneEntityTicking(level, LANE_ORIGIN);
+        return laneEntityTicking(level, LANE_ORIGIN, RESTART_CHEST_OFFSET);
     }
 
     private static boolean laneEntityTicking(ServerLevel level, BlockPos origin) {
-        for (int x = 0; x <= 3; x++) {
+        return laneEntityTicking(level, origin, 3);
+    }
+
+    private static boolean laneEntityTicking(ServerLevel level, BlockPos origin, int maxXOffset) {
+        for (int x = 0; x <= maxXOffset; x++) {
             BlockPos pos = origin.east(x);
             if (!level.areEntitiesLoaded(net.minecraft.world.level.ChunkPos.asLong(pos.getX() >> 4, pos.getZ() >> 4))
                     || !level.isPositionEntityTicking(pos)) {
@@ -232,7 +238,8 @@ public final class PipeRestartPersistenceGameTestBody {
         int inTransitItems = 0;
         int inTransitObjects = 0;
         StringBuilder pipeState = new StringBuilder();
-        for (BlockPos pos : new BlockPos[] {pipe1, pipe2, pipe3}) {
+        for (int x = 0; x <= RESTART_SUPPLIER_OFFSET; x++) {
+            BlockPos pos = LANE_ORIGIN.east(x);
             PipeBlockEntity pipe = (PipeBlockEntity) level.getBlockEntity(pos);
             pipeState.append('[').append(pos.getX()).append(':');
             if (pipe != null) {
@@ -246,7 +253,7 @@ public final class PipeRestartPersistenceGameTestBody {
         }
         AABB laneBox = new AABB(
                 LANE_ORIGIN.getX() - 2, LANE_ORIGIN.getY() - 2, LANE_ORIGIN.getZ() - 2,
-                LANE_ORIGIN.getX() + 6, LANE_ORIGIN.getY() + 4, LANE_ORIGIN.getZ() + 3);
+                LANE_ORIGIN.getX() + 9, LANE_ORIGIN.getY() + 4, LANE_ORIGIN.getZ() + 3);
         long droppedItems = level.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class, laneBox).stream()
                 .filter(entity -> entity.getItem().is(Items.DIAMOND))
                 .mapToInt(entity -> entity.getItem().getCount())
