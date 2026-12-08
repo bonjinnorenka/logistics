@@ -78,6 +78,7 @@ public class TravelingItem {
         item.fallbackSinkDelivery = fallbackSinkDelivery;
         item.deliveryId = deliveryId.orElse(null);
         item.insertedAtGameTime = insertedAtGameTime;
+        item.persistedCargo = true;
         return item;
     }
 
@@ -88,8 +89,8 @@ public class TravelingItem {
     private boolean routed; // True once the item has been routed at the center
     @Nullable private BlockPos destination; // Optional destination for network routing
     private int remainingTtl = ITEM_TTL; // Ticks remaining before destination is cleared (serialized)
-    // Serialized so an unloaded chunk can resume the same in-flight accounting in the same server
-    // session. A full restart still rebuilds network order books independently of this id.
+    // Serialized so an unloaded chunk or server restart can reconcile this physical packet with
+    // in-flight order accounting instead of treating it as anonymous cargo.
     @Nullable private UUID deliveryId;
     /**
      * Game time at which this item entered its current pipe. Server processing skips that same
@@ -105,6 +106,8 @@ public class TravelingItem {
     private boolean remoteOrderDelivery;
     /** Whether {@code destination} denotes a fallback sink endpoint rather than an order/requester. */
     private boolean fallbackSinkDelivery;
+    /** Transient evidence that this packet came out of storage during this boot and still needs reconciliation. */
+    private transient boolean persistedCargo;
 
     public TravelingItem(ItemStack stack, Direction direction, float speed) {
         this.stack = stack.copy();
@@ -283,6 +286,18 @@ public class TravelingItem {
 
     public void clearFallbackSinkDelivery() {
         this.fallbackSinkDelivery = false;
+    }
+
+    public boolean isPersistedCargo() {
+        return persistedCargo;
+    }
+
+    public void clearPersistedCargo() {
+        persistedCargo = false;
+    }
+
+    public void copyPersistedCargoFrom(TravelingItem source) {
+        persistedCargo = source.persistedCargo;
     }
 
     public long getInsertedAtGameTime() {

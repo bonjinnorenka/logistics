@@ -69,6 +69,11 @@ public class PipeNetwork implements ILogisticsNetwork {
         this.fluidOrderBook = new FluidOrderBook(graph::hopDistance);
         this.jobCoordinator = new JobCoordinator(controller);
         this.sinkResolver = new SinkResolver(graph, worldView);
+        controller.setTerminalOrderListener((orderId, state) -> {
+            if (worldView instanceof MinecraftWorldView minecraftWorld) {
+                LogisticsWorldData.recordTerminalOrder(minecraftWorld.level(), orderId, state);
+            }
+        });
         controller.setOrderFailureListener((orderId, requester, item, amount, missing) -> {
             // Notify job coordinator first so job state is updated before the alert fires
             jobCoordinator.onOrderFailed(orderId, requester, item, amount, missing);
@@ -113,6 +118,7 @@ public class PipeNetwork implements ILogisticsNetwork {
 
     public void addPipe(BlockPos pos) {
         graph.addNode(pos);
+        restorePersistedOrdersFor(pos);
     }
 
     public void removePipe(BlockPos pos) {
@@ -126,6 +132,27 @@ public class PipeNetwork implements ILogisticsNetwork {
         sinkResolver.remove(pos);
         fallbackSinks.remove(pos);
         satellites.entrySet().removeIf(e -> pos.equals(e.getValue()));
+    }
+
+    /** Restore ledger orders owned by a requester as soon as that requester joins this network. */
+    private void restorePersistedOrdersFor(BlockPos pos) {
+        if (!(worldView instanceof MinecraftWorldView minecraftWorld)) return;
+        LogisticsWorldData.forEachRestorableActiveOrder(minecraftWorld.level(), pos,
+                order -> controller.restorePersistedOrder(
+                        order.orderId(),
+                        ItemStorageLookup.of(order.item()),
+                        order.queued(),
+                        order.inTransit(),
+                        order.requester(),
+                        order.fulfillmentMode()));
+    }
+
+    /** Mirror the controller's active logical orders into world-scoped restart state. */
+    private void syncActiveOrderLedger() {
+        if (!(worldView instanceof MinecraftWorldView minecraftWorld)) return;
+        controller.forEachActiveOrder((orderId, item, queued, inTransit, requester, fulfillmentMode) ->
+                LogisticsWorldData.upsertActiveOrder(
+                        minecraftWorld.level(), orderId, item, queued, inTransit, requester, fulfillmentMode));
     }
 
     public boolean contains(BlockPos pos) {
@@ -202,6 +229,11 @@ public class PipeNetwork implements ILogisticsNetwork {
     @Override
     public void cancelOrder(UUID orderId) {
         controller.cancelOrder(orderId);
+    }
+
+    @Override
+    public long requeueInTransitOrder(UUID orderId, long amount) {
+        return controller.requeueInTransitOrder(orderId, amount);
     }
 
     @Override
@@ -401,6 +433,7 @@ public class PipeNetwork implements ILogisticsNetwork {
         } finally {
             LogisticsProfiler.pop();
         }
+        syncActiveOrderLedger();
     }
 
     private void tickDispatch() {
@@ -568,10 +601,23 @@ public class PipeNetwork implements ILogisticsNetwork {
         controller.restoreInTransitOrder(orderId, item, amount, requester, provider, fulfillmentMode);
     }
 
+    /** Add physically conserved restart cargo to restored in-flight accounting. */
+    public void addRestoredInTransit(UUID orderId, IItemKey item, long amount,
+            BlockPos requester, FulfillmentMode fulfillmentMode) {
+        if (isTerminalOrder(orderId)) return;
+        controller.addRestoredInTransit(orderId, item, amount, requester, fulfillmentMode);
+    }
+
     @Override
     public void restoreOrderState(UUID orderId, IItemKey item, long queuedAmount, long inTransitAmount,
             BlockPos requester, com.logistics.core.lib.network.FulfillmentMode fulfillmentMode) {
+        if (isTerminalOrder(orderId)) return;
         controller.restoreOrderState(orderId, item, queuedAmount, inTransitAmount, requester, fulfillmentMode);
+    }
+
+    private boolean isTerminalOrder(UUID orderId) {
+        return worldView instanceof MinecraftWorldView minecraftWorld
+                && LogisticsWorldData.isTerminalOrder(minecraftWorld.level(), orderId);
     }
 
     @Override
@@ -755,6 +801,17 @@ public class PipeNetwork implements ILogisticsNetwork {
             drawn += storage.extract(draw.getValue(), false);
         }
         return drawn >= amount;
+    }
+
+    /** Move order, sink, and fallback state owned by a split-off component into that component. */
+    void transferOrderStateTo(PipeNetwork target, Set<BlockPos> component) {
+        controller.transferOrdersForRequesters(component, target.controller);
+        sinkResolver.transferTo(target.sinkResolver, component);
+        for (BlockPos pos : new LinkedHashSet<>(fallbackSinks)) {
+            if (!component.contains(pos)) continue;
+            fallbackSinks.remove(pos);
+            target.fallbackSinks.add(pos);
+        }
     }
 
     /**

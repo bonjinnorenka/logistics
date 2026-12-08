@@ -4,16 +4,24 @@ import com.indemnity83.configory.Config;
 import com.indemnity83.configory.ConfigKey;
 import com.indemnity83.configory.ConfigRegistry;
 import com.logistics.LogisticsPipe;
+import com.logistics.core.lib.network.FulfillmentMode;
+import com.logistics.core.lib.network.NetworkGraph;
 import com.logistics.core.lib.pipe.TravelingItem;
 import com.logistics.pipe.block.entity.PipeBlockEntity;
+import com.logistics.pipe.network.LogisticsWorldData;
+import com.logistics.pipe.network.MinecraftWorldView;
+import com.logistics.pipe.network.NetworkRegistry;
+import com.logistics.pipe.network.PipeNetwork;
 import java.io.IOException;
 import java.lang.management.ManagementFactory;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTestHelper;
@@ -66,6 +74,11 @@ public final class TransportBenchmarkGameTestBody {
         long inFlightSum;
         int inFlightSamples;
         int maxInFlight;
+        int activeOrderCount;
+        double syncLedgerMs;
+        double restoreLedgerMs;
+        long syncAllocatedBytes;
+        long restoreAllocatedBytes;
     }
 
     public static void testTransportBenchmarkHarness(GameTestHelper context) {
@@ -130,6 +143,11 @@ public final class TransportBenchmarkGameTestBody {
         state.maxInFlight = 0;
         state.pipes = new PipeBlockEntity[scenario.distance()];
         state.pipePositions = new BlockPos[scenario.distance()];
+        state.activeOrderCount = Integer.parseInt(env("LOGISTICS_BENCHMARK_ACTIVE_ORDERS", "0"));
+        state.syncLedgerMs = Double.NaN;
+        state.restoreLedgerMs = Double.NaN;
+        state.syncAllocatedBytes = -1;
+        state.restoreAllocatedBytes = -1;
 
         BlockPos origin = context.absolutePos(new BlockPos(0, 0, 0));
         int z = 10;
@@ -143,6 +161,13 @@ public final class TransportBenchmarkGameTestBody {
             if (!state.forcedChunks.contains(key)) {
                 context.getLevel().setChunkForced(cx, cz, true);
                 state.forcedChunks.add(key);
+            }
+        }
+        if (state.activeOrderCount > 0) {
+            BlockPos requester = origin.offset(1, 2, z);
+            for (int i = 0; i < state.activeOrderCount; i++) {
+                LogisticsWorldData.upsertActiveOrder(context.getLevel(), UUID.randomUUID(),
+                        new ItemStack(Items.DIAMOND), 1, 0, requester, FulfillmentMode.PARTIAL);
             }
         }
         for (int i = 0; i < scenario.distance(); i++) {
@@ -209,6 +234,7 @@ public final class TransportBenchmarkGameTestBody {
             state.inFlightSamples++;
             state.maxInFlight = Math.max(state.maxInFlight, inFlight);
             if (++state.phaseTick >= MEASURE_TICKS) {
+                measureLedgerScaling(context, state);
                 state.measurementDeliveredEnd = state.deliveredItems;
                 state.measurementGcCountEnd = gcCount();
                 state.measurementGcTimeEnd = gcTimeMs();
@@ -292,6 +318,45 @@ public final class TransportBenchmarkGameTestBody {
         }
     }
 
+    /** Measure the two ledger hot paths directly while the real benchmark measures MSPT/GC. */
+    private static void measureLedgerScaling(GameTestHelper context, State state) {
+        if (state.activeOrderCount <= 0 || state.pipePositions.length == 0) return;
+        try {
+            PipeNetwork live = NetworkRegistry.getNetwork(context.getLevel(), state.pipePositions[0]);
+            if (live == null) return;
+            Method sync = PipeNetwork.class.getDeclaredMethod("syncActiveOrderLedger");
+            sync.setAccessible(true);
+            int iterations = 20;
+            long allocatedStart = threadAllocatedBytes();
+            long start = System.nanoTime();
+            for (int i = 0; i < iterations; i++) {
+                sync.invoke(live);
+            }
+            state.syncLedgerMs = (System.nanoTime() - start) / 1_000_000.0 / iterations;
+            state.syncAllocatedBytes = Math.max(0, threadAllocatedBytes() - allocatedStart) / iterations;
+
+            PipeNetwork reconstruction = new PipeNetwork(
+                    UUID.randomUUID(), new NetworkGraph(), new MinecraftWorldView(context.getLevel()));
+            Method restore = PipeNetwork.class.getDeclaredMethod("restorePersistedOrdersFor", BlockPos.class);
+            restore.setAccessible(true);
+            allocatedStart = threadAllocatedBytes();
+            start = System.nanoTime();
+            restore.invoke(reconstruction, state.pipePositions[0]);
+            state.restoreLedgerMs = (System.nanoTime() - start) / 1_000_000.0;
+            state.restoreAllocatedBytes = Math.max(0, threadAllocatedBytes() - allocatedStart);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Ledger scaling measurement failed", e);
+        }
+    }
+
+    private static long threadAllocatedBytes() {
+        java.lang.management.ThreadMXBean bean = ManagementFactory.getThreadMXBean();
+        if (bean instanceof com.sun.management.ThreadMXBean sunBean) {
+            return sunBean.getThreadAllocatedBytes(Thread.currentThread().getId());
+        }
+        return -1;
+    }
+
     private static void writeResult(GameTestHelper context, State state, Scenario scenario) {
         double measuredSpeed = state.markerFirstHandoffIndex >= 0
                         && state.markerLastHandoffIndex > state.markerFirstHandoffIndex
@@ -324,6 +389,11 @@ public final class TransportBenchmarkGameTestBody {
                 + "\"maxInFlightObjects\":" + state.maxInFlight + ","
                 + "\"gcCount\":" + (state.measurementGcCountEnd - state.measurementGcCountStart) + ","
                 + "\"gcTimeMs\":" + (state.measurementGcTimeEnd - state.measurementGcTimeStart) + ","
+                + "\"activeOrders\":" + state.activeOrderCount + ","
+                + "\"syncLedgerMs\":" + state.syncLedgerMs + ","
+                + "\"restoreLedgerMs\":" + state.restoreLedgerMs + ","
+                + "\"syncAllocatedBytes\":" + state.syncAllocatedBytes + ","
+                + "\"restoreAllocatedBytes\":" + state.restoreAllocatedBytes + ","
                 + "\"inputItems\":" + state.inputItems + ","
                 + "\"deliveredItems\":" + state.deliveredItems
                 + "}\n";

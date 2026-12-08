@@ -47,6 +47,7 @@ public class FakePipeAccess implements IPipeAccess {
     private boolean powered = false;
     private int poweredArmMask = 0;
     private @Nullable EnergyComponent energy = null;
+    private int markDirtyCount;
 
     // ==================== IPipeAccess ====================
 
@@ -67,7 +68,7 @@ public class FakePipeAccess implements IPipeAccess {
 
     @Override
     public void markDirty() {
-        // no-op in tests
+        markDirtyCount++;
     }
 
     @Override
@@ -211,6 +212,14 @@ public class FakePipeAccess implements IPipeAccess {
      */
     public List<TravelingItem> getDroppedItems() {
         return List.copyOf(droppedItems);
+    }
+
+    public int getMarkDirtyCount() {
+        return markDirtyCount;
+    }
+
+    public void resetMarkDirtyCount() {
+        markDirtyCount = 0;
     }
 
     /** Return the raw module state tag for direct inspection in tests. */

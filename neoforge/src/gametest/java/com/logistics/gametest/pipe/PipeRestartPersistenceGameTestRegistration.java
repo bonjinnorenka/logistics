@@ -15,4 +15,10 @@ public final class PipeRestartPersistenceGameTestRegistration {
     public static void testCargoSurvivesActualServerRestart(GameTestHelper context) {
         PipeRestartPersistenceGameTestBody.testCargoSurvivesActualServerRestart(context);
     }
+
+    /** Opt-in two-process pipe-removal order persistence harness. */
+    @GameTest(template = "empty", batch = "piperestart", timeoutTicks = 500)
+    public static void testPipeRemovalOrderStateSurvivesActualServerRestart(GameTestHelper context) {
+        PipeRestartPersistenceGameTestBody.testPipeRemovalOrderStateSurvivesActualServerRestart(context);
+    }
 }

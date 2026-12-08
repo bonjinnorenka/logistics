@@ -64,6 +64,12 @@ public class NetworkController implements PlanningView {
                            long amount, List<IItemKey> missing);
     }
 
+    /** Listener notified once an order is archived in a terminal state. */
+    @FunctionalInterface
+    public interface TerminalOrderListener {
+        void onTerminalOrder(UUID orderId, String state);
+    }
+
     // Per-item supply entries, held in the priority-then-position base order below. The base order
     // is what makes the table independent of registration order; the distance tier can only be
     // applied per dispatch, since it is measured from the requester (see orderedFor).
@@ -117,8 +123,15 @@ public class NetworkController implements PlanningView {
     // out by nextDispatchable() are still being executed. See claimStray.
     private boolean draining;
 
+    // Orders restored from the persistent ledger on this server boot. Physical cargo reconciliation
+    // must not add their counts a second time when the pipe carrying them chunks in.
+    private final Set<UUID> ledgerRestoredOrders = new HashSet<>();
+
     @Nullable
     private OrderFailureListener failureListener;
+
+    @Nullable
+    private TerminalOrderListener terminalOrderListener;
 
     // ===== Provider Check Registration =====
 
@@ -144,6 +157,11 @@ public class NetworkController implements PlanningView {
 
     public void setOrderFailureListener(@Nullable OrderFailureListener listener) {
         this.failureListener = listener;
+    }
+
+
+    public void setTerminalOrderListener(@Nullable TerminalOrderListener listener) {
+        this.terminalOrderListener = listener;
     }
 
     // ===== Supply Registration =====
@@ -291,6 +309,35 @@ public class NetworkController implements PlanningView {
             return false;
         });
         orderedForRequester.remove(requester);
+    }
+
+    /**
+     * Move an unextracted in-flight amount back to the open queue so another provider can fulfill it.
+     * Requester accounting is unchanged because the order is still owed; only the provider reservation
+     * is released. Returns the amount actually requeued.
+     */
+    public long requeueInTransitOrder(UUID orderId, long amount) {
+        Order tracked = inTransitOrders.get(orderId);
+        if (tracked == null || amount <= 0) return 0;
+
+        long requeued = Math.min(amount, tracked.amount());
+        Order released = releaseInTransit(orderId, requeued);
+        if (released == null) return 0;
+
+        Order queued = orderQueue.get(orderId);
+        if (queued == null) {
+            orderQueue.put(orderId, released);
+        } else {
+            orderQueue.put(orderId, new Order(
+                    queued.id(), queued.item(), queued.amount() + released.amount(),
+                    queued.requester(), queued.fulfillmentMode()));
+        }
+        reservationManager.releaseInFlight(orderId, tracked.item(), requeued);
+        orderUpdatedAt.put(orderId, System.currentTimeMillis());
+        NetDbg.out("Requeued unextracted dispatch: {} | {}x {} → {}",
+                orderId.toString().substring(0, 8), requeued,
+                tracked.item().toStack(1).getItem(), tracked.requester());
+        return requeued;
     }
 
     // ===== Dispatch =====
@@ -841,6 +888,61 @@ public class NetworkController implements PlanningView {
                 item.toStack(1).getItem(), requester);
     }
 
+    /**
+     * Add one physically persisted packet's remaining amount to restored order accounting. Unlike
+     * {@link #restoreOrderState}, this is additive because one order can be spread across several
+     * pipe block entities, each of which reconciles only the cargo it physically holds.
+     */
+    public void addRestoredInTransit(UUID orderId, IItemKey item, long amount,
+            BlockPos requester, FulfillmentMode fulfillmentMode) {
+        if (orderId == null || item == null || requester == null || amount <= 0) return;
+        if (isLedgerRestoredOrder(orderId)) return;
+        Order existing = inTransitOrders.get(orderId);
+        if (existing == null) {
+            restoreOrderState(orderId, item, 0, amount, requester, fulfillmentMode);
+            return;
+        }
+        inTransitOrders.put(orderId, new Order(orderId, item,
+                existing.amount() + amount, requester, fulfillmentMode));
+        orderedForRequester
+                .computeIfAbsent(requester, k -> new HashMap<>())
+                .merge(item, amount, Long::sum);
+    }
+
+    /** Allocation-free active-order traversal used by the per-tick persistence mirror. */
+    @FunctionalInterface
+    interface ActiveOrderVisitor {
+        void visit(UUID orderId, IItemKey item, long queued, long inTransit,
+                BlockPos requester, FulfillmentMode fulfillmentMode);
+    }
+
+    void forEachActiveOrder(ActiveOrderVisitor visitor) {
+        for (Map.Entry<UUID, Order> entry : orderQueue.entrySet()) {
+            Order queuedOrder = entry.getValue();
+            Order transit = inTransitOrders.get(entry.getKey());
+            visitor.visit(entry.getKey(), queuedOrder.item(), queuedOrder.amount(),
+                    transit == null ? 0 : transit.amount(), queuedOrder.requester(), queuedOrder.fulfillmentMode());
+        }
+        for (Map.Entry<UUID, Order> entry : inTransitOrders.entrySet()) {
+            if (orderQueue.containsKey(entry.getKey())) continue;
+            Order transit = entry.getValue();
+            visitor.visit(entry.getKey(), transit.item(), 0, transit.amount(),
+                    transit.requester(), transit.fulfillmentMode());
+        }
+    }
+
+    /** Restore one order loaded from the persistent ledger and mark it as ledger-owned for this boot. */
+    void restorePersistedOrder(UUID orderId, IItemKey item, long queuedAmount, long inTransitAmount,
+            BlockPos requester, FulfillmentMode fulfillmentMode) {
+        if (orderQueue.containsKey(orderId) || inTransitOrders.containsKey(orderId)) return;
+        restoreOrderState(orderId, item, queuedAmount, inTransitAmount, requester, fulfillmentMode);
+        ledgerRestoredOrders.add(orderId);
+    }
+
+    boolean isLedgerRestoredOrder(UUID orderId) {
+        return ledgerRestoredOrders.contains(orderId);
+    }
+
     // ===== Order Query =====
 
     /** {@code true} if the order is still pending in the queue (not yet fully dispatched). */
@@ -1025,6 +1127,10 @@ public class NetworkController implements PlanningView {
     private void archiveTerminal(UUID id, String state, List<IItemKey> missing) {
         Long original = originalOrderAmounts.remove(id);
         if (original == null) return;
+        ledgerRestoredOrders.remove(id);
+        if (terminalOrderListener != null) {
+            terminalOrderListener.onTerminalOrder(id, state);
+        }
         long now = System.currentTimeMillis();
         long delivered = deliveredForOrder.getOrDefault(id, 0L);
         long failed = failedForOrder.getOrDefault(id, 0L);
@@ -1083,6 +1189,62 @@ public class NetworkController implements PlanningView {
         return basis != null ? basis.requester() : requester != null ? requester : BlockPos.ZERO;
     }
 
+    /**
+     * Move every queued, in-flight, and terminal order whose requester belongs to a split-off
+     * component into that component's controller. Reservations survive only when their provider is
+     * in the same component; cross-component reservations are released because the provider side
+     * will republish real stock independently after the topology split.
+     */
+    void transferOrdersForRequesters(java.util.Set<BlockPos> component, NetworkController target) {
+        java.util.Set<UUID> movedOrders = new HashSet<>();
+
+        for (var it = orderQueue.entrySet().iterator(); it.hasNext(); ) {
+            var entry = it.next();
+            if (!component.contains(entry.getValue().requester())) continue;
+            target.orderQueue.put(entry.getKey(), entry.getValue());
+            movedOrders.add(entry.getKey());
+            it.remove();
+        }
+        for (var it = inTransitOrders.entrySet().iterator(); it.hasNext(); ) {
+            var entry = it.next();
+            if (!component.contains(entry.getValue().requester())) continue;
+            target.inTransitOrders.put(entry.getKey(), entry.getValue());
+            movedOrders.add(entry.getKey());
+            it.remove();
+        }
+        for (BlockPos requester : component) {
+            Map<IItemKey, Long> ordered = orderedForRequester.remove(requester);
+            if (ordered != null) target.orderedForRequester.put(requester, ordered);
+        }
+
+        for (UUID orderId : movedOrders) {
+            transferKey(deliveredForOrder, target.deliveredForOrder, orderId);
+            transferKey(failedForOrder, target.failedForOrder, orderId);
+            transferKey(interruptedForOrder, target.interruptedForOrder, orderId);
+            transferKey(originalOrderAmounts, target.originalOrderAmounts, orderId);
+            transferKey(orderCreatedAt, target.orderCreatedAt, orderId);
+            transferKey(orderUpdatedAt, target.orderUpdatedAt, orderId);
+            transferKey(terminalItems, target.terminalItems, orderId);
+            transferKey(terminalRequesters, target.terminalRequesters, orderId);
+            if (ledgerRestoredOrders.remove(orderId)) {
+                target.ledgerRestoredOrders.add(orderId);
+            }
+            reservationManager.transferByOrder(orderId, target.reservationManager, component);
+        }
+
+        for (var it = terminalOrders.entrySet().iterator(); it.hasNext(); ) {
+            var entry = it.next();
+            if (!component.contains(entry.getValue().requester())) continue;
+            target.terminalOrders.put(entry.getKey(), entry.getValue());
+            it.remove();
+        }
+    }
+
+    private static <T> void transferKey(Map<UUID, T> source, Map<UUID, T> target, UUID key) {
+        T value = source.remove(key);
+        if (value != null) target.put(key, value);
+    }
+
     // ===== Merge =====
 
     /**
@@ -1137,6 +1299,7 @@ public class NetworkController implements PlanningView {
         }
         terminalItems.putAll(other.terminalItems);
         terminalRequesters.putAll(other.terminalRequesters);
+        ledgerRestoredOrders.addAll(other.ledgerRestoredOrders);
         for (OrderSnapshot terminal : other.terminalOrders.values()) {
             terminalOrders.putIfAbsent(terminal.orderId(), terminal);
         }

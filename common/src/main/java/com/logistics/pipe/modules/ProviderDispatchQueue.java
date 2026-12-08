@@ -43,6 +43,7 @@ public class ProviderDispatchQueue {
             @Nullable UUID deliveryId) {}
 
     private final Deque<Entry> entries = new ArrayDeque<>();
+    private boolean dirty;
 
     // ===== Mutation =====
 
@@ -54,6 +55,7 @@ public class ProviderDispatchQueue {
     public void enqueue(String itemId, @Nullable CompoundTag itemTag, long amount, BlockPos requester, @Nullable UUID deliveryId) {
         if (amount <= 0) return;
         entries.addLast(new Entry(itemId, itemTag, amount, requester, deliveryId));
+        dirty = true;
     }
 
     /** Add a bare-item dispatch request (no data components). */
@@ -73,13 +75,26 @@ public class ProviderDispatchQueue {
         if (newRemaining > 0) {
             entries.addFirst(new Entry(head.itemId(), head.itemTag(), newRemaining, head.requester(), head.deliveryId()));
         }
+        dirty = true;
     }
 
     /**
      * Remove the head entry unconditionally (e.g. when extraction fails permanently).
      */
     public void removeHead() {
-        entries.pollFirst();
+        if (entries.pollFirst() != null) {
+            dirty = true;
+        }
+    }
+
+    /**
+     * Returns and clears the mutation flag. Queue instances are rebuilt from NBT on every
+     * provider operation, so this flag only covers mutations made since that load.
+     */
+    public boolean consumeDirty() {
+        boolean result = dirty;
+        dirty = false;
+        return result;
     }
 
     // ===== Query =====

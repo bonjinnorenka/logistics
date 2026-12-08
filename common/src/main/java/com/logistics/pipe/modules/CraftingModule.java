@@ -1183,6 +1183,11 @@ public class CraftingModule implements MenuModule, TickingModule, RoutingModule,
     // ==================== Lifecycle ====================
 
     @Override
+    public boolean isRuntimeStateKey(String key) {
+        return QUEUE.equals(key) || TICKS_SCAN.equals(key) || TICKS_PULSE.equals(key);
+    }
+
+    @Override
     public void onDetach(PipeContext ctx) {
         if (ctx.world().isClientSide()) return;
 

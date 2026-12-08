@@ -63,13 +63,14 @@ public final class NeoForgeItemStorage implements ISlottedItemStorage {
         if (maxAmount <= 0) {
             return 0;
         }
-        ItemStack toInsert = item.toStack(clampToInt(maxAmount));
-        int remaining = toInsert.getCount();
+        int requested = clampToInt(maxAmount);
+        ItemStack toInsert = item.toStack(requested);
+        int remaining = requested;
         for (int slot = 0; slot < handler.getSlots() && remaining > 0; slot++) {
             ItemStack leftover = handler.insertItem(slot, toInsert.copyWithCount(remaining), simulate);
             remaining = leftover.getCount();
         }
-        return maxAmount - remaining;
+        return requested - remaining;
     }
 
     @Override

@@ -6,6 +6,7 @@ import com.logistics.LogisticsPipe;
 import com.logistics.core.lib.pipe.RoutingModule;
 
 import com.logistics.pipe.network.NetDbg;
+import com.logistics.pipe.network.NetworkRegistry;
 import com.logistics.core.lib.pipe.Module;
 import com.logistics.core.lib.network.ILogisticsNetwork;
 import com.logistics.core.lib.network.NetworkSinkHandler;
@@ -131,11 +132,11 @@ public class NetworkRouterModule implements Module, RoutingModule {
             }
         }
 
-        Deliveries.abandon(network, item);
+        Deliveries.abandon(network, item, destination -> NetworkRegistry.getNetwork(ctx.world(), destination));
         if (assignDestination(ctx, network, item, unreachable)) {
             Direction retry = network.getNextHop(ctx.pos(), item.getDestination());
             if (retry != null && options.contains(retry)) return RoutePlan.reroute(retry);
-            Deliveries.abandon(network, item);
+            Deliveries.abandon(network, item, destination -> NetworkRegistry.getNetwork(ctx.world(), destination));
         }
         if (network.hasFallbackSinks() || item.isFallbackSinkDelivery()) {
             return holdInNetwork(ctx, item, options);
@@ -173,37 +174,42 @@ public class NetworkRouterModule implements Module, RoutingModule {
      * {@code findSinkFor}. A claimed order is already committed in the network's books by the time it
      * comes back, so the delivery id travels with the item and its TTL starts over.
      *
-     * @param exclude a destination that just proved unreachable, or {@code null} for a fresh item;
-     *                non-null also means the sink lookup is skipped, since sinks were already tried
-     *                when this destination was first assigned
+     * @param exclude a destination that just proved unreachable, or {@code null} for a fresh item
      * @return {@code true} if the item now carries a destination
      */
     private static boolean assignDestination(
             PipeContext ctx, ILogisticsNetwork network, TravelingItem item, @Nullable BlockPos exclude) {
-        if (exclude == null) {
-            BlockPos sink = network.findSinkFor(item.getStack(), ctx.pos());
-            if (sink != null) {
-                item.setDestination(sink);
-                NetDbg.out("[NetworkRouter @ {}] Assigned destination {} for {}",
-                        ctx.pos(), sink, item.getStack().getItem());
-                return true;
-            }
+        // Ordered cargo that lost its destination must first try to rejoin a live order. Sending it
+        // to a sink before that check would leave the replacement order to source a second copy.
+        if (exclude != null && claimOrder(ctx, network, item, exclude)) return true;
 
-            // Remote-order cargo must never be attracted back into the gateway that supplied it.
-            // Once it enters the requester inventory the TravelingItem metadata disappears, so the
-            // same physical item can be exported later after genuine local use or processing.
-            if (!item.isRemoteOrderDelivery()) {
-                BlockPos fallback = network.findFallbackSinkFor(item.getStack(), ctx.pos());
-                if (fallback != null) {
-                    item.setDestination(fallback);
-                    item.markFallbackSinkDelivery();
-                    NetDbg.out("[NetworkRouter @ {}] Assigned fallback destination {} for {}",
-                            ctx.pos(), fallback, item.getStack().getItem());
-                    return true;
-                }
+        BlockPos sink = network.findSinkFor(item.getStack(), ctx.pos());
+        if (sink != null) {
+            item.setDestination(sink);
+            NetDbg.out("[NetworkRouter @ {}] Assigned destination {} for {}",
+                    ctx.pos(), sink, item.getStack().getItem());
+            return true;
+        }
+
+        // Remote-order cargo must never be attracted back into the gateway that supplied it.
+        // Once it enters the requester inventory the TravelingItem metadata disappears, so the
+        // same physical item can be exported later after genuine local use or processing.
+        if (!item.isRemoteOrderDelivery()) {
+            BlockPos fallback = network.findFallbackSinkFor(item.getStack(), ctx.pos());
+            if (fallback != null) {
+                item.setDestination(fallback);
+                item.markFallbackSinkDelivery();
+                NetDbg.out("[NetworkRouter @ {}] Assigned fallback destination {} for {}",
+                        ctx.pos(), fallback, item.getStack().getItem());
+                return true;
             }
         }
 
+        return exclude == null && claimOrder(ctx, network, item, null);
+    }
+
+    private static boolean claimOrder(
+            PipeContext ctx, ILogisticsNetwork network, TravelingItem item, @Nullable BlockPos exclude) {
         StrayClaim claim = network.claimStrayDelivery(item.getStack(), ctx.pos(), exclude);
         if (claim == null) return false;
 

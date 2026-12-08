@@ -57,6 +57,8 @@ class TravelingItemSerializationTest extends MinecraftTestEnvironment {
         assertThat(decoded.getDirection()).isEqualTo(Direction.EAST);
         assertThat(decoded.getSpeed()).isCloseTo(0.05f, within(TOLERANCE));
         assertThat(decoded.getProgress()).isCloseTo(0.35f, within(TOLERANCE));
+        assertThat(original.isPersistedCargo()).isFalse();
+        assertThat(decoded.isPersistedCargo()).isTrue();
     }
 
     @Test

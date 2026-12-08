@@ -249,8 +249,8 @@ public class SupplierModule implements MenuModule, TickingModule, RoutingModule 
     static long requestAmount(SupplierModeConfig modeConfig, long targetAmount, long currentAmount,
             long pendingAmount, LongSupplier availableSpace, LongSupplier networkAvailable) {
         if (modeConfig.isWindowBounded()) {
-            return Math.min(modeConfig.maxOpenRequestWindow(),
-                    Math.max(0, availableSpace.getAsLong() - pendingAmount));
+            long openCapacity = Math.min(modeConfig.maxOpenRequestWindow(), availableSpace.getAsLong());
+            return Math.max(0, openCapacity - pendingAmount);
         }
 
         long needed = targetAmount - currentAmount - pendingAmount;

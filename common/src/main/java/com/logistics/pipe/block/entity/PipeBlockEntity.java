@@ -10,8 +10,10 @@ import com.logistics.core.lib.block.capability.HasEnergyStorage;
 import com.logistics.core.lib.block.capability.HasItemStorage;
 import com.logistics.core.lib.compat.NbtCompat;
 import com.logistics.core.lib.block.capability.PipeConnection;
+import com.logistics.core.lib.network.FulfillmentMode;
 import com.logistics.core.lib.network.ILogisticsNetwork;
 import com.logistics.core.lib.pipe.IPipeAccess;
+import com.logistics.core.lib.pipe.Deliveries;
 import com.logistics.core.lib.power.AcceptsLowTierEnergy;
 import com.logistics.core.lib.power.DirectEnergyReceiver;
 import com.logistics.pipe.ChassisPipe;
@@ -19,16 +21,24 @@ import com.logistics.pipe.ItemPipe;
 import com.logistics.core.lib.pipe.PipeContext;
 import com.logistics.pipe.block.PipeBlock;
 import com.logistics.pipe.data.PipeDataComponents.WeatheringState;
+import com.logistics.pipe.modules.ProviderModule;
 import com.logistics.pipe.modules.WeatheringModule;
 import com.logistics.pipe.item.ModuleItem;
+import com.logistics.pipe.network.LogisticsWorldData;
 import com.logistics.pipe.network.NetworkRegistry;
+import com.logistics.pipe.network.PipeNetwork;
 import com.logistics.pipe.runtime.PipeRuntime;
 import com.logistics.core.lib.pipe.TravelingItem;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 import java.util.Objects;
 
+import com.logistics.core.lib.storage.IItemKey;
 import com.logistics.core.lib.storage.IItemStorage;
+import com.logistics.core.lib.storage.ItemStorageLookup;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.HolderLookup;
@@ -60,6 +70,9 @@ public class PipeBlockEntity extends BaseBlockEntity
     // Per-arm power-status bitmask (one bit per direction; set = that arm is "powered"/green).
     // Computed on the server tick and synced to the client for arm tinting.
     private int poweredArmMask = 0;
+
+    private long inTransitRestoreEpoch;
+    private long nextInTransitOrderRestoreAttempt;
 
     // Connection type cache for rendering (updated when connections change)
     private final PipeConnection.Type[] connectionTypes = new PipeConnection.Type[6];
@@ -224,6 +237,71 @@ public class PipeBlockEntity extends BaseBlockEntity
         return travelingItems;
     }
 
+    /**
+     * Client sync view of this block entity. Provider dispatch queues are server runtime state and
+     * can be orders of magnitude larger than render state, so they are persisted to disk but never
+     * sent in either initial chunk tags or live block-entity update packets.
+     */
+    @Override
+    public CompoundTag getUpdateTag(HolderLookup.Provider registries) {
+        return filterProviderDispatchQueuesForSync(super.getUpdateTag(registries));
+    }
+
+    /** Returns {@code tag}, or a copy with provider dispatch queues removed when they are present. */
+    static CompoundTag filterProviderDispatchQueuesForSync(CompoundTag tag) {
+        Tag logisticsTag = tag.get(DATA_KEY);
+        if (!(logisticsTag instanceof CompoundTag logisticsData)) return tag;
+        Tag moduleStatesTag = logisticsData.get("ModuleState");
+        if (!(moduleStatesTag instanceof CompoundTag moduleStates)) return tag;
+        if (!hasProviderDispatchQueue(moduleStates)) return tag;
+
+        CompoundTag filteredTag = shallowCopy(tag);
+        CompoundTag filteredLogisticsData = shallowCopy(logisticsData);
+        CompoundTag filteredModuleStates = new CompoundTag();
+        for (String key : moduleStates.getAllKeys()) {
+            Tag value = moduleStates.get(key);
+            if (isProviderModuleStateKey(key) && value instanceof CompoundTag providerState
+                    && providerState.contains(ProviderModule.DISPATCH_QUEUE)) {
+                CompoundTag filteredProviderState = new CompoundTag();
+                for (String providerKey : providerState.getAllKeys()) {
+                    if (ProviderModule.DISPATCH_QUEUE.equals(providerKey)) continue;
+                    Tag providerValue = providerState.get(providerKey);
+                    if (providerValue != null) filteredProviderState.put(providerKey, providerValue);
+                }
+                filteredModuleStates.put(key, filteredProviderState);
+            } else if (value != null) {
+                filteredModuleStates.put(key, value);
+            }
+        }
+        filteredLogisticsData.put("ModuleState", filteredModuleStates);
+        filteredTag.put(DATA_KEY, filteredLogisticsData);
+        return filteredTag;
+    }
+
+    private static boolean hasProviderDispatchQueue(CompoundTag moduleStates) {
+        for (String key : moduleStates.getAllKeys()) {
+            Tag value = moduleStates.get(key);
+            if (isProviderModuleStateKey(key) && value instanceof CompoundTag providerState
+                    && providerState.contains(ProviderModule.DISPATCH_QUEUE)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isProviderModuleStateKey(String key) {
+        return "providermodule".equals(key) || key.endsWith(".providermodule");
+    }
+
+    private static CompoundTag shallowCopy(CompoundTag source) {
+        CompoundTag copy = new CompoundTag();
+        for (String key : source.getAllKeys()) {
+            Tag value = source.get(key);
+            if (value != null) copy.put(key, value);
+        }
+        return copy;
+    }
+
     @Override
     protected void saveLogisticsData(CompoundTag pipeData, HolderLookup.Provider registries) {
         super.saveLogisticsData(pipeData, registries);
@@ -239,6 +317,10 @@ public class PipeBlockEntity extends BaseBlockEntity
                 itemsList.add(itemTag);
             }
             pipeData.put("ItemsInTransit", itemsList);
+        }
+
+        if (inTransitRestoreEpoch != 0) {
+            pipeData.putLong("InTransitRestoreEpoch", inTransitRestoreEpoch);
         }
 
         // Save module state
@@ -288,6 +370,9 @@ public class PipeBlockEntity extends BaseBlockEntity
             }
         });
 
+        inTransitRestoreEpoch = NbtCompat.getLong(pipeData, "InTransitRestoreEpoch", 0);
+        nextInTransitOrderRestoreAttempt = 0;
+
         // Load module state
         // CompoundTag lacks clear() method, so copy keys then remove each
         new ArrayList<>(moduleState.getAllKeys()).forEach(moduleState::remove);
@@ -330,7 +415,61 @@ public class PipeBlockEntity extends BaseBlockEntity
 
     public static void tick(
             Level world, BlockPos pos, BlockState state, PipeBlockEntity blockEntity) {
+        if (!world.isClientSide()) {
+            blockEntity.restorePersistedDeliveries(world, pos);
+        }
         PipeRuntime.tick(world, pos, state, blockEntity);
+    }
+
+    private record PersistedDelivery(IItemKey item, BlockPos requester, long amount) {}
+
+    /**
+     * Reconstruct order accounting for ordered cargo that was physically inside this pipe across a
+     * server restart. The item itself is the conserved physical evidence; restoring only its remaining
+     * count prevents the requester from ordering a duplicate while the original packet is still moving.
+     */
+    private void restorePersistedDeliveries(Level world, BlockPos pos) {
+        long bootEpoch = LogisticsWorldData.currentBootEpoch(world);
+        if (inTransitRestoreEpoch == bootEpoch) return;
+        if (travelingItems.isEmpty()) {
+            // No need to dirty an empty pipe: the first cargo insertion already marks it dirty and
+            // will persist this in-memory epoch together with the TravelingItem.
+            inTransitRestoreEpoch = bootEpoch;
+            return;
+        }
+        if (world.getGameTime() < nextInTransitOrderRestoreAttempt) return;
+        nextInTransitOrderRestoreAttempt = world.getGameTime() + 20;
+
+        if (!(NetworkRegistry.getOrCreateNetwork(world, pos) instanceof PipeNetwork network)) return;
+
+        Map<UUID, PersistedDelivery> deliveries = new HashMap<>();
+        for (TravelingItem traveling : travelingItems) {
+            if (!traveling.isPersistedCargo()) continue;
+            UUID deliveryId = traveling.getDeliveryId();
+            BlockPos requester = traveling.getDestination();
+            if (deliveryId == null || requester == null) continue;
+            if (!network.contains(requester)) {
+                // Do not apply a partial subset now. If the destination pipe is merely late to join,
+                // retrying must not double-count entries that were already restored from this pipe.
+                return;
+            }
+            IItemKey key = ItemStorageLookup.of(traveling.getStack());
+            deliveries.merge(
+                    deliveryId,
+                    new PersistedDelivery(key, requester, traveling.getStack().getCount()),
+                    (existing, added) -> new PersistedDelivery(
+                            existing.item(), existing.requester(), existing.amount() + added.amount()));
+        }
+
+        for (Map.Entry<UUID, PersistedDelivery> entry : deliveries.entrySet()) {
+            PersistedDelivery delivery = entry.getValue();
+            network.addRestoredInTransit(entry.getKey(), delivery.item(), delivery.amount(),
+                    delivery.requester(), FulfillmentMode.PARTIAL);
+        }
+        travelingItems.forEach(TravelingItem::clearPersistedCargo);
+
+        inTransitRestoreEpoch = bootEpoch;
+        setChanged();
     }
 
     /**
@@ -381,7 +520,13 @@ public class PipeBlockEntity extends BaseBlockEntity
         if (level == null || level.isClientSide()) {
             return;
         }
+        if (getBlockState().getBlock() instanceof PipeBlock pipeBlock) {
+            pipeBlock.getPipe().detachModules(this);
+        }
+        ILogisticsNetwork carryingNetwork = NetworkRegistry.getNetwork(level, pos);
         for (TravelingItem item : travelingItems) {
+            Deliveries.abandon(carryingNetwork, item,
+                    destination -> NetworkRegistry.getNetwork(level, destination));
             dropItem(level, pos, item);
         }
         dropChassisModules(pos);
@@ -642,6 +787,7 @@ public class PipeBlockEntity extends BaseBlockEntity
         newItem.setRemainingTtl(source.getRemainingTtl());
         if (source.isRemoteOrderDelivery()) newItem.markRemoteOrderDelivery();
         if (source.isFallbackSinkDelivery()) newItem.markFallbackSinkDelivery();
+        newItem.copyPersistedCargoFrom(source);
         travelingItems.add(newItem);
         markDirtyAndSync();
     }

@@ -50,6 +50,18 @@ class SupplierRequestAmountTest {
         assertThat(request(SupplyMode.INFINITE, 0, 0, 30, () -> 20, NEVER)).isZero();
     }
 
+    @Test
+    @DisplayName("INFINITE counts pending work against the total open-request window")
+    void infinite_pendingCountsAgainstWindow() {
+        assertThat(request(SupplyMode.INFINITE, 0, 0, 10, () -> 1000, NEVER)).isEqualTo(54);
+    }
+
+    @Test
+    @DisplayName("INFINITE stops opening new requests once the window is full")
+    void infinite_fullWindowStopsRequests() {
+        assertThat(request(SupplyMode.INFINITE, 0, 0, 64, () -> 1000, NEVER)).isZero();
+    }
+
     // ==================== PARTIAL (restock shortfall, any availability) ====================
 
     @Test

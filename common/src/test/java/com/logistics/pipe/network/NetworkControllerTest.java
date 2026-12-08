@@ -930,4 +930,76 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
         assertTrue(capturedMissing.stream().anyMatch(v -> v.matches(new ItemStack(Items.OAK_LOG))),
                 "Missing item should be the root ingredient (oak log), got: " + capturedMissing);
     }
+    @Test
+    void testRequeueInTransit_returnsUnextractedAmountToOpenOrder() {
+        controller.registerSupply(PROVIDER1, Map.of(diamond(), 100L), 1);
+        UUID orderId = controller.placeOrder(diamond(), 100L, REQUESTER);
+
+        NetworkController.DispatchCommand cmd = controller.nextDispatchable();
+        assertNotNull(cmd);
+        controller.recordDispatched(orderId, 100L);
+        assertEquals(100L, controller.getInTransitAmount(orderId));
+        assertEquals(0L, controller.getAvailableAmount(diamond()));
+
+        assertEquals(40L, controller.requeueInTransitOrder(orderId, 40L));
+        assertEquals(60L, controller.getInTransitAmount(orderId));
+
+        // The provider's next scan republishes raw stock; the released reservation must not hide
+        // the requeued forty from that refresh.
+        controller.registerSupply(PROVIDER1, Map.of(diamond(), 100L), 1);
+        NetworkController.DispatchCommand reassignment = controller.nextDispatchable();
+        assertNotNull(reassignment);
+        assertEquals(40L, reassignment.amount());
+    }
+
+    @Test
+    void testTransferOrdersForRequesters_movesQueuedInTransitAndAccounting() {
+        controller.registerSupply(PROVIDER1, Map.of(diamond(), 100L), 1);
+        UUID inFlightId = controller.placeOrder(diamond(), 100L, REQUESTER);
+        NetworkController.DispatchCommand cmd = controller.nextDispatchable();
+        assertNotNull(cmd);
+        controller.recordDispatched(inFlightId, 100L);
+
+        UUID queuedId = controller.placeOrder(emerald(), 7L, REQUESTER);
+        UUID unrelatedId = controller.placeOrder(oakLog(), 3L, REQUESTER2);
+
+        NetworkController target = new NetworkController();
+        controller.transferOrdersForRequesters(java.util.Set.of(REQUESTER), target);
+
+        assertFalse(controller.isOrderActive(inFlightId));
+        assertFalse(controller.isOrderActive(queuedId));
+        assertTrue(target.isOrderActive(inFlightId));
+        assertTrue(target.isOrderActive(queuedId));
+        assertEquals(100L, target.getInTransitAmount(inFlightId));
+        assertEquals(100L, target.getOrderedAmountFor(REQUESTER, diamond()));
+        assertEquals(7L, target.getOrderedAmountFor(REQUESTER, emerald()));
+        assertEquals(3L, controller.getOrderedAmountFor(REQUESTER2, oakLog()));
+        assertTrue(controller.isOrderActive(unrelatedId));
+    }
+
+    @Test
+    void testLedgerRestoredMarkerTransfersAndMergesWithoutDoubleCountingPhysicalCargo() {
+        UUID orderId = UUID.randomUUID();
+        controller.restorePersistedOrder(orderId, diamond(), 0L, 5L, REQUESTER, FulfillmentMode.PARTIAL);
+        assertTrue(controller.isLedgerRestoredOrder(orderId));
+
+        NetworkController split = new NetworkController();
+        controller.transferOrdersForRequesters(java.util.Set.of(REQUESTER), split);
+        assertFalse(controller.isLedgerRestoredOrder(orderId));
+        assertTrue(split.isLedgerRestoredOrder(orderId));
+
+        split.addRestoredInTransit(orderId, diamond(), 5L, REQUESTER, FulfillmentMode.PARTIAL);
+        assertEquals(5L, split.getInTransitAmount(orderId));
+
+        controller.merge(split);
+        assertTrue(controller.isLedgerRestoredOrder(orderId));
+        controller.addRestoredInTransit(orderId, diamond(), 5L, REQUESTER, FulfillmentMode.PARTIAL);
+        assertEquals(5L, controller.getInTransitAmount(orderId));
+    }
+
+    @Test
+    void testRequeueInTransit_unknownOrderIsNoop() {
+        assertEquals(0L, controller.requeueInTransitOrder(UUID.randomUUID(), 64L));
+    }
+
 }

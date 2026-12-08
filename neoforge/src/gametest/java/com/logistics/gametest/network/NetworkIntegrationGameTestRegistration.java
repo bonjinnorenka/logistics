@@ -63,6 +63,60 @@ public final class NetworkIntegrationGameTestRegistration {
         NetworkIntegrationGameTestBody.testBasicSinkDeliveresToAdjacentChest(context);
     }
 
+    /** A reinserted provider module must not drain a queue whose requester and order are gone. */
+    @GameTest(template = "empty", batch = "networkintegration", timeoutTicks = 60)
+    public static void testReinsertedProviderDoesNotDrainOrphanedDispatchQueue(GameTestHelper context) {
+        NetworkIntegrationGameTestBody.testReinsertedProviderDoesNotDrainOrphanedDispatchQueue(context);
+    }
+
+    /** A new pipe at an old requester coordinate must not inherit orphaned dispatch work. */
+    @GameTest(template = "empty", batch = "networkintegration", timeoutTicks = 60)
+    public static void testReplacementRequesterAtSameCoordinateDoesNotInheritOrphanedQueue(GameTestHelper context) {
+        NetworkIntegrationGameTestBody.testReplacementRequesterAtSameCoordinateDoesNotInheritOrphanedQueue(context);
+    }
+
+    /** Provider removal, supplier removal, and reinsertion must preserve logical and physical accounting. */
+    @GameTest(template = "empty", batch = "networkintegration", timeoutTicks = 160)
+    public static void testProviderModuleRemovalSupplierRemovalAndReinsertionLifecycle(GameTestHelper context) {
+        NetworkIntegrationGameTestBody.testProviderModuleRemovalSupplierRemovalAndReinsertionLifecycle(context);
+    }
+
+    /** A world-scale legacy provider queue must migrate without extraction or config loss. */
+    @GameTest(template = "empty", batch = "networkintegration", timeoutTicks = 70)
+    public static void testLegacyProviderModuleMigratesWorldScaleDispatchQueue(GameTestHelper context) {
+        NetworkIntegrationGameTestBody.testLegacyProviderModuleMigratesWorldScaleDispatchQueue(context);
+    }
+
+    /** Ordered cargo whose destination disappeared should re-home to a default-route sink. */
+    @GameTest(template = "empty", batch = "networkintegration", timeoutTicks = 100)
+    public static void testUnreachableOrderedCargoFallsBackToDefaultSink(GameTestHelper context) {
+        NetworkIntegrationGameTestBody.testUnreachableOrderedCargoFallsBackToDefaultSink(context);
+    }
+
+    /** Destroying a pipe carrying ordered cargo must settle the order before dropping the physical item. */
+    @GameTest(template = "empty", batch = "networkintegration", timeoutTicks = 240)
+    public static void testPipeRemovalSettlesInTransitOrderAndReorders(GameTestHelper context) {
+        NetworkIntegrationGameTestBody.testPipeRemovalSettlesInTransitOrderAndReorders(context);
+    }
+
+    /** A split must return a wholly unextracted cross-component provider queue to the requester network. */
+    @GameTest(template = "empty", batch = "networkintegration", timeoutTicks = 240)
+    public static void testSplitReturnsUnextractedCrossComponentDispatch(GameTestHelper context) {
+        NetworkIntegrationGameTestBody.testSplitReturnsUnextractedCrossComponentDispatch(context);
+    }
+
+    /** A split must settle physical cargo and unextracted provider queue state independently. */
+    @GameTest(template = "empty", batch = "networkintegration", timeoutTicks = 240)
+    public static void testSplitReconcilesPartiallyExtractedCrossComponentDispatch(GameTestHelper context) {
+        NetworkIntegrationGameTestBody.testSplitReconcilesPartiallyExtractedCrossComponentDispatch(context);
+    }
+
+    /** Detaching a provider immediately after a split must not drop the requester-side logical order. */
+    @GameTest(template = "empty", batch = "networkintegration", timeoutTicks = 240)
+    public static void testSplitProviderDetachReturnsCrossComponentDispatch(GameTestHelper context) {
+        NetworkIntegrationGameTestBody.testSplitProviderDetachReturnsCrossComponentDispatch(context);
+    }
+
     /**
     * Verifies that the logistics network can be split and re-formed.
     *

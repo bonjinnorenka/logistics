@@ -1,0 +1,68 @@
+package com.logistics.pipe.block.entity;
+
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+@DisplayName("PipeBlockEntity client sync filtering")
+class PipeBlockEntitySyncFilterTest {
+
+    @Test
+    @DisplayName("provider dispatch queues are removed without mutating the persistent tag")
+    void providerQueuesAreFilteredForStaticAndChassisKeys() {
+        CompoundTag root = syncTagWithQueues();
+        CompoundTag originalPersistentStates = root.getCompound("LogisticsData").getCompound("ModuleState");
+
+        CompoundTag filtered = PipeBlockEntity.filterProviderDispatchQueuesForSync(root);
+        CompoundTag states = filtered.getCompound("LogisticsData").getCompound("ModuleState");
+
+        assertThat(states.getCompound("providermodule").contains("dispatch_queue")).isFalse();
+        assertThat(states.getCompound("module.00000000-0000-0000-0000-000000000001.providermodule")
+                .contains("dispatch_queue")).isFalse();
+        assertThat(states.getCompound("providermodule").getInt("mode")).isEqualTo(2);
+        assertThat(states.getCompound("othermodule").contains("dispatch_queue"))
+                .as("only provider runtime queue state is filtered")
+                .isTrue();
+
+        assertThat(originalPersistentStates.getCompound("providermodule").contains("dispatch_queue"))
+                .as("filtering must not erase the server-side persistent state")
+                .isTrue();
+    }
+
+    @Test
+    @DisplayName("tags without provider queues are returned unchanged")
+    void noQueueReturnsOriginalTag() {
+        CompoundTag root = new CompoundTag();
+        root.put("LogisticsData", new CompoundTag());
+        assertThat(PipeBlockEntity.filterProviderDispatchQueuesForSync(root)).isSameAs(root);
+    }
+
+    private static CompoundTag syncTagWithQueues() {
+        CompoundTag root = new CompoundTag();
+        CompoundTag logistics = new CompoundTag();
+        CompoundTag states = new CompoundTag();
+        states.put("providermodule", providerState());
+        states.put("module.00000000-0000-0000-0000-000000000001.providermodule", providerState());
+        CompoundTag other = new CompoundTag();
+        other.put("dispatch_queue", new ListTag());
+        states.put("othermodule", other);
+        logistics.put("ModuleState", states);
+        root.put("LogisticsData", logistics);
+        return root;
+    }
+
+    private static CompoundTag providerState() {
+        CompoundTag state = new CompoundTag();
+        state.putInt("mode", 2);
+        ListTag queue = new ListTag();
+        CompoundTag entry = new CompoundTag();
+        entry.putString("item", "minecraft:iron_ingot");
+        entry.putLong("amount", 64);
+        queue.add(entry);
+        state.put("dispatch_queue", queue);
+        return state;
+    }
+}

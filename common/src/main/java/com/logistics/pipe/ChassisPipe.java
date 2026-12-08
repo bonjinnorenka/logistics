@@ -113,6 +113,17 @@ public class ChassisPipe extends ItemPipe {
         return all;
     }
 
+    @Override
+    public void detachModules(PipeBlockEntity entity) {
+        PipeContext ctx = entity.createContext();
+        for (DynamicModule entry : getDynamicModuleEntries(ctx)) {
+            entry.module().onDetach(entry.scopedContext(ctx));
+        }
+        for (Module module : getStaticModules()) {
+            module.onDetach(ctx);
+        }
+    }
+
     /**
      * Returns the dynamically-installed modules for this chassis pipe.
      * Reads each slot's ItemStack from NBT; slots holding a {@link ModuleItem}

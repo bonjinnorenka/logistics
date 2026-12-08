@@ -4,6 +4,7 @@ import com.logistics.LogisticsConfigHost;
 import com.logistics.LogisticsMod;
 import com.logistics.LogisticsPipe;
 
+import com.logistics.pipe.block.PipeBlock;
 import com.logistics.pipe.block.entity.PipeBlockEntity;
 import com.logistics.LogisticsPipe;
 import com.logistics.core.lib.network.ILogisticsNetwork;
@@ -95,7 +96,7 @@ public class ProviderModule implements MenuModule, TickingModule, DispatchableMo
     public static final String FILTER_ITEMS = "filter_items";
     public static final String FILTER_INVERTED = "filter_inverted";
     // Dispatch queue NBT keys
-    private static final String DISPATCH_QUEUE = "dispatch_queue";
+    public static final String DISPATCH_QUEUE = "dispatch_queue";
     private static final String DQ_ITEM = "item";
     private static final String DQ_ITEM_TAG = "item_tag";
     private static final String DQ_AMOUNT = "amount";
@@ -302,6 +303,14 @@ public class ProviderModule implements MenuModule, TickingModule, DispatchableMo
             ProviderDispatchQueue.Entry head = queue.peekHead();
             if (head == null) break;
 
+            DispatchValidation validation = validateDispatchHead(ctx, head);
+            if (validation == DispatchValidation.HOLD) break;
+            if (validation == DispatchValidation.DISCARD) {
+                settleDiscardedUnextracted(ctx, head);
+                queue.removeHead();
+                continue;
+            }
+
             IItemKey item = resolveQueuedItem(ctx, head);
             if (item == null) { queue.removeHead(); break; }
 
@@ -452,10 +461,80 @@ public class ProviderModule implements MenuModule, TickingModule, DispatchableMo
 
     // ===== Queue NBT serialisation =====
 
+    private enum DispatchValidation {
+        VALID,
+        HOLD,
+        DISCARD
+    }
+
+    /**
+     * Validate the logical order behind a queued physical extraction. Unextracted entries carry no
+     * physical cargo, so an entry that can no longer be tied to a live order is dropped rather than
+     * allowed to restart extraction after a reboot, split, or legacy module migration.
+     */
+    private DispatchValidation validateDispatchHead(PipeContext ctx, ProviderDispatchQueue.Entry head) {
+        if (head.deliveryId() == null) return DispatchValidation.DISCARD;
+
+        if (ctx.world() == null) return DispatchValidation.VALID; // pure-Java module tests have no level
+        ILogisticsNetwork network = NetworkRegistry.getNetwork(ctx.world(), ctx.pos());
+        if (network == null || !network.contains(ctx.pos())) return DispatchValidation.HOLD;
+
+        boolean active = network.isOrderActive(head.deliveryId());
+        boolean requesterInNetwork = network.contains(head.requester());
+        if (active) {
+            if (requesterInNetwork) return DispatchValidation.VALID;
+            if (isDefinitelyMissing(ctx, head.requester())) {
+                network.cancelOrder(head.deliveryId());
+                return DispatchValidation.DISCARD;
+            }
+            return DispatchValidation.HOLD;
+        }
+
+        if (requesterInNetwork || isDefinitelyMissing(ctx, head.requester())
+                || isInAnotherNetwork(ctx, network, head.requester())) {
+            return DispatchValidation.DISCARD;
+        }
+        return DispatchValidation.HOLD;
+    }
+
+    /**
+     * Return unextracted cross-component work to the network that owns the logical order. The queue
+     * entry is only a provider-side promise: no physical cargo exists for it yet, so it must go back
+     * to the same order queue rather than being treated as a lost TravelingItem.
+     */
+    private static void settleDiscardedUnextracted(PipeContext ctx, ProviderDispatchQueue.Entry head) {
+        if (head.deliveryId() == null || ctx.world() == null) return;
+        ILogisticsNetwork ownNetwork = NetworkRegistry.getNetwork(ctx.world(), ctx.pos());
+        ILogisticsNetwork requesterNetwork = NetworkRegistry.getNetwork(ctx.world(), head.requester());
+        if (requesterNetwork == null || requesterNetwork == ownNetwork || !requesterNetwork.contains(head.requester())) {
+            return;
+        }
+        if (requesterNetwork.isOrderActive(head.deliveryId())) {
+            requesterNetwork.requeueInTransitOrder(head.deliveryId(), head.remaining());
+        }
+    }
+
+    /** True when the requester is already a member of a different live network after a split. */
+    private static boolean isInAnotherNetwork(PipeContext ctx, ILogisticsNetwork ownNetwork, BlockPos requester) {
+        ILogisticsNetwork requesterNetwork = NetworkRegistry.getNetwork(ctx.world(), requester);
+        return requesterNetwork != null && requesterNetwork != ownNetwork && requesterNetwork.contains(requester);
+    }
+
+    /** True only when the requester chunk is loaded and the position no longer contains a pipe. */
+    private static boolean isDefinitelyMissing(PipeContext ctx, BlockPos requester) {
+        Level world = ctx.world();
+        return world != null && world.isLoaded(requester)
+                && !(world.getBlockState(requester).getBlock() instanceof PipeBlock);
+    }
+
     /** Load the dispatch queue from NBT state. Returns an empty queue if nothing is stored. */
     private ProviderDispatchQueue loadQueue(PipeContext ctx) {
+        return readQueue(ctx.moduleState(this));
+    }
+
+    private static ProviderDispatchQueue readQueue(CompoundTag state) {
         ProviderDispatchQueue queue = new ProviderDispatchQueue();
-        ListTag tag = NbtCompat.getListOrEmpty(ctx.moduleState(this), DISPATCH_QUEUE);
+        ListTag tag = NbtCompat.getListOrEmpty(state, DISPATCH_QUEUE);
         for (int i = 0; i < tag.size(); i++) {
             CompoundTag entry = tag.getCompound(i);
             if (entry == null) continue;
@@ -474,11 +553,19 @@ public class ProviderModule implements MenuModule, TickingModule, DispatchableMo
             CompoundTag itemTag = entry.contains(DQ_ITEM_TAG) ? entry.getCompound(DQ_ITEM_TAG) : null;
             queue.enqueue(itemId, itemTag, amount, requester, deliveryId);
         }
+        // enqueue() is also the mutation API, so reconstruction from storage starts dirty unless
+        // the flag is cleared here. Only post-load work may trigger a rewrite below.
+        queue.consumeDirty();
         return queue;
     }
 
-    /** Persist the dispatch queue to NBT state. */
+    /**
+     * Persist the dispatch queue when it changed. The queue is server runtime state: it must be
+     * written with world saves, but changes to it are not a visual block update and therefore do
+     * not need a client sync or neighbor update of their own.
+     */
     void saveQueue(PipeContext ctx, ProviderDispatchQueue queue) {
+        if (!queue.consumeDirty()) return;
         if (queue.isEmpty()) {
             ctx.moduleState(this).remove(DISPATCH_QUEUE);
         } else {
@@ -494,7 +581,7 @@ public class ProviderModule implements MenuModule, TickingModule, DispatchableMo
             }
             ctx.moduleState(this).put(DISPATCH_QUEUE, tag);
         }
-        ctx.markDirtyAndSync();
+        ctx.markDirty();
     }
 
     @Override
@@ -504,11 +591,48 @@ public class ProviderModule implements MenuModule, TickingModule, DispatchableMo
     }
 
     @Override
+    public boolean isRuntimeStateKey(String key) {
+        return DISPATCH_QUEUE.equals(key) || TICKS_SINCE_SCAN.equals(key);
+    }
+
+    /**
+     * Legacy module items can carry a pre-fix dispatch queue. Those entries represent stock that was
+     * never extracted, so none of them may resume physical extraction merely because the item was
+     * reinserted. Amounts still known to the live network are returned to the order queue for
+     * reassignment; unknown entries are discarded as unproven logical state.
+     */
+    @Override
+    public void onRuntimeStateImported(PipeContext ctx, CompoundTag itemState) {
+        if (ctx.world().isClientSide()) return;
+        requeueUnextracted(ctx, readQueue(itemState));
+    }
+
+    private static void requeueUnextracted(PipeContext ctx, ProviderDispatchQueue queue) {
+        ILogisticsNetwork ownNetwork = NetworkRegistry.getNetwork(ctx.world(), ctx.pos());
+        for (ProviderDispatchQueue.Entry entry : queue.entries()) {
+            if (entry.deliveryId() == null) continue;
+            ILogisticsNetwork owner = ownNetwork;
+            ILogisticsNetwork requesterNetwork = NetworkRegistry.getNetwork(ctx.world(), entry.requester());
+            if (requesterNetwork != null && requesterNetwork != ownNetwork && requesterNetwork.contains(entry.requester())) {
+                owner = requesterNetwork;
+            }
+            if (owner != null) {
+                owner.requeueInTransitOrder(entry.deliveryId(), entry.remaining());
+            }
+        }
+    }
+
+    @Override
     public void onDetach(PipeContext ctx) {
+        if (ctx.world().isClientSide()) return;
+        requeueUnextracted(ctx, loadQueue(ctx));
+        ctx.moduleState(this).remove(DISPATCH_QUEUE);
+        ctx.saveInt(this, TICKS_SINCE_SCAN, 0);
         ILogisticsNetwork network = NetworkRegistry.getOrCreateNetwork(ctx.world(), ctx.pos());
         if (network != null) {
             network.registerSupply(ctx.pos(), new HashMap<>(), SUPPLY_PRIORITY);
         }
+        ctx.markDirtyAndSync();
     }
 
     @Override

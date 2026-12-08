@@ -2,8 +2,11 @@ package com.logistics.gametest.network;
 
 import com.logistics.LogisticsAutomation;
 import com.logistics.LogisticsPipe;
+import com.logistics.pipe.ChassisPipe;
 import com.logistics.automation.macerator.MaceratorBlockEntity;
 import com.logistics.core.lib.energy.IEnergyStorage;
+import com.logistics.core.lib.network.FulfillmentMode;
+import com.logistics.core.lib.network.OrderSnapshot;
 import com.logistics.pipe.block.entity.PowerJunctionBlockEntity;
 import com.logistics.core.lib.pipe.PipeContext;
 import com.logistics.core.lib.pipe.TravelingItem;
@@ -12,22 +15,32 @@ import com.logistics.pipe.block.entity.PipeBlockEntity;
 import com.logistics.pipe.modules.ProviderModule;
 import com.logistics.pipe.modules.RequesterModule;
 import com.logistics.pipe.modules.SinkModule;
+import com.logistics.pipe.network.LogisticsWorldData;
 import com.logistics.pipe.network.NetworkRegistry;
 import com.logistics.pipe.network.PipeNetwork;
+import com.logistics.core.lib.storage.ItemStorageLookup;
+import com.logistics.pipe.item.ModuleItem;
 import com.logistics.pipe.ui.ChassisInventory;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.gametest.framework.GameTestAssertException;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.component.CustomData;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.phys.AABB;
+
+import java.util.UUID;
 
 /**
  * Shared network-integration GameTest bodies (see {@code common/build.gradle}). The original
@@ -50,6 +63,63 @@ public class NetworkIntegrationGameTestBody {
             if (inserted <= 0) break;
             remaining -= inserted;
         }
+    }
+
+    /** Total unextracted amount in the first chassis module's provider dispatch queue. */
+    private static long providerQueueAmount(PipeBlockEntity chassis) {
+        ChassisInventory inventory = new ChassisInventory(chassis);
+        ItemStack installed = inventory.getItem(0);
+        if (!(installed.getItem() instanceof ModuleItem moduleItem)) return 0;
+        var module = moduleItem.createModule();
+        CompoundTag state = chassis.existingModuleState(ChassisPipe.moduleStateKey(installed, module));
+        if (state == null) return 0;
+        long total = 0;
+        ListTag queue = state.getList("dispatch_queue", Tag.TAG_COMPOUND);
+        for (int i = 0; i < queue.size(); i++) {
+            total += queue.getCompound(i).getLong("amount");
+        }
+        return total;
+    }
+
+    private static int travelingCount(GameTestHelper context, Item item, BlockPos... positions) {
+        int total = 0;
+        for (BlockPos pos : positions) {
+            if (context.getLevel().getBlockEntity(context.absolutePos(pos)) instanceof PipeBlockEntity pipe) {
+                total += pipe.getTravelingItems().stream()
+                        .filter(traveling -> traveling.getStack().is(item))
+                        .mapToInt(traveling -> traveling.getStack().getCount())
+                        .sum();
+            }
+        }
+        return total;
+    }
+
+    private static long looseCount(GameTestHelper context, Item item, BlockPos center, double radius) {
+        AABB box = new AABB(context.absolutePos(center)).inflate(radius);
+        return context.getLevel().getEntitiesOfClass(ItemEntity.class, box).stream()
+                .filter(entity -> entity.getItem().is(item))
+                .mapToInt(entity -> entity.getItem().getCount())
+                .sum();
+    }
+
+    private static int chestCount(GameTestHelper context, BlockPos pos, Item item) {
+        if (!(context.getLevel().getBlockEntity(context.absolutePos(pos)) instanceof ChestBlockEntity chest)) return 0;
+        return chest.countItem(item);
+    }
+
+    /** Leave exactly one stack of item-specific space in slot zero. */
+    private static void fillChestExceptFirst(ChestBlockEntity chest) {
+        for (int slot = 1; slot < chest.getContainerSize(); slot++) {
+            chest.setItem(slot, new ItemStack(Items.COBBLESTONE, 64));
+        }
+    }
+
+    private static OrderSnapshot snapshotFor(PipeNetwork network, UUID orderId) {
+        if (network == null || orderId == null) return null;
+        for (OrderSnapshot snapshot : network.snapshotOrders(100, false)) {
+            if (orderId.equals(snapshot.orderId())) return snapshot;
+        }
+        return null;
     }
 
     /**
@@ -191,6 +261,813 @@ public class NetworkIntegrationGameTestBody {
 
             context.succeedWhen(() -> context.assertContainerContains(chestPos, Items.IRON_INGOT));
         });
+    }
+
+    /**
+     * Regression test for the ghost-delivery lifecycle: a provider module carrying a persisted
+     * dispatch queue must not resume physical extraction when neither the queued requester nor the
+     * delivery order exists in the current network. Such a queue can be carried on a removed chassis
+     * module and copied back into the chassis when the module is reinserted.
+     */
+    public static void testReinsertedProviderDoesNotDrainOrphanedDispatchQueue(GameTestHelper context) {
+        BlockPos sourceChestPos = new BlockPos(0, 1, 0);
+        BlockPos chassisPos = new BlockPos(1, 1, 0);
+
+        context.setBlock(sourceChestPos, Blocks.CHEST);
+        context.setBlock(chassisPos, LogisticsPipe.BLOCK.CHASSIS_LOGISTICS_PIPE_MK2);
+        placeChargedPowerJunction(context, chassisPos.above());
+
+        ChestBlockEntity sourceChest = (ChestBlockEntity) context.getBlockEntity(sourceChestPos);
+        if (sourceChest == null) {
+            context.fail("Expected source chest block entity");
+            return;
+        }
+        sourceChest.setItem(0, new ItemStack(Items.SPRUCE_LOG, 64));
+
+        PipeBlockEntity chassis = (PipeBlockEntity) context.getBlockEntity(chassisPos);
+        if (chassis == null) {
+            context.fail("Chassis pipe should have a block entity");
+            return;
+        }
+
+        ItemStack module = new ItemStack(LogisticsPipe.ITEM.PROVIDER_MODULE_MKII);
+        CompoundTag moduleState = new CompoundTag();
+        moduleState.putString(ModuleItem.MODULE_ID_KEY, UUID.randomUUID().toString());
+
+        BlockPos missingRequester = context.absolutePos(new BlockPos(5, 1, 0));
+        CompoundTag queueEntry = new CompoundTag();
+        queueEntry.putString("item", "minecraft:spruce_log");
+        queueEntry.putLong("amount", 64L);
+        queueEntry.putIntArray("requester", new int[] {
+                missingRequester.getX(), missingRequester.getY(), missingRequester.getZ()});
+        queueEntry.putString("delivery_id", UUID.randomUUID().toString());
+        ListTag queue = new ListTag();
+        queue.add(queueEntry);
+        moduleState.put("dispatch_queue", queue);
+        module.set(DataComponents.CUSTOM_DATA, CustomData.of(moduleState));
+
+        new ChassisInventory(chassis).setItem(0, module);
+
+        context.runAfterDelay(30, () -> {
+            ChestBlockEntity chest = (ChestBlockEntity) context.getBlockEntity(sourceChestPos);
+            long remaining = 0;
+            if (chest != null) {
+                for (int slot = 0; slot < chest.getContainerSize(); slot++) {
+                    ItemStack stack = chest.getItem(slot);
+                    if (stack.is(Items.SPRUCE_LOG)) remaining += stack.getCount();
+                }
+            }
+            if (remaining != 64) {
+                context.fail("Orphaned provider dispatch queue extracted " + (64 - remaining)
+                        + " spruce logs even though its requester and order do not exist");
+                return;
+            }
+            context.succeed();
+        });
+    }
+
+    /** A replacement pipe at an old requester coordinate must not inherit that requester's orphaned work. */
+    public static void testReplacementRequesterAtSameCoordinateDoesNotInheritOrphanedQueue(GameTestHelper context) {
+        BlockPos sourceChestPos = new BlockPos(0, 1, 0);
+        BlockPos chassisPos = new BlockPos(1, 1, 0);
+        BlockPos replacementRequesterPos = new BlockPos(2, 1, 0);
+
+        context.setBlock(sourceChestPos, Blocks.CHEST);
+        context.setBlock(chassisPos, LogisticsPipe.BLOCK.CHASSIS_LOGISTICS_PIPE_MK2);
+        context.setBlock(replacementRequesterPos, LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+        placeChargedPowerJunction(context, chassisPos.above());
+
+        ChestBlockEntity sourceChest = (ChestBlockEntity) context.getBlockEntity(sourceChestPos);
+        PipeBlockEntity chassis = (PipeBlockEntity) context.getBlockEntity(chassisPos);
+        if (sourceChest == null || chassis == null) {
+            context.fail("Replacement-requester test setup is missing a block entity");
+            return;
+        }
+        sourceChest.setItem(0, new ItemStack(Items.SPRUCE_LOG, 64));
+
+        ItemStack module = new ItemStack(LogisticsPipe.ITEM.PROVIDER_MODULE_MKII);
+        CompoundTag moduleState = new CompoundTag();
+        ListTag queue = new ListTag();
+        CompoundTag queueEntry = new CompoundTag();
+        queueEntry.putString("item", "minecraft:spruce_log");
+        queueEntry.putLong("amount", 64L);
+        BlockPos absoluteRequester = context.absolutePos(replacementRequesterPos);
+        queueEntry.putIntArray("requester", new int[] {
+                absoluteRequester.getX(), absoluteRequester.getY(), absoluteRequester.getZ()});
+        queueEntry.putString("delivery_id", UUID.randomUUID().toString());
+        queue.add(queueEntry);
+        moduleState.put("dispatch_queue", queue);
+        module.set(DataComponents.CUSTOM_DATA, CustomData.of(moduleState));
+        new ChassisInventory(chassis).setItem(0, module);
+
+        context.runAfterDelay(30, () -> {
+            int remaining = sourceChest.countItem(Items.SPRUCE_LOG);
+            if (remaining != 64) {
+                context.fail("Replacement requester inherited orphaned extraction: " + (64 - remaining) + " spruce logs");
+                return;
+            }
+            context.succeed();
+        });
+    }
+
+    /**
+     * End-to-end lifecycle: a live supplier order is committed to a chassis provider, the module is
+     * removed before its queued stock is extracted, the supplier is removed, and the module is then
+     * reinserted. The unextracted portion must not resume, while already physical cargo must remain
+     * conserved and re-home to the default-route sink.
+     */
+    public static void testProviderModuleRemovalSupplierRemovalAndReinsertionLifecycle(GameTestHelper context) {
+        BlockPos sourceChestPos = new BlockPos(0, 1, 0);
+        BlockPos chassisPos = new BlockPos(1, 1, 0);
+        BlockPos transportPos = new BlockPos(2, 1, 0);
+        BlockPos supplierPos = new BlockPos(3, 1, 0);
+        BlockPos destChestPos = new BlockPos(4, 1, 0);
+        BlockPos defaultSinkPos = new BlockPos(2, 1, 1);
+        BlockPos defaultChestPos = new BlockPos(2, 1, 2);
+
+        context.setBlock(destChestPos, Blocks.CHEST);
+        context.setBlock(defaultChestPos, Blocks.CHEST);
+        context.setBlock(defaultSinkPos, LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+        context.setBlock(supplierPos, LogisticsPipe.BLOCK.SUPPLIER_LOGISTICS_PIPE);
+        context.setBlock(transportPos, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        context.setBlock(chassisPos, LogisticsPipe.BLOCK.CHASSIS_LOGISTICS_PIPE_MK2);
+        context.setBlock(sourceChestPos, Blocks.CHEST);
+        placeChargedPowerJunction(context, transportPos.above());
+
+        ChestBlockEntity sourceChest = (ChestBlockEntity) context.getBlockEntity(sourceChestPos);
+        PipeBlockEntity chassis = (PipeBlockEntity) context.getBlockEntity(chassisPos);
+        PipeBlockEntity supplierEntity = (PipeBlockEntity) context.getBlockEntity(supplierPos);
+        PipeBlockEntity defaultSinkEntity = (PipeBlockEntity) context.getBlockEntity(defaultSinkPos);
+        if (sourceChest == null || chassis == null || supplierEntity == null || defaultSinkEntity == null) {
+            context.fail("Lifecycle test setup is missing a block entity");
+            return;
+        }
+        for (int slot = 0; slot < 8; slot++) {
+            sourceChest.setItem(slot, new ItemStack(Items.DIAMOND, 64));
+        }
+
+        if (!(supplierEntity.getBlockState().getBlock() instanceof PipeBlock supplierBlock)
+                || supplierBlock.getPipe() == null) {
+            context.fail("Supplier pipe is not a logistics pipe");
+            return;
+        }
+        com.logistics.pipe.modules.SupplierModule supplier =
+                supplierBlock.getPipe().getModule(com.logistics.pipe.modules.SupplierModule.class, supplierEntity);
+        if (supplier == null) {
+            context.fail("SupplierModule missing from supplier pipe");
+            return;
+        }
+        supplier.setSupplyConfig(supplierEntity.createContext(), 0, "minecraft:diamond", 512);
+
+        if (!(defaultSinkEntity.getBlockState().getBlock() instanceof PipeBlock defaultSinkBlock)
+                || defaultSinkBlock.getPipe() == null) {
+            context.fail("Default sink is not a logistics pipe");
+            return;
+        }
+        SinkModule defaultSink = defaultSinkBlock.getPipe().getModule(SinkModule.class, defaultSinkEntity);
+        if (defaultSink == null) {
+            context.fail("SinkModule missing from default sink pipe");
+            return;
+        }
+        defaultSink.setDefaultRoute(defaultSinkEntity.createContext(), true);
+
+        ChassisInventory inventory = new ChassisInventory(chassis);
+        inventory.setItem(0, new ItemStack(LogisticsPipe.ITEM.PROVIDER_MODULE_MKII));
+
+        boolean[] removed = {false};
+        boolean[] supplierRemoved = {false};
+        boolean[] reinserted = {false};
+        int[] ticksAfterRemoval = {0};
+        int[] sourceAtRemoval = {-1};
+        ItemStack[] removedModule = {ItemStack.EMPTY};
+
+        context.onEachTick(() -> {
+            if (!removed[0]) {
+                ItemStack installed = inventory.getItem(0);
+                if (!(installed.getItem() instanceof ModuleItem moduleItem)) return;
+                var module = moduleItem.createModule();
+                String stateKey = ChassisPipe.moduleStateKey(installed, module);
+                CompoundTag state = chassis.existingModuleState(stateKey);
+                if (state == null || !state.contains("dispatch_queue")) return;
+
+                ItemStack outgoing = inventory.removeItem(0, 1);
+                CustomData outgoingData = outgoing.get(DataComponents.CUSTOM_DATA);
+                if (outgoingData != null && outgoingData.copyTag().contains("dispatch_queue")) {
+                    context.fail("Removed provider module item still carries dispatch_queue runtime state");
+                    return;
+                }
+                removedModule[0] = outgoing;
+                sourceAtRemoval[0] = sourceChest.countItem(Items.DIAMOND);
+                removed[0] = true;
+                return;
+            }
+
+            ticksAfterRemoval[0]++;
+            if (!supplierRemoved[0] && ticksAfterRemoval[0] >= 3) {
+                context.setBlock(supplierPos, Blocks.AIR);
+                supplierRemoved[0] = true;
+            }
+            if (!reinserted[0] && ticksAfterRemoval[0] >= 8) {
+                inventory.setItem(0, removedModule[0]);
+                reinserted[0] = true;
+            }
+        });
+
+        context.runAfterDelay(130, () -> {
+            if (!removed[0] || !supplierRemoved[0] || !reinserted[0]) {
+                context.fail("Lifecycle did not reach removal/supplier-removal/reinsertion stages");
+                return;
+            }
+
+            int sourceNow = sourceChest.countItem(Items.DIAMOND);
+            if (sourceNow != sourceAtRemoval[0]) {
+                context.fail("Reinserted provider extracted " + (sourceAtRemoval[0] - sourceNow)
+                        + " diamonds after its supplier was removed");
+                return;
+            }
+
+            ChestBlockEntity destChest = (ChestBlockEntity) context.getBlockEntity(destChestPos);
+            ChestBlockEntity defaultChest = (ChestBlockEntity) context.getBlockEntity(defaultChestPos);
+            int chests = sourceNow
+                    + (destChest == null ? 0 : destChest.countItem(Items.DIAMOND))
+                    + (defaultChest == null ? 0 : defaultChest.countItem(Items.DIAMOND));
+            int traveling = 0;
+            for (BlockPos pipePos : new BlockPos[] {chassisPos, transportPos, supplierPos, defaultSinkPos}) {
+                if (context.getLevel().getBlockEntity(context.absolutePos(pipePos)) instanceof PipeBlockEntity pipe) {
+                    traveling += pipe.getTravelingItems().stream()
+                            .filter(item -> item.getStack().is(Items.DIAMOND))
+                            .mapToInt(item -> item.getStack().getCount()).sum();
+                }
+            }
+            AABB box = new AABB(context.absolutePos(transportPos)).inflate(6);
+            long loose = context.getLevel().getEntitiesOfClass(ItemEntity.class, box).stream()
+                    .filter(entity -> entity.getItem().is(Items.DIAMOND))
+                    .mapToInt(entity -> entity.getItem().getCount()).sum();
+            if (loose != 0 || chests + traveling != 512) {
+                context.fail("Lifecycle conservation failed: chests=" + chests + ", traveling=" + traveling
+                        + ", loose=" + loose + ", expectedTotal=512");
+                return;
+            }
+            context.succeed();
+        });
+    }
+
+    /**
+     * A pre-fix module item may carry the same scale of orphaned execution state seen in the
+     * affected world. Migration must strip that runtime state, preserve user configuration, and
+     * never turn the stale promises into physical extraction.
+     */
+    public static void testLegacyProviderModuleMigratesWorldScaleDispatchQueue(GameTestHelper context) {
+        BlockPos sourceChestPos = new BlockPos(0, 1, 0);
+        BlockPos chassisPos = new BlockPos(1, 1, 0);
+
+        context.setBlock(sourceChestPos, Blocks.CHEST);
+        context.setBlock(chassisPos, LogisticsPipe.BLOCK.CHASSIS_LOGISTICS_PIPE_MK2);
+        placeChargedPowerJunction(context, chassisPos.above());
+
+        ChestBlockEntity sourceChest = (ChestBlockEntity) context.getBlockEntity(sourceChestPos);
+        if (sourceChest == null) {
+            context.fail("Expected source chest block entity");
+            return;
+        }
+        sourceChest.setItem(0, new ItemStack(Items.SPRUCE_LOG, 64));
+
+        PipeBlockEntity chassis = (PipeBlockEntity) context.getBlockEntity(chassisPos);
+        if (chassis == null) {
+            context.fail("Chassis pipe should have a block entity");
+            return;
+        }
+
+        ItemStack module = new ItemStack(LogisticsPipe.ITEM.PROVIDER_MODULE_MKII);
+        CompoundTag moduleState = new CompoundTag();
+        moduleState.putString(ModuleItem.MODULE_ID_KEY, UUID.randomUUID().toString());
+        moduleState.putInt("mode", ProviderModule.ProviderMode.RESERVE.ordinal());
+
+        ListTag queue = new ListTag();
+        BlockPos missingRequester = context.absolutePos(new BlockPos(5, 1, 0));
+        for (int i = 0; i < 1056; i++) {
+            CompoundTag queueEntry = new CompoundTag();
+            queueEntry.putString("item", "minecraft:spruce_log");
+            queueEntry.putLong("amount", 64L);
+            queueEntry.putIntArray("requester", new int[] {
+                    missingRequester.getX(), missingRequester.getY(), missingRequester.getZ()});
+            queueEntry.putString("delivery_id", UUID.randomUUID().toString());
+            queue.add(queueEntry);
+        }
+        moduleState.put("dispatch_queue", queue);
+        module.set(DataComponents.CUSTOM_DATA, CustomData.of(moduleState));
+
+        ChassisInventory inventory = new ChassisInventory(chassis);
+        inventory.setItem(0, module);
+
+        context.runAfterDelay(30, () -> {
+            ChestBlockEntity chest = (ChestBlockEntity) context.getBlockEntity(sourceChestPos);
+            long remaining = chest == null ? 0 : chest.countItem(Items.SPRUCE_LOG);
+            if (remaining != 64) {
+                context.fail("World-scale orphaned provider queue extracted " + (64 - remaining) + " spruce logs");
+                return;
+            }
+
+            CustomData migrated = inventory.getItem(0).get(DataComponents.CUSTOM_DATA);
+            if (migrated == null || migrated.copyTag().contains("dispatch_queue")) {
+                context.fail("Migrated provider module item must not carry dispatch_queue runtime state");
+                return;
+            }
+            if (migrated.copyTag().getInt("mode") != ProviderModule.ProviderMode.RESERVE.ordinal()) {
+                context.fail("Provider mode configuration was lost during legacy migration");
+                return;
+            }
+
+            AABB box = new AABB(context.absolutePos(chassisPos)).inflate(4);
+            long dropped = context.getLevel().getEntitiesOfClass(ItemEntity.class, box).stream()
+                    .filter(entity -> entity.getItem().is(Items.SPRUCE_LOG))
+                    .mapToInt(entity -> entity.getItem().getCount()).sum();
+            if (dropped != 0) {
+                context.fail("World-scale orphaned queue spawned " + dropped + " loose spruce logs");
+                return;
+            }
+            context.succeed();
+        });
+    }
+
+    /**
+     * Ordered cargo whose original destination disappeared should fall back to a default-route
+     * sink instead of being dropped. Ordered cargo is minted with a requester destination, so it
+     * has never gone through the fresh-item sink lookup that the current re-homing logic assumes.
+     */
+    public static void testUnreachableOrderedCargoFallsBackToDefaultSink(GameTestHelper context) {
+        BlockPos entryPos = new BlockPos(0, 1, 0);
+        BlockPos sinkPos = new BlockPos(1, 1, 0);
+        BlockPos sinkChestPos = new BlockPos(2, 1, 0);
+
+        context.setBlock(sinkChestPos, Blocks.CHEST);
+        context.setBlock(sinkPos, LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+        context.setBlock(entryPos, LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+        placeChargedPowerJunction(context, entryPos.above());
+
+        PipeBlockEntity sinkEntity = (PipeBlockEntity) context.getBlockEntity(sinkPos);
+        if (sinkEntity == null) {
+            context.fail("Sink pipe should have a block entity");
+            return;
+        }
+        if (!(sinkEntity.getBlockState().getBlock() instanceof PipeBlock sinkBlock)
+                || sinkBlock.getPipe() == null) {
+            context.fail("Sink pipe is not a logistics pipe");
+            return;
+        }
+        SinkModule sink = sinkBlock.getPipe().getModule(SinkModule.class, sinkEntity);
+        if (sink == null) {
+            context.fail("SinkModule missing from sink pipe");
+            return;
+        }
+        sink.setDefaultRoute(sinkEntity.createContext(), true);
+
+        context.runAfterDelay(25, () -> {
+            PipeBlockEntity entryPipe = (PipeBlockEntity) context.getBlockEntity(entryPos);
+            if (entryPipe == null) {
+                context.fail("Entry pipe should have a block entity");
+                return;
+            }
+
+            BlockPos missingDestination = context.absolutePos(new BlockPos(6, 1, 0));
+            TravelingItem cargo = new TravelingItem(
+                    new ItemStack(Items.SPRUCE_LOG, 16), Direction.WEST, 0.5f, missingDestination);
+            cargo.setDeliveryId(UUID.randomUUID());
+            if (!entryPipe.forceAddItem(cargo, Direction.WEST)) {
+                context.fail("Entry pipe should accept the injected cargo");
+                return;
+            }
+
+            context.runAfterDelay(70, () -> {
+                try {
+                    ChestBlockEntity deliveredChest = (ChestBlockEntity) context.getBlockEntity(sinkChestPos);
+                    int traveling = 0;
+                    for (BlockPos pipePos : new BlockPos[] {entryPos, sinkPos}) {
+                        PipeBlockEntity pipe = (PipeBlockEntity) context.getBlockEntity(pipePos);
+                        if (pipe != null) {
+                            traveling += pipe.getTravelingItems().stream()
+                                    .mapToInt(item -> item.getStack().getCount()).sum();
+                        }
+                    }
+                    AABB conservationBox = new AABB(context.absolutePos(entryPos)).inflate(4);
+                    long loose = context.getLevel().getEntitiesOfClass(ItemEntity.class, conservationBox).stream()
+                            .filter(entity -> entity.getItem().is(Items.SPRUCE_LOG))
+                            .mapToInt(entity -> entity.getItem().getCount()).sum();
+                    context.assertTrue(deliveredChest != null && deliveredChest.countItem(Items.SPRUCE_LOG) == 16
+                                    && traveling == 0 && loose == 0,
+                            "Default sink should conserve exactly 16 spruce logs");
+                    context.succeed();
+                } catch (GameTestAssertException ignored) {
+                    PipeNetwork network = NetworkRegistry.getNetwork(context.getLevel(), context.absolutePos(entryPos));
+                    StringBuilder details = new StringBuilder();
+                    details.append("network=").append(network != null);
+                    if (network != null) {
+                        details.append(" sinkChoice=").append(network.findSinkFor(new ItemStack(Items.SPRUCE_LOG), context.absolutePos(entryPos)));
+                    }
+                    for (BlockPos pipePos : new BlockPos[] {entryPos, sinkPos}) {
+                        PipeBlockEntity pipe = (PipeBlockEntity) context.getBlockEntity(pipePos);
+                        details.append(" pipe").append(pipePos.getX()).append("=");
+                        if (pipe == null) {
+                            details.append("missing");
+                        } else {
+                            for (TravelingItem item : pipe.getTravelingItems()) {
+                                details.append('[').append(item.getStack().getCount()).append('x')
+                                        .append(" dir=").append(item.getDirection())
+                                        .append(" dest=").append(item.getDestination())
+                                        .append(" progress=").append(item.getProgress()).append(']');
+                            }
+                        }
+                    }
+                    AABB box = new AABB(context.absolutePos(entryPos)).inflate(4);
+                    long dropped = context.getLevel().getEntitiesOfClass(ItemEntity.class, box).stream()
+                            .filter(entity -> entity.getItem().is(Items.SPRUCE_LOG))
+                            .mapToInt(entity -> entity.getItem().getCount()).sum();
+                    details.append(" dropped=").append(dropped);
+                    ChestBlockEntity chest = (ChestBlockEntity) context.getBlockEntity(sinkChestPos);
+                    int chestCount = 0;
+                    if (chest != null) {
+                        for (int slot = 0; slot < chest.getContainerSize(); slot++) {
+                            ItemStack stack = chest.getItem(slot);
+                            if (stack.is(Items.SPRUCE_LOG)) chestCount += stack.getCount();
+                        }
+                    }
+                    details.append(" chest=").append(chestCount);
+                    PipeBlockEntity sinkPipe = (PipeBlockEntity) context.getBlockEntity(sinkPos);
+                    if (sinkPipe != null) {
+                        details.append(" sinkFace=").append(sink.unloadFace(sinkPipe.createContext()))
+                                .append(" eastType=").append(sinkPipe.getCachedConnectionType(Direction.EAST))
+                                .append(" westType=").append(sinkPipe.getCachedConnectionType(Direction.WEST));
+                    }
+                    context.fail("Ordered cargo did not reach the default sink: " + details);
+                }
+            });
+        });
+    }
+
+    private record SplitReconciliationLayout(
+            BlockPos sourceOne,
+            BlockPos providerOne,
+            BlockPos transport,
+            BlockPos bridge,
+            BlockPos providerTwo,
+            BlockPos supplier,
+            BlockPos destChest,
+            BlockPos sourceTwo,
+            BlockPos fallbackPipe,
+            BlockPos fallbackChest,
+            PipeBlockEntity chassisOne,
+            PipeBlockEntity chassisTwo) {}
+
+    /** Build a provider and supplier lane whose middle bridge can isolate the two halves. */
+    private static SplitReconciliationLayout buildSplitReconciliationLayout(GameTestHelper context) {
+        BlockPos sourceOne = new BlockPos(0, 1, 0);
+        BlockPos providerOne = new BlockPos(1, 1, 0);
+        BlockPos transport = new BlockPos(2, 1, 0);
+        BlockPos bridge = new BlockPos(3, 1, 0);
+        BlockPos providerTwo = new BlockPos(4, 1, 0);
+        BlockPos supplier = new BlockPos(5, 1, 0);
+        BlockPos destChest = new BlockPos(6, 1, 0);
+        BlockPos sourceTwo = new BlockPos(4, 1, 1);
+        BlockPos fallbackPipe = new BlockPos(2, 1, 1);
+        BlockPos fallbackChest = new BlockPos(2, 1, 2);
+
+        context.setBlock(destChest, Blocks.CHEST);
+        context.setBlock(fallbackChest, Blocks.CHEST);
+        context.setBlock(fallbackPipe, LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+        context.setBlock(supplier, LogisticsPipe.BLOCK.SUPPLIER_LOGISTICS_PIPE);
+        context.setBlock(providerTwo, LogisticsPipe.BLOCK.CHASSIS_LOGISTICS_PIPE_MK1);
+        context.setBlock(bridge, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        context.setBlock(transport, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        context.setBlock(providerOne, LogisticsPipe.BLOCK.CHASSIS_LOGISTICS_PIPE_MK1);
+        context.setBlock(sourceTwo, Blocks.CHEST);
+        context.setBlock(sourceOne, Blocks.CHEST);
+
+        ChestBlockEntity sourceChestOne = (ChestBlockEntity) context.getBlockEntity(sourceOne);
+        ChestBlockEntity sourceChestTwo = (ChestBlockEntity) context.getBlockEntity(sourceTwo);
+        ChestBlockEntity destination = (ChestBlockEntity) context.getBlockEntity(destChest);
+        PipeBlockEntity chassisOne = (PipeBlockEntity) context.getBlockEntity(providerOne);
+        PipeBlockEntity chassisTwo = (PipeBlockEntity) context.getBlockEntity(providerTwo);
+        PipeBlockEntity supplierEntity = (PipeBlockEntity) context.getBlockEntity(supplier);
+        PipeBlockEntity fallbackEntity = (PipeBlockEntity) context.getBlockEntity(fallbackPipe);
+        if (sourceChestOne == null || sourceChestTwo == null || destination == null || chassisOne == null
+                || chassisTwo == null || supplierEntity == null || fallbackEntity == null) {
+            context.fail("Split reconciliation setup is missing a block entity");
+            return null;
+        }
+        sourceChestOne.setItem(0, new ItemStack(Items.DIAMOND, 64));
+        sourceChestTwo.setItem(0, new ItemStack(Items.DIAMOND, 64));
+        fillChestExceptFirst(destination);
+
+        if (!(supplierEntity.getBlockState().getBlock() instanceof PipeBlock supplierBlock)
+                || supplierBlock.getPipe() == null) {
+            context.fail("Supplier pipe is not a logistics pipe");
+            return null;
+        }
+        com.logistics.pipe.modules.SupplierModule supplierModule =
+                supplierBlock.getPipe().getModule(com.logistics.pipe.modules.SupplierModule.class, supplierEntity);
+        if (supplierModule == null) {
+            context.fail("SupplierModule missing from supplier pipe");
+            return null;
+        }
+        PipeContext supplierCtx = supplierEntity.createContext();
+        supplierModule.setMode(supplierCtx, com.logistics.pipe.modules.SupplierModule.SupplyMode.INFINITE);
+        supplierModule.setSupplyConfig(supplierCtx, 0, "minecraft:diamond", 64);
+
+        if (!(fallbackEntity.getBlockState().getBlock() instanceof PipeBlock fallbackBlock)
+                || fallbackBlock.getPipe() == null) {
+            context.fail("Fallback pipe is not a logistics pipe");
+            return null;
+        }
+        SinkModule fallbackSink = fallbackBlock.getPipe().getModule(SinkModule.class, fallbackEntity);
+        if (fallbackSink == null) {
+            context.fail("SinkModule missing from fallback pipe");
+            return null;
+        }
+        fallbackSink.setDefaultRoute(fallbackEntity.createContext(), true);
+
+        new ChassisInventory(chassisOne).setItem(0, new ItemStack(LogisticsPipe.ITEM.PROVIDER_MODULE));
+        return new SplitReconciliationLayout(sourceOne, providerOne, transport, bridge, providerTwo, supplier,
+                destChest, sourceTwo, fallbackPipe, fallbackChest, chassisOne, chassisTwo);
+    }
+
+    private static long openAmountForRequester(PipeNetwork network, BlockPos requester) {
+        if (network == null) return 0;
+        long total = 0;
+        for (OrderSnapshot snapshot : network.snapshotOrders(100, false)) {
+            if (requester.equals(snapshot.requester())) {
+                total += snapshot.queued() + snapshot.inTransit();
+            }
+        }
+        return total;
+    }
+
+    /**
+     * Shared split reconciliation scenario. When {@code waitForPhysicalExtraction} is true the bridge
+     * is broken only after the first physical packet exists, leaving both physical cargo and an
+     * unextracted provider queue; otherwise the split happens while the whole accepted order is still
+     * unextracted provider state.
+     */
+    private static void runSplitReconciliationScenario(GameTestHelper context, boolean waitForPhysicalExtraction) {
+        runSplitReconciliationScenario(context, waitForPhysicalExtraction, false);
+    }
+
+    private static void runSplitReconciliationScenario(GameTestHelper context, boolean waitForPhysicalExtraction,
+            boolean detachProviderAfterSplit) {
+        SplitReconciliationLayout layout = buildSplitReconciliationLayout(context);
+        if (layout == null) return;
+        BlockPos absoluteSupplier = context.absolutePos(layout.supplier());
+
+        UUID[] orderId = {null};
+        boolean[] split = {false};
+        boolean[] replacementInserted = {false};
+        boolean[] rejoined = {false};
+        long[] queueAtSplit = {0};
+
+        // Keep the network unpowered during the supplier's first automatic scan, then power both
+        // halves just before the controlled order so INFINITE cannot create an earlier duplicate.
+        context.runAfterDelay(29, () -> {
+            placeChargedPowerJunction(context, layout.transport().above());
+            placeChargedPowerJunction(context, layout.providerTwo().above());
+        });
+
+        context.runAfterDelay(30, () -> {
+            PipeNetwork network = NetworkRegistry.getNetwork(context.getLevel(), context.absolutePos(layout.providerOne()));
+            if (network == null) {
+                context.fail("Initial split reconciliation network did not form");
+                return;
+            }
+            orderId[0] = network.placeOrder(ItemStorageLookup.of(new ItemStack(Items.DIAMOND)),
+                    64, absoluteSupplier, FulfillmentMode.PARTIAL);
+            network.tick(context.getLevel().getGameTime());
+            if (providerQueueAmount(layout.chassisOne()) != 64) {
+                context.fail("Provider did not accept the controlled 64-item dispatch before the split");
+                return;
+            }
+            if (!waitForPhysicalExtraction) {
+                queueAtSplit[0] = 64;
+                context.setBlock(layout.bridge(), Blocks.AIR);
+                if (detachProviderAfterSplit) {
+                    new ChassisInventory(layout.chassisOne()).setItem(0, ItemStack.EMPTY);
+                }
+                split[0] = true;
+            }
+        });
+
+        context.onEachTick(() -> {
+            if (orderId[0] == null) return;
+            if (waitForPhysicalExtraction && !split[0]) {
+                int physical = travelingCount(context, Items.DIAMOND, layout.providerOne(), layout.transport());
+                if (physical > 0) {
+                    queueAtSplit[0] = providerQueueAmount(layout.chassisOne());
+                    context.setBlock(layout.bridge(), Blocks.AIR);
+                    split[0] = true;
+                }
+                return;
+            }
+
+            if (!split[0] || replacementInserted[0]) {
+                if (replacementInserted[0] && !rejoined[0]) {
+                    int delivered = chestCount(context, layout.destChest(), Items.DIAMOND);
+                    if (delivered > 0 && delivered < 64) {
+                        context.setBlock(layout.bridge(), LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+                        rejoined[0] = true;
+                    }
+                }
+                return;
+            }
+
+            if (providerQueueAmount(layout.chassisOne()) != 0) return;
+            PipeNetwork requesterNetwork = NetworkRegistry.getNetwork(context.getLevel(), absoluteSupplier);
+            OrderSnapshot original = snapshotFor(requesterNetwork, orderId[0]);
+            if (original != null && original.queued() == queueAtSplit[0]
+                    && openAmountForRequester(requesterNetwork, absoluteSupplier) == 64) {
+                new ChassisInventory(layout.chassisTwo()).setItem(0, new ItemStack(LogisticsPipe.ITEM.PROVIDER_MODULE));
+                replacementInserted[0] = true;
+            }
+        });
+
+        context.runAfterDelay(220, () -> {
+            if (!split[0]) {
+                context.fail("Split scenario never reached the controlled bridge split");
+                return;
+            }
+            if (!replacementInserted[0]) {
+                OrderSnapshot original = snapshotFor(
+                        NetworkRegistry.getNetwork(context.getLevel(), absoluteSupplier), orderId[0]);
+                context.fail("Unextracted cross-component dispatch was not returned to the requester network: "
+                        + (original == null ? "order missing" : "queued=" + original.queued()
+                        + ", inTransit=" + original.inTransit()) + ", expectedQueued=" + queueAtSplit[0]);
+                return;
+            }
+
+            int delivered = chestCount(context, layout.destChest(), Items.DIAMOND);
+            int sourceItems = chestCount(context, layout.sourceOne(), Items.DIAMOND)
+                    + chestCount(context, layout.sourceTwo(), Items.DIAMOND);
+            int fallbackItems = chestCount(context, layout.fallbackChest(), Items.DIAMOND);
+            int traveling = travelingCount(context, Items.DIAMOND, layout.providerOne(), layout.transport(),
+                    layout.bridge(), layout.providerTwo(), layout.supplier(), layout.fallbackPipe());
+            long loose = looseCount(context, Items.DIAMOND, layout.transport(), 8);
+            PipeNetwork mergedProvider = NetworkRegistry.getNetwork(context.getLevel(), context.absolutePos(layout.providerOne()));
+            PipeNetwork mergedRequester = NetworkRegistry.getNetwork(context.getLevel(), absoluteSupplier);
+            long open = openAmountForRequester(mergedRequester, absoluteSupplier);
+            long ordered = mergedRequester == null ? -1 : mergedRequester.getOrderedAmountFor(
+                    absoluteSupplier, new ItemStack(Items.DIAMOND));
+            long conserved = delivered + sourceItems + fallbackItems + traveling + loose;
+
+            if (!rejoined[0] || mergedProvider == null || mergedProvider != mergedRequester) {
+                context.fail("Split network did not rejoin while replenishment was in progress");
+                return;
+            }
+            if (delivered != 64 || open != 0 || ordered != 0) {
+                context.fail("Split replenishment did not settle: delivered=" + delivered
+                        + ", open=" + open + ", ordered=" + ordered);
+                return;
+            }
+            if (traveling != 0 || loose != 0 || conserved != 128) {
+                context.fail("Split conservation failed: delivered=" + delivered + ", sources=" + sourceItems
+                        + ", fallback=" + fallbackItems + ", traveling=" + traveling + ", loose=" + loose
+                        + ", total=" + conserved);
+                return;
+            }
+            long expectedFallback = waitForPhysicalExtraction ? 64 - queueAtSplit[0] : 0;
+            if (fallbackItems != expectedFallback) {
+                context.fail("Physical cargo and unextracted dispatch were conflated: fallback=" + fallbackItems
+                        + ", expectedPhysical=" + expectedFallback + ", unextractedAtSplit=" + queueAtSplit[0]);
+                return;
+            }
+            context.succeed();
+        });
+    }
+
+    /**
+     * Destroying a pipe that physically carries ordered cargo must settle that cargo's in-flight
+     * amount before the item entity is dropped. The unextracted provider queue remains separate and
+     * is reallocated through the surviving requester-side network after the split.
+     */
+    public static void testPipeRemovalSettlesInTransitOrderAndReorders(GameTestHelper context) {
+        SplitReconciliationLayout layout = buildSplitReconciliationLayout(context);
+        if (layout == null) return;
+        BlockPos absoluteSupplier = context.absolutePos(layout.supplier());
+
+        UUID[] orderId = {null};
+        boolean[] destroyed = {false};
+        boolean[] replacementInserted = {false};
+        boolean[] rejoined = {false};
+        int[] droppedAtRemoval = {0};
+
+        context.runAfterDelay(29, () -> {
+            placeChargedPowerJunction(context, layout.transport().above());
+            placeChargedPowerJunction(context, layout.providerTwo().above());
+        });
+        context.runAfterDelay(30, () -> {
+            PipeNetwork network = NetworkRegistry.getNetwork(context.getLevel(), context.absolutePos(layout.providerOne()));
+            if (network == null) {
+                context.fail("Pipe-removal test network did not form");
+                return;
+            }
+            orderId[0] = network.placeOrder(ItemStorageLookup.of(new ItemStack(Items.DIAMOND)),
+                    64, absoluteSupplier, FulfillmentMode.PARTIAL);
+            network.tick(context.getLevel().getGameTime());
+            if (providerQueueAmount(layout.chassisOne()) != 64) {
+                context.fail("Provider did not accept the controlled pipe-removal dispatch");
+            }
+        });
+
+        context.onEachTick(() -> {
+            if (orderId[0] == null) return;
+            if (!destroyed[0]) {
+                int inMiddlePipe = travelingCount(context, Items.DIAMOND, layout.transport());
+                if (inMiddlePipe > 0) {
+                    droppedAtRemoval[0] = inMiddlePipe;
+                    context.setBlock(layout.transport(), Blocks.AIR);
+                    destroyed[0] = true;
+                }
+                return;
+            }
+
+            if (!replacementInserted[0]) {
+                PipeNetwork requesterNetwork = NetworkRegistry.getNetwork(context.getLevel(), absoluteSupplier);
+                OrderSnapshot original = snapshotFor(requesterNetwork, orderId[0]);
+                if (providerQueueAmount(layout.chassisOne()) == 0 && original != null
+                        && original.queued() == 64 - droppedAtRemoval[0]
+                        && openAmountForRequester(requesterNetwork, absoluteSupplier) == 64) {
+                    new ChassisInventory(layout.chassisTwo()).setItem(0, new ItemStack(LogisticsPipe.ITEM.PROVIDER_MODULE));
+                    replacementInserted[0] = true;
+                }
+                return;
+            }
+
+            if (!rejoined[0] && chestCount(context, layout.destChest(), Items.DIAMOND) > 0) {
+                context.setBlock(layout.transport(), LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+                rejoined[0] = true;
+            }
+        });
+
+        context.runAfterDelay(220, () -> {
+            if (!destroyed[0]) {
+                context.fail("Ordered cargo never entered the middle pipe scheduled for removal");
+                return;
+            }
+            if (!replacementInserted[0]) {
+                PipeNetwork network = NetworkRegistry.getNetwork(context.getLevel(), absoluteSupplier);
+                OrderSnapshot original = snapshotFor(network, orderId[0]);
+                context.fail("Pipe removal did not release and reorder the dropped in-transit amount: "
+                        + (original == null ? "order missing" : "queued=" + original.queued()
+                        + ", inTransit=" + original.inTransit())
+                        + ", droppedAtRemoval=" + droppedAtRemoval[0]);
+                return;
+            }
+
+            int delivered = chestCount(context, layout.destChest(), Items.DIAMOND);
+            int sourceItems = chestCount(context, layout.sourceOne(), Items.DIAMOND)
+                    + chestCount(context, layout.sourceTwo(), Items.DIAMOND);
+            int fallbackItems = chestCount(context, layout.fallbackChest(), Items.DIAMOND);
+            int traveling = travelingCount(context, Items.DIAMOND, layout.providerOne(), layout.transport(),
+                    layout.bridge(), layout.providerTwo(), layout.supplier(), layout.fallbackPipe());
+            long loose = looseCount(context, Items.DIAMOND, layout.transport(), 8);
+            PipeNetwork mergedProvider = NetworkRegistry.getNetwork(context.getLevel(), context.absolutePos(layout.providerOne()));
+            PipeNetwork mergedRequester = NetworkRegistry.getNetwork(context.getLevel(), absoluteSupplier);
+            long open = openAmountForRequester(mergedRequester, absoluteSupplier);
+            long ordered = mergedRequester == null ? -1 : mergedRequester.getOrderedAmountFor(
+                    absoluteSupplier, new ItemStack(Items.DIAMOND));
+            long conserved = delivered + sourceItems + fallbackItems + traveling + loose;
+            boolean originalActive = LogisticsWorldData.activeOrderSnapshot(context.getLevel()).stream()
+                    .anyMatch(order -> order.orderId().equals(orderId[0]));
+
+            if (!rejoined[0] || mergedProvider == null || mergedProvider != mergedRequester) {
+                context.fail("Pipe-removal network did not rejoin after replacement");
+                return;
+            }
+            if (delivered != 64 || open != 0 || ordered != 0 || originalActive
+                    || !LogisticsWorldData.isTerminalOrder(context.getLevel(), orderId[0])) {
+                context.fail("Pipe-removal order accounting did not settle: delivered=" + delivered
+                        + ", open=" + open + ", ordered=" + ordered + ", originalActiveInLedger=" + originalActive
+                        + ", originalTerminal=" + LogisticsWorldData.isTerminalOrder(context.getLevel(), orderId[0]));
+                return;
+            }
+            if (traveling != 0 || loose != droppedAtRemoval[0] || conserved != 128) {
+                context.fail("Pipe-removal conservation failed: delivered=" + delivered + ", sources=" + sourceItems
+                        + ", fallback=" + fallbackItems + ", traveling=" + traveling + ", loose=" + loose
+                        + ", droppedAtRemoval=" + droppedAtRemoval[0] + ", total=" + conserved);
+                return;
+            }
+            context.succeed();
+        });
+    }
+
+    /** A split must return a wholly unextracted cross-component provider queue to the requester network. */
+    public static void testSplitReturnsUnextractedCrossComponentDispatch(GameTestHelper context) {
+        runSplitReconciliationScenario(context, false);
+    }
+
+    /** A split must settle physical cargo and unextracted provider queue state independently. */
+    public static void testSplitReconcilesPartiallyExtractedCrossComponentDispatch(GameTestHelper context) {
+        runSplitReconciliationScenario(context, true);
+    }
+
+    /** Detaching a split-off provider must still return its unextracted queue to the requester network. */
+    public static void testSplitProviderDetachReturnsCrossComponentDispatch(GameTestHelper context) {
+        runSplitReconciliationScenario(context, false, true);
     }
 
     /**
