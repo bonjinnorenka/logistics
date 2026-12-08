@@ -8,6 +8,7 @@ import java.util.UUID;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.component.DataComponentMap;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
@@ -84,6 +85,21 @@ public interface Module {
      * Modules that register network resources should clean them up here.
      */
     default void onDetach(PipeContext ctx) {}
+
+    /**
+     * Whether a persisted module-state key is network execution state rather than user configuration.
+     * Runtime keys stay in the pipe block entity across normal world saves, but are not carried by a
+     * physically removed module item.
+     */
+    default boolean isRuntimeStateKey(String key) {
+        return false;
+    }
+
+    /**
+     * Reconcile runtime state found on a pre-fix module item before that state is discarded from the
+     * item. Implementations must not resume physical work unconditionally here.
+     */
+    default void onRuntimeStateImported(PipeContext ctx, CompoundTag itemState) {}
 
     default InteractionResult onUseWithItem(PipeContext ctx, UseOnContext usage) {
         return InteractionResult.PASS;

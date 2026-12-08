@@ -180,30 +180,37 @@ public class NetworkRouterModule implements Module, RoutingModule {
      */
     private static boolean assignDestination(
             PipeContext ctx, ILogisticsNetwork network, TravelingItem item, @Nullable BlockPos exclude) {
-        if (exclude == null) {
-            BlockPos sink = network.findSinkFor(item.getStack(), ctx.pos());
-            if (sink != null) {
-                item.setDestination(sink);
-                NetDbg.out("[NetworkRouter @ {}] Assigned destination {} for {}",
-                        ctx.pos(), sink, item.getStack().getItem());
-                return true;
-            }
+        // Ordered cargo that lost its destination must first try to rejoin a live order. Sending it
+        // to a sink before that check would leave the replacement order to source a second copy.
+        if (exclude != null && claimOrder(ctx, network, item, exclude)) return true;
 
-            // Remote-order cargo must never be attracted back into the gateway that supplied it.
-            // Once it enters the requester inventory the TravelingItem metadata disappears, so the
-            // same physical item can be exported later after genuine local use or processing.
-            if (!item.isRemoteOrderDelivery()) {
-                BlockPos fallback = network.findFallbackSinkFor(item.getStack(), ctx.pos());
-                if (fallback != null) {
-                    item.setDestination(fallback);
-                    item.markFallbackSinkDelivery();
-                    NetDbg.out("[NetworkRouter @ {}] Assigned fallback destination {} for {}",
-                            ctx.pos(), fallback, item.getStack().getItem());
-                    return true;
-                }
+        BlockPos sink = network.findSinkFor(item.getStack(), ctx.pos());
+        if (sink != null) {
+            item.setDestination(sink);
+            NetDbg.out("[NetworkRouter @ {}] Assigned destination {} for {}",
+                    ctx.pos(), sink, item.getStack().getItem());
+            return true;
+        }
+
+        // Remote-order cargo must never be attracted back into the gateway that supplied it.
+        // Once it enters the requester inventory the TravelingItem metadata disappears, so the
+        // same physical item can be exported later after genuine local use or processing.
+        if (!item.isRemoteOrderDelivery()) {
+            BlockPos fallback = network.findFallbackSinkFor(item.getStack(), ctx.pos());
+            if (fallback != null) {
+                item.setDestination(fallback);
+                item.markFallbackSinkDelivery();
+                NetDbg.out("[NetworkRouter @ {}] Assigned fallback destination {} for {}",
+                        ctx.pos(), fallback, item.getStack().getItem());
+                return true;
             }
         }
 
+        return exclude == null && claimOrder(ctx, network, item, null);
+    }
+
+    private static boolean claimOrder(
+            PipeContext ctx, ILogisticsNetwork network, TravelingItem item, @Nullable BlockPos exclude) {
         StrayClaim claim = network.claimStrayDelivery(item.getStack(), ctx.pos(), exclude);
         if (claim == null) return false;
 

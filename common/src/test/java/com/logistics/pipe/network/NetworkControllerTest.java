@@ -930,4 +930,31 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
         assertTrue(capturedMissing.stream().anyMatch(v -> v.matches(new ItemStack(Items.OAK_LOG))),
                 "Missing item should be the root ingredient (oak log), got: " + capturedMissing);
     }
+    @Test
+    void testRequeueInTransit_returnsUnextractedAmountToOpenOrder() {
+        controller.registerSupply(PROVIDER1, Map.of(diamond(), 100L), 1);
+        UUID orderId = controller.placeOrder(diamond(), 100L, REQUESTER);
+
+        NetworkController.DispatchCommand cmd = controller.nextDispatchable();
+        assertNotNull(cmd);
+        controller.recordDispatched(orderId, 100L);
+        assertEquals(100L, controller.getInTransitAmount(orderId));
+        assertEquals(0L, controller.getAvailableAmount(diamond()));
+
+        assertEquals(40L, controller.requeueInTransitOrder(orderId, 40L));
+        assertEquals(60L, controller.getInTransitAmount(orderId));
+
+        // The provider's next scan republishes raw stock; the released reservation must not hide
+        // the requeued forty from that refresh.
+        controller.registerSupply(PROVIDER1, Map.of(diamond(), 100L), 1);
+        NetworkController.DispatchCommand reassignment = controller.nextDispatchable();
+        assertNotNull(reassignment);
+        assertEquals(40L, reassignment.amount());
+    }
+
+    @Test
+    void testRequeueInTransit_unknownOrderIsNoop() {
+        assertEquals(0L, controller.requeueInTransitOrder(UUID.randomUUID(), 64L));
+    }
+
 }

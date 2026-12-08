@@ -293,6 +293,35 @@ public class NetworkController implements PlanningView {
         orderedForRequester.remove(requester);
     }
 
+    /**
+     * Move an unextracted in-flight amount back to the open queue so another provider can fulfill it.
+     * Requester accounting is unchanged because the order is still owed; only the provider reservation
+     * is released. Returns the amount actually requeued.
+     */
+    public long requeueInTransitOrder(UUID orderId, long amount) {
+        Order tracked = inTransitOrders.get(orderId);
+        if (tracked == null || amount <= 0) return 0;
+
+        long requeued = Math.min(amount, tracked.amount());
+        Order released = releaseInTransit(orderId, requeued);
+        if (released == null) return 0;
+
+        Order queued = orderQueue.get(orderId);
+        if (queued == null) {
+            orderQueue.put(orderId, released);
+        } else {
+            orderQueue.put(orderId, new Order(
+                    queued.id(), queued.item(), queued.amount() + released.amount(),
+                    queued.requester(), queued.fulfillmentMode()));
+        }
+        reservationManager.releaseInFlight(orderId, tracked.item(), requeued);
+        orderUpdatedAt.put(orderId, System.currentTimeMillis());
+        NetDbg.out("Requeued unextracted dispatch: {} | {}x {} → {}",
+                orderId.toString().substring(0, 8), requeued,
+                tracked.item().toStack(1).getItem(), tracked.requester());
+        return requeued;
+    }
+
     // ===== Dispatch =====
 
     /**

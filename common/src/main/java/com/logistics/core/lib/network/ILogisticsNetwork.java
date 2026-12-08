@@ -115,6 +115,12 @@ public interface ILogisticsNetwork {
      */
     void cancelOrder(UUID orderId);
 
+    /**
+     * Move an unextracted in-flight amount back to the open order queue for reassignment.
+     * Returns the amount actually requeued.
+     */
+    default long requeueInTransitOrder(UUID orderId, long amount) { return 0; }
+
     /** Amount still in flight for {@code orderId}, or zero when unknown or merely queued. */
     long getInTransitAmount(UUID orderId);
 

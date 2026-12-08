@@ -56,8 +56,14 @@ public class ModuleItem extends Item {
     }
 
     public static CustomData customDataWithModuleState(ItemStack stack, CompoundTag moduleState) {
-        CompoundTag tag = moduleState.copy();
-        tag.remove(MODULE_ID_KEY);
+        CompoundTag tag = new CompoundTag();
+        Module module = stack.getItem() instanceof ModuleItem moduleItem ? moduleItem.createModule() : null;
+        for (String key : moduleState.getAllKeys()) {
+            if (isModuleIdentityKey(key)) continue;
+            if (module != null && module.isRuntimeStateKey(key)) continue;
+            var value = moduleState.get(key);
+            if (value != null) tag.put(key, value);
+        }
         tag.putString(MODULE_ID_KEY, ensureModuleId(stack));
         return CustomData.of(tag);
     }

@@ -382,6 +382,11 @@ public class ProcessModule implements MenuModule, TickingModule, RoutingModule, 
     }
 
     @Override
+    public boolean isRuntimeStateKey(String key) {
+        return QUEUE.equals(key) || TICKS_SCAN.equals(key) || TICKS_EXTRACT.equals(key);
+    }
+
+    @Override
     public void onDetach(PipeContext ctx) {
         cancelAllJobs(ctx);
         ILogisticsNetwork network = ctx.network();

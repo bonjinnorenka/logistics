@@ -77,6 +77,14 @@ public class ItemPipe extends Pipe {
         return getStaticModules();
     }
 
+    /** Run detach lifecycle for every module when the pipe block itself is removed. */
+    public void detachModules(PipeBlockEntity entity) {
+        PipeContext ctx = entity.createContext();
+        for (Module module : getModules(entity)) {
+            module.onDetach(ctx);
+        }
+    }
+
     /**
      * Dispatches polymorphically so chassis-pipe overrides are respected in all base-class methods.
      */

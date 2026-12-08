@@ -205,6 +205,11 @@ public class PipeNetwork implements ILogisticsNetwork {
     }
 
     @Override
+    public long requeueInTransitOrder(UUID orderId, long amount) {
+        return controller.requeueInTransitOrder(orderId, amount);
+    }
+
+    @Override
     public void registerCrafterSnapshot(BlockPos pos, CrafterSnapshot snapshot) {
         controller.registerCrafterSnapshot(pos, snapshot);
     }

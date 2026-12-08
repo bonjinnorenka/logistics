@@ -311,7 +311,56 @@ public class NetworkIntegrationGameTestBody {
                 return;
             }
 
-            context.succeedWhen(() -> context.assertContainerContains(sinkChestPos, Items.SPRUCE_LOG));
+            context.runAfterDelay(70, () -> {
+                try {
+                    ChestBlockEntity deliveredChest = (ChestBlockEntity) context.getBlockEntity(sinkChestPos);
+                    context.assertTrue(deliveredChest != null && deliveredChest.countItem(Items.SPRUCE_LOG) > 0,
+                            "Container should contain: " + Items.SPRUCE_LOG);
+                    context.succeed();
+                } catch (GameTestAssertException ignored) {
+                    PipeNetwork network = NetworkRegistry.getNetwork(context.getLevel(), context.absolutePos(entryPos));
+                    StringBuilder details = new StringBuilder();
+                    details.append("network=").append(network != null);
+                    if (network != null) {
+                        details.append(" sinkChoice=").append(network.findSinkFor(new ItemStack(Items.SPRUCE_LOG), context.absolutePos(entryPos)));
+                    }
+                    for (BlockPos pipePos : new BlockPos[] {entryPos, sinkPos}) {
+                        PipeBlockEntity pipe = (PipeBlockEntity) context.getBlockEntity(pipePos);
+                        details.append(" pipe").append(pipePos.getX()).append("=");
+                        if (pipe == null) {
+                            details.append("missing");
+                        } else {
+                            for (TravelingItem item : pipe.getTravelingItems()) {
+                                details.append('[').append(item.getStack().getCount()).append('x')
+                                        .append(" dir=").append(item.getDirection())
+                                        .append(" dest=").append(item.getDestination())
+                                        .append(" progress=").append(item.getProgress()).append(']');
+                            }
+                        }
+                    }
+                    AABB box = new AABB(context.absolutePos(entryPos)).inflate(4);
+                    long dropped = context.getLevel().getEntitiesOfClass(ItemEntity.class, box).stream()
+                            .filter(entity -> entity.getItem().is(Items.SPRUCE_LOG))
+                            .mapToInt(entity -> entity.getItem().getCount()).sum();
+                    details.append(" dropped=").append(dropped);
+                    ChestBlockEntity chest = (ChestBlockEntity) context.getBlockEntity(sinkChestPos);
+                    int chestCount = 0;
+                    if (chest != null) {
+                        for (int slot = 0; slot < chest.getContainerSize(); slot++) {
+                            ItemStack stack = chest.getItem(slot);
+                            if (stack.is(Items.SPRUCE_LOG)) chestCount += stack.getCount();
+                        }
+                    }
+                    details.append(" chest=").append(chestCount);
+                    PipeBlockEntity sinkPipe = (PipeBlockEntity) context.getBlockEntity(sinkPos);
+                    if (sinkPipe != null) {
+                        details.append(" sinkFace=").append(sink.unloadFace(sinkPipe.createContext()))
+                                .append(" eastType=").append(sinkPipe.getCachedConnectionType(Direction.EAST))
+                                .append(" westType=").append(sinkPipe.getCachedConnectionType(Direction.WEST));
+                    }
+                    context.fail("Ordered cargo did not reach the default sink: " + details);
+                }
+            });
         });
     }
 

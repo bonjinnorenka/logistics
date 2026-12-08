@@ -39,12 +39,23 @@ public class ChassisInventory implements Container {
         if (!(stack.getItem() instanceof ModuleItem moduleItem)) return;
         CustomData customData = stack.get(DataComponents.CUSTOM_DATA);
         PipeContext ctx = pipeEntity.createContext();
-        String stateKey = ChassisPipe.moduleStateKey(stack, moduleItem.createModule());
+        var module = moduleItem.createModule();
+        String stateKey = ChassisPipe.moduleStateKey(stack, module);
         CompoundTag state = ctx.moduleState(stateKey);
         if (customData == null) return;
         CompoundTag itemState = customData.copyTag();
+        boolean hasRuntimeState = false;
         for (String key : itemState.getAllKeys()) {
-            if (ModuleItem.isModuleIdentityKey(key)) continue;
+            if (module.isRuntimeStateKey(key)) {
+                hasRuntimeState = true;
+                break;
+            }
+        }
+        if (hasRuntimeState) {
+            module.onRuntimeStateImported(ctx.withModuleStateKey(module, stateKey), itemState);
+        }
+        for (String key : itemState.getAllKeys()) {
+            if (ModuleItem.isModuleIdentityKey(key) || module.isRuntimeStateKey(key)) continue;
             Tag value = itemState.get(key);
             if (value != null) state.put(key, value);
         }
@@ -180,6 +191,10 @@ public class ChassisInventory implements Container {
     public ItemStack removeItemNoUpdate(int slot) {
         if (slot < 0 || slot >= items.size()) return ItemStack.EMPTY;
         ItemStack existing = items.get(slot);
+        if (!existing.isEmpty() && pipeEntity != null) {
+            syncStateToItem(existing);
+            releaseModule(existing);
+        }
         items.set(slot, ItemStack.EMPTY);
         saveToEntity();
         return existing;

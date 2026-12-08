@@ -381,6 +381,9 @@ public class PipeBlockEntity extends BaseBlockEntity
         if (level == null || level.isClientSide()) {
             return;
         }
+        if (getBlockState().getBlock() instanceof PipeBlock pipeBlock) {
+            pipeBlock.getPipe().detachModules(this);
+        }
         for (TravelingItem item : travelingItems) {
             dropItem(level, pos, item);
         }
