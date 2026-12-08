@@ -14,20 +14,27 @@ import com.logistics.pipe.modules.RequesterModule;
 import com.logistics.pipe.modules.SinkModule;
 import com.logistics.pipe.network.NetworkRegistry;
 import com.logistics.pipe.network.PipeNetwork;
+import com.logistics.pipe.item.ModuleItem;
 import com.logistics.pipe.ui.ChassisInventory;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.gametest.framework.GameTestAssertException;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.component.CustomData;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.phys.AABB;
+
+import java.util.UUID;
 
 /**
  * Shared network-integration GameTest bodies (see {@code common/build.gradle}). The original
@@ -190,6 +197,121 @@ public class NetworkIntegrationGameTestBody {
             }
 
             context.succeedWhen(() -> context.assertContainerContains(chestPos, Items.IRON_INGOT));
+        });
+    }
+
+    /**
+     * Regression test for the ghost-delivery lifecycle: a provider module carrying a persisted
+     * dispatch queue must not resume physical extraction when neither the queued requester nor the
+     * delivery order exists in the current network. Such a queue can be carried on a removed chassis
+     * module and copied back into the chassis when the module is reinserted.
+     */
+    public static void testReinsertedProviderDoesNotDrainOrphanedDispatchQueue(GameTestHelper context) {
+        BlockPos sourceChestPos = new BlockPos(0, 1, 0);
+        BlockPos chassisPos = new BlockPos(1, 1, 0);
+
+        context.setBlock(sourceChestPos, Blocks.CHEST);
+        context.setBlock(chassisPos, LogisticsPipe.BLOCK.CHASSIS_LOGISTICS_PIPE_MK2);
+        placeChargedPowerJunction(context, chassisPos.above());
+
+        ChestBlockEntity sourceChest = (ChestBlockEntity) context.getBlockEntity(sourceChestPos);
+        if (sourceChest == null) {
+            context.fail("Expected source chest block entity");
+            return;
+        }
+        sourceChest.setItem(0, new ItemStack(Items.SPRUCE_LOG, 64));
+
+        PipeBlockEntity chassis = (PipeBlockEntity) context.getBlockEntity(chassisPos);
+        if (chassis == null) {
+            context.fail("Chassis pipe should have a block entity");
+            return;
+        }
+
+        ItemStack module = new ItemStack(LogisticsPipe.ITEM.PROVIDER_MODULE_MKII);
+        CompoundTag moduleState = new CompoundTag();
+        moduleState.putString(ModuleItem.MODULE_ID_KEY, UUID.randomUUID().toString());
+
+        BlockPos missingRequester = context.absolutePos(new BlockPos(5, 1, 0));
+        CompoundTag queueEntry = new CompoundTag();
+        queueEntry.putString("item", "minecraft:spruce_log");
+        queueEntry.putLong("amount", 64L);
+        queueEntry.putIntArray("requester", new int[] {
+                missingRequester.getX(), missingRequester.getY(), missingRequester.getZ()});
+        queueEntry.putString("delivery_id", UUID.randomUUID().toString());
+        ListTag queue = new ListTag();
+        queue.add(queueEntry);
+        moduleState.put("dispatch_queue", queue);
+        module.set(DataComponents.CUSTOM_DATA, CustomData.of(moduleState));
+
+        new ChassisInventory(chassis).setItem(0, module);
+
+        context.runAfterDelay(30, () -> {
+            ChestBlockEntity chest = (ChestBlockEntity) context.getBlockEntity(sourceChestPos);
+            long remaining = 0;
+            if (chest != null) {
+                for (int slot = 0; slot < chest.getContainerSize(); slot++) {
+                    ItemStack stack = chest.getItem(slot);
+                    if (stack.is(Items.SPRUCE_LOG)) remaining += stack.getCount();
+                }
+            }
+            if (remaining != 64) {
+                context.fail("Orphaned provider dispatch queue extracted " + (64 - remaining)
+                        + " spruce logs even though its requester and order do not exist");
+                return;
+            }
+            context.succeed();
+        });
+    }
+
+    /**
+     * Ordered cargo whose original destination disappeared should fall back to a default-route
+     * sink instead of being dropped. Ordered cargo is minted with a requester destination, so it
+     * has never gone through the fresh-item sink lookup that the current re-homing logic assumes.
+     */
+    public static void testUnreachableOrderedCargoFallsBackToDefaultSink(GameTestHelper context) {
+        BlockPos entryPos = new BlockPos(0, 1, 0);
+        BlockPos sinkPos = new BlockPos(1, 1, 0);
+        BlockPos sinkChestPos = new BlockPos(2, 1, 0);
+
+        context.setBlock(sinkChestPos, Blocks.CHEST);
+        context.setBlock(sinkPos, LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+        context.setBlock(entryPos, LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE);
+        placeChargedPowerJunction(context, entryPos.above());
+
+        PipeBlockEntity sinkEntity = (PipeBlockEntity) context.getBlockEntity(sinkPos);
+        if (sinkEntity == null) {
+            context.fail("Sink pipe should have a block entity");
+            return;
+        }
+        if (!(sinkEntity.getBlockState().getBlock() instanceof PipeBlock sinkBlock)
+                || sinkBlock.getPipe() == null) {
+            context.fail("Sink pipe is not a logistics pipe");
+            return;
+        }
+        SinkModule sink = sinkBlock.getPipe().getModule(SinkModule.class, sinkEntity);
+        if (sink == null) {
+            context.fail("SinkModule missing from sink pipe");
+            return;
+        }
+        sink.setDefaultRoute(sinkEntity.createContext(), true);
+
+        context.runAfterDelay(25, () -> {
+            PipeBlockEntity entryPipe = (PipeBlockEntity) context.getBlockEntity(entryPos);
+            if (entryPipe == null) {
+                context.fail("Entry pipe should have a block entity");
+                return;
+            }
+
+            BlockPos missingDestination = context.absolutePos(new BlockPos(6, 1, 0));
+            TravelingItem cargo = new TravelingItem(
+                    new ItemStack(Items.SPRUCE_LOG, 16), Direction.WEST, 0.5f, missingDestination);
+            cargo.setDeliveryId(UUID.randomUUID());
+            if (!entryPipe.forceAddItem(cargo, Direction.WEST)) {
+                context.fail("Entry pipe should accept the injected cargo");
+                return;
+            }
+
+            context.succeedWhen(() -> context.assertContainerContains(sinkChestPos, Items.SPRUCE_LOG));
         });
     }
 

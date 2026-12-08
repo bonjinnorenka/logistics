@@ -63,6 +63,18 @@ public final class NetworkIntegrationGameTestRegistration {
         NetworkIntegrationGameTestBody.testBasicSinkDeliveresToAdjacentChest(context);
     }
 
+    /** A reinserted provider module must not drain a queue whose requester and order are gone. */
+    @GameTest(template = "empty", batch = "networkintegration", timeoutTicks = 60)
+    public static void testReinsertedProviderDoesNotDrainOrphanedDispatchQueue(GameTestHelper context) {
+        NetworkIntegrationGameTestBody.testReinsertedProviderDoesNotDrainOrphanedDispatchQueue(context);
+    }
+
+    /** Ordered cargo whose destination disappeared should re-home to a default-route sink. */
+    @GameTest(template = "empty", batch = "networkintegration", timeoutTicks = 100)
+    public static void testUnreachableOrderedCargoFallsBackToDefaultSink(GameTestHelper context) {
+        NetworkIntegrationGameTestBody.testUnreachableOrderedCargoFallsBackToDefaultSink(context);
+    }
+
     /**
     * Verifies that the logistics network can be split and re-formed.
     *
