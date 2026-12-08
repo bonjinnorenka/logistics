@@ -19,6 +19,7 @@ import com.logistics.pipe.ItemPipe;
 import com.logistics.core.lib.pipe.PipeContext;
 import com.logistics.pipe.block.PipeBlock;
 import com.logistics.pipe.data.PipeDataComponents.WeatheringState;
+import com.logistics.pipe.modules.ProviderModule;
 import com.logistics.pipe.modules.WeatheringModule;
 import com.logistics.pipe.item.ModuleItem;
 import com.logistics.pipe.network.NetworkRegistry;
@@ -222,6 +223,71 @@ public class PipeBlockEntity extends BaseBlockEntity
     @Override
     public List<TravelingItem> getTravelingItems() {
         return travelingItems;
+    }
+
+    /**
+     * Client sync view of this block entity. Provider dispatch queues are server runtime state and
+     * can be orders of magnitude larger than render state, so they are persisted to disk but never
+     * sent in either initial chunk tags or live block-entity update packets.
+     */
+    @Override
+    public CompoundTag getUpdateTag(HolderLookup.Provider registries) {
+        return filterProviderDispatchQueuesForSync(super.getUpdateTag(registries));
+    }
+
+    /** Returns {@code tag}, or a copy with provider dispatch queues removed when they are present. */
+    static CompoundTag filterProviderDispatchQueuesForSync(CompoundTag tag) {
+        Tag logisticsTag = tag.get(DATA_KEY);
+        if (!(logisticsTag instanceof CompoundTag logisticsData)) return tag;
+        Tag moduleStatesTag = logisticsData.get("ModuleState");
+        if (!(moduleStatesTag instanceof CompoundTag moduleStates)) return tag;
+        if (!hasProviderDispatchQueue(moduleStates)) return tag;
+
+        CompoundTag filteredTag = shallowCopy(tag);
+        CompoundTag filteredLogisticsData = shallowCopy(logisticsData);
+        CompoundTag filteredModuleStates = new CompoundTag();
+        for (String key : moduleStates.getAllKeys()) {
+            Tag value = moduleStates.get(key);
+            if (isProviderModuleStateKey(key) && value instanceof CompoundTag providerState
+                    && providerState.contains(ProviderModule.DISPATCH_QUEUE)) {
+                CompoundTag filteredProviderState = new CompoundTag();
+                for (String providerKey : providerState.getAllKeys()) {
+                    if (ProviderModule.DISPATCH_QUEUE.equals(providerKey)) continue;
+                    Tag providerValue = providerState.get(providerKey);
+                    if (providerValue != null) filteredProviderState.put(providerKey, providerValue);
+                }
+                filteredModuleStates.put(key, filteredProviderState);
+            } else if (value != null) {
+                filteredModuleStates.put(key, value);
+            }
+        }
+        filteredLogisticsData.put("ModuleState", filteredModuleStates);
+        filteredTag.put(DATA_KEY, filteredLogisticsData);
+        return filteredTag;
+    }
+
+    private static boolean hasProviderDispatchQueue(CompoundTag moduleStates) {
+        for (String key : moduleStates.getAllKeys()) {
+            Tag value = moduleStates.get(key);
+            if (isProviderModuleStateKey(key) && value instanceof CompoundTag providerState
+                    && providerState.contains(ProviderModule.DISPATCH_QUEUE)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isProviderModuleStateKey(String key) {
+        return "providermodule".equals(key) || key.endsWith(".providermodule");
+    }
+
+    private static CompoundTag shallowCopy(CompoundTag source) {
+        CompoundTag copy = new CompoundTag();
+        for (String key : source.getAllKeys()) {
+            Tag value = source.get(key);
+            if (value != null) copy.put(key, value);
+        }
+        return copy;
     }
 
     @Override
