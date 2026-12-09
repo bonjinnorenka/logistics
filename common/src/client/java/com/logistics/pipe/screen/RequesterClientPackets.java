@@ -1,6 +1,7 @@
 package com.logistics.pipe.screen;
 
 import com.logistics.pipe.network.packet.CraftPreviewResultPacket;
+import com.logistics.pipe.network.packet.MaxAmountResultPacket;
 import com.logistics.pipe.network.packet.RequesterOrderResultPacket;
 import com.logistics.pipe.network.packet.SyncOrderMonitorPacket;
 import com.logistics.pipe.network.packet.SyncRequesterInventoryPacket;
@@ -24,5 +25,9 @@ public final class RequesterClientPackets {
 
     public static void handlePreviewResult(CraftPreviewResultPacket packet) {
         if (Minecraft.getInstance().screen instanceof RequesterScreen screen) screen.handlePreview(packet);
+    }
+
+    public static void handleMaxAmountResult(MaxAmountResultPacket packet) {
+        if (Minecraft.getInstance().screen instanceof RequesterScreen screen) screen.handleMaxAmount(packet);
     }
 }

@@ -6,6 +6,7 @@ import com.google.gson.JsonParser;
 import com.mojang.serialization.JsonOps;
 import com.google.gson.GsonBuilder;
 import com.google.gson.reflect.TypeToken;
+import com.logistics.pipe.requester.RequesterAmounts;
 import com.logistics.pipe.requester.RequesterItemIdentity;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -75,7 +76,7 @@ public final class RequesterClientData {
 
     public void toggleFavorite(ItemStack item, RequesterItemIdentity id, int amount) {
         if (favoriteAmounts.remove(id) == null) {
-            favoriteAmounts.put(id, Math.max(1, Math.min(576, amount)));
+            favoriteAmounts.put(id, RequesterAmounts.clamp(amount));
             keys.put(id, item.copy());
         }
         save();
@@ -126,7 +127,7 @@ public final class RequesterClientData {
         for (Map.Entry<RequesterItemIdentity, Long> entry : totals.entrySet()) {
             long remaining = entry.getValue();
             while (remaining > 0) {
-                int amount = (int) Math.min(576, remaining);
+                int amount = (int) Math.min(RequesterAmounts.maxRequest(), remaining);
                 result.add(new CartLine(items.get(entry.getKey()).copy(), amount));
                 remaining -= amount;
             }
