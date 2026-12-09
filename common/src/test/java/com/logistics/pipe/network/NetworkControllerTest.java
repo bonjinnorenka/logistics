@@ -751,6 +751,23 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
         assertEquals(3L, next.amount());
     }
 
+    @Test
+    void nextDispatchable_laterExternalCraftOrderDoesNotBlockFifoProgress() {
+        NetworkController controller = new NetworkController(pipeLine()::hopDistance);
+        controller.registerSupply(CRAFTER_POS, Map.of(diamond(), 0L), 5);
+        controller.registerSupply(PROVIDER1, Map.of(emerald(), 5L), 1);
+        controller.registerProviderCheck(CRAFTER_POS, (amount, checker) ->
+                checker.check(new ItemStack(Items.EMERALD), amount));
+
+        UUID firstOrder = controller.placeOrder(diamond(), 5L, ORDER_SOURCE);
+        controller.placeOrder(diamond(), 5L, REQUESTER2);
+
+        NetworkController.DispatchCommand first = controller.nextDispatchable();
+        assertNotNull(first, "a later uncommitted external order must not starve the earlier FIFO order");
+        assertEquals(firstOrder, first.orderId());
+        assertEquals(5L, first.amount());
+    }
+
     // ===== merge =====
 
     @Test

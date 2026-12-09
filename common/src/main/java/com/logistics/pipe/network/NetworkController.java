@@ -469,10 +469,10 @@ public class NetworkController implements PlanningView {
                 cancelAndNotify(orderIt, order, List.of(order.item()));
                 return null;
             }
-            // Exclude the output order being dispatched, but keep ingredient orders already
-            // committed by earlier partial craft dispatches. Without those claims a second
-            // crafter can be assigned output whose shared ingredients were already ordered.
-            Map<IItemKey, Long> dispatchClaims = claimsAfterQueuedOrders(order.id());
+            // Exclude the output order being dispatched, but keep prior orders and ingredient
+            // orders already committed by earlier partial craft dispatches. Without those claims a
+            // second crafter can be assigned output whose shared ingredients were already ordered.
+            Map<IItemKey, Long> dispatchClaims = claimsForDispatch(order);
             Probe probe = probeProvider(check, order.item(), order.amount(), dispatchClaims, Set.of());
             long dispatchAmount = order.amount();
             if (!probe.missing().isEmpty()) {
@@ -784,6 +784,26 @@ public class NetworkController implements PlanningView {
             // ingredients that the earlier order will consume, so a shared raw material cannot be
             // sold twice to two independent manual orders.
             collectMissing(order.item(), order.amount(), claimed, new HashSet<>());
+        }
+        return claimed;
+    }
+
+    /**
+     * Claims visible to one dispatch decision. Later external orders must not block FIFO progress,
+     * while orders addressed to dynamic providers are already-committed craft ingredients and
+     * constrain every sibling craft even though they are queued behind the parent output order.
+     */
+    private Map<IItemKey, Long> claimsForDispatch(Order currentOrder) {
+        Map<IItemKey, Long> claimed = new HashMap<>();
+        boolean beforeCurrent = true;
+        for (Order order : orderQueue.values()) {
+            if (order.id().equals(currentOrder.id())) {
+                beforeCurrent = false;
+                continue;
+            }
+            if (beforeCurrent || providerChecks.containsKey(order.requester())) {
+                collectMissing(order.item(), order.amount(), claimed, new HashSet<>());
+            }
         }
         return claimed;
     }
