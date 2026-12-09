@@ -725,6 +725,32 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
         assertEquals(10L, cmd.amount());
     }
 
+    @Test
+    void nextDispatchable_dynamicProviderDeductsAlreadyCommittedIngredientOrders() {
+        NetworkController controller = new NetworkController(pipeLine()::hopDistance);
+        controller.registerSupply(CRAFTER_POS, Map.of(diamond(), 0L), 5);
+        controller.registerSupply(CRAFTER_POS2, Map.of(diamond(), 0L), 5);
+        controller.registerSupply(PROVIDER1, Map.of(emerald(), 10L), 1);
+        controller.registerProviderCheck(CRAFTER_POS, (amount, checker) ->
+                checker.check(new ItemStack(Items.EMERALD), amount));
+        controller.registerProviderCheck(CRAFTER_POS2, (amount, checker) ->
+                checker.check(new ItemStack(Items.EMERALD), amount));
+
+        UUID orderId = controller.placeOrder(diamond(), 8L, ORDER_SOURCE);
+        NetworkController.DispatchCommand first = controller.nextDispatchable();
+        assertNotNull(first);
+        assertEquals(8L, first.amount());
+        controller.recordDispatched(orderId, 4L);
+
+        // Models ingredients already ordered by earlier craft queue entries. The remaining four
+        // outputs may only use the three emeralds not committed to those entries.
+        controller.placeOrder(emerald(), 7L, CRAFTER_POS);
+        NetworkController.DispatchCommand next = controller.nextDispatchable();
+        assertNotNull(next);
+        assertEquals(orderId, next.orderId());
+        assertEquals(3L, next.amount());
+    }
+
     // ===== merge =====
 
     @Test

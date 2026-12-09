@@ -469,7 +469,11 @@ public class NetworkController implements PlanningView {
                 cancelAndNotify(orderIt, order, List.of(order.item()));
                 return null;
             }
-            Probe probe = probeProvider(check, order.item(), order.amount(), Map.of(), Set.of());
+            // Exclude the output order being dispatched, but keep ingredient orders already
+            // committed by earlier partial craft dispatches. Without those claims a second
+            // crafter can be assigned output whose shared ingredients were already ordered.
+            Map<IItemKey, Long> dispatchClaims = claimsAfterQueuedOrders(order.id());
+            Probe probe = probeProvider(check, order.item(), order.amount(), dispatchClaims, Set.of());
             long dispatchAmount = order.amount();
             if (!probe.missing().isEmpty()) {
                 List<IItemKey> globallyMissing = getMissingIngredients(order.item(), order.amount());
@@ -477,7 +481,7 @@ public class NetworkController implements PlanningView {
                     cancelAndNotify(orderIt, order, globallyMissing);
                     return null;
                 }
-                dispatchAmount = maxProviderAmount(check, order.item(), order.amount(), Map.of(), Set.of());
+                dispatchAmount = maxProviderAmount(check, order.item(), order.amount(), dispatchClaims, Set.of());
                 if (dispatchAmount <= 0) return null; // another dynamic provider may cover the first slice
             }
             return new DispatchCommand(
@@ -768,8 +772,13 @@ public class NetworkController implements PlanningView {
     }
 
     private Map<IItemKey, Long> claimsAfterQueuedOrders() {
+        return claimsAfterQueuedOrders(null);
+    }
+
+    private Map<IItemKey, Long> claimsAfterQueuedOrders(@Nullable UUID excludedOrderId) {
         Map<IItemKey, Long> claimed = new HashMap<>();
         for (Order order : orderQueue.values()) {
+            if (order.id().equals(excludedOrderId)) continue;
             // Simulate each queued order in FIFO order rather than claiming its target directly.
             // This distinguishes stock fulfillment from craft fulfillment and also claims the
             // ingredients that the earlier order will consume, so a shared raw material cannot be
