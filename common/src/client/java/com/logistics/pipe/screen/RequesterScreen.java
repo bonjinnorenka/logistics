@@ -35,7 +35,7 @@ import java.util.Random;
 public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHandler> {
     private enum Mode { BROWSE, CART, ORDERS, PREVIEW, PRESETS, HISTORY }
 
-    private static final int CELL = 20;
+    private static final int CELL = RequesterLayout.CELL;
     private final Random random = new Random();
     private EditBox searchBox;
     private EditBox amountBox;
@@ -75,9 +75,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
     private ItemStack previewTarget = ItemStack.EMPTY;
     private int previewAmount;
     private boolean popupOpen;
-    private int contentBottom;
-    private int centerInfoX;
-    private int centerInfoWidth;
+    private RequesterLayout.Metrics layout;
 
     public RequesterScreen(RequesterScreenHandler handler, Inventory inventory, Component title) {
         super(handler, inventory, title);
@@ -85,8 +83,9 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
 
     @Override
     protected void init() {
-        imageWidth = Math.min(width - 12, 432);
-        imageHeight = Math.min(height - 12, 346);
+        layout = RequesterLayout.compute(width, height, popupOpen);
+        imageWidth = layout.imageWidth;
+        imageHeight = layout.imageHeight;
         super.init();
         rebuildLayout();
     }
@@ -103,24 +102,25 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         // The Browse layout intentionally follows the old Logistics Pipes requester: title and
         // paging at the top, a large item grid, search directly beneath it, then three columns
         // of filter/content, sort/amount, and selected-item/request controls.
-        listX = x + 16;
-        listY = y + 38;
-        cols = Math.max(2, (imageWidth - 32) / CELL);
-        int bottomHeight = 112;
-        rows = Math.min(8, Math.max(1, (imageHeight - 38 - 24 - bottomHeight - 12) / CELL));
-        contentBottom = listY + rows * CELL;
+        listX = x + layout.listX;
+        listY = y + layout.listY;
+        cols = layout.cols;
+        rows = layout.rows;
 
+        RequesterLayout.Rect previousPage = layout.control(RequesterLayout.Control.PAGE_PREVIOUS);
         addRenderableWidget(Button.builder(Component.literal("<"), b -> page(-1))
-                .bounds(x + imageWidth - 128, y + 7, 18, 16).build());
+                .bounds(x + previousPage.x(), y + previousPage.y(), previousPage.width(), previousPage.height()).build());
+        RequesterLayout.Rect nextPage = layout.control(RequesterLayout.Control.PAGE_NEXT);
         addRenderableWidget(Button.builder(Component.literal(">"), b -> page(1))
-                .bounds(x + imageWidth - 28, y + 7, 18, 16).build());
+                .bounds(x + nextPage.x(), y + nextPage.y(), nextPage.width(), nextPage.height()).build());
         if (mode != Mode.BROWSE) {
+            RequesterLayout.Rect back = layout.control(RequesterLayout.Control.BACK);
             addRenderableWidget(Button.builder(Component.literal("←"), b -> setMode(Mode.BROWSE))
-                    .bounds(x + 8, y + 7, 20, 16).build());
+                    .bounds(x + back.x(), y + back.y(), back.width(), back.height()).build());
         }
 
-        int searchY = contentBottom + 4;
-        searchBox = new EditBox(font, listX, searchY, imageWidth - 32, 18,
+        RequesterLayout.Rect search = layout.control(RequesterLayout.Control.SEARCH);
+        searchBox = new EditBox(font, x + search.x(), y + search.y(), search.width(), search.height(),
                 Component.translatable("gui.logistics.requester.search"));
         searchBox.setMaxLength(80);
         searchBox.setValue(previousSearch);
@@ -129,85 +129,104 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         searchBox.setResponder(value -> refreshVisible(false));
         addRenderableWidget(searchBox);
 
-        int bottomY = searchY + 24;
-        int leftX = x + 12;
-        int leftWidth = 82;
-        popupOpen = popupOpen && imageWidth >= 330;
+        RequesterLayout.Rect more = controlRect(RequesterLayout.Control.MORE);
         addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.more"), b -> { popupOpen = !popupOpen; init(minecraft, width, height); })
-                .bounds(leftX, bottomY, leftWidth, 16).build());
+                .bounds(more.x(), more.y(), more.width(), more.height()).build());
+        RequesterLayout.Rect filterRect = controlRect(RequesterLayout.Control.FILTER);
         addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.filter." + filter.name().toLowerCase(Locale.ROOT)),
-                        b -> cycleFilter()).bounds(leftX, bottomY + 22, leftWidth, 16).build());
-        addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.content"), b -> previewSelected())
-                .bounds(leftX, bottomY + 44, leftWidth, 16).build());
+                        b -> cycleFilter()).bounds(filterRect.x(), filterRect.y(), filterRect.width(), filterRect.height()).build());
+        RequesterLayout.Rect content = controlRect(RequesterLayout.Control.CONTENT);
+        addRenderableWidget(Button.builder(Component.translatable(layout.style == RequesterLayout.Style.SPACIOUS
+                        ? "gui.logistics.requester.content" : "gui.logistics.requester.content_compact"), b -> previewSelected())
+                .bounds(content.x(), content.y(), content.width(), content.height()).build());
+        RequesterLayout.Rect refresh = controlRect(RequesterLayout.Control.REFRESH);
         addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.refresh"),
-                b -> refresh()).bounds(leftX, bottomY + 66, leftWidth, 16).build());
+                b -> refresh()).bounds(refresh.x(), refresh.y(), refresh.width(), refresh.height()).build());
 
-        int rightWidth = 116;
-        int rightX = x + imageWidth - rightWidth - 12;
-        int centerWidth = 150;
-        int centerX = x + Math.max(102, (imageWidth - centerWidth) / 2);
-        centerX = Math.min(centerX, rightX - centerWidth - 6);
-        centerX = Math.max(x + 100, centerX);
-        centerInfoX = centerX - x + 25;
-        centerInfoWidth = Math.max(40, rightX - (centerX + 25) - 8);
-
+        RequesterLayout.Rect sortRect = controlRect(RequesterLayout.Control.SORT);
         addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.sort." + sort.name().toLowerCase(Locale.ROOT)),
-                        b -> cycleSort()).bounds(centerX + 25, bottomY + 25, 66, 15).build());
+                        b -> cycleSort()).bounds(sortRect.x(), sortRect.y(), sortRect.width(), sortRect.height()).build());
+        RequesterLayout.Rect direction = controlRect(RequesterLayout.Control.SORT_DIRECTION);
         addRenderableWidget(Button.builder(Component.literal(ascending ? "↑" : "↓"), b -> { ascending = !ascending; init(minecraft, width, height); })
                 .tooltip(Tooltip.create(Component.translatable("gui.logistics.requester.sort_direction_tooltip")))
-                .bounds(centerX + 95, bottomY + 25, 20, 15).build());
+                .bounds(direction.x(), direction.y(), direction.width(), direction.height()).build());
 
-        int amountY = bottomY + 47;
-        addStepButton(centerX, amountY, "--", -64, 20);
-        addStepButton(centerX + 22, amountY, "-", -1, 18);
-        amountBox = new EditBox(font, centerX + 42, amountY, 42, 16,
+        addStepButton(RequesterLayout.Control.AMOUNT_MINUS_LARGE, "--", -64);
+        addStepButton(RequesterLayout.Control.AMOUNT_MINUS, "-", -1);
+        RequesterLayout.Rect amount = controlRect(RequesterLayout.Control.AMOUNT_BOX);
+        amountBox = new EditBox(font, amount.x(), amount.y(), amount.width(), amount.height(),
                 Component.translatable("gui.logistics.requester.amount"));
         amountBox.setMaxLength(3);
         amountBox.setFilter(value -> value.chars().allMatch(Character::isDigit));
         amountBox.setValue(previousAmount);
         addRenderableWidget(amountBox);
-        addStepButton(centerX + 86, amountY, "+", 1, 18);
-        addStepButton(centerX + 106, amountY, "++", 10, 20);
-        addStepButton(centerX + 128, amountY, "+++", 64, 22);
+        addStepButton(RequesterLayout.Control.AMOUNT_PLUS, "+", 1);
+        addStepButton(RequesterLayout.Control.AMOUNT_PLUS_SMALL, "++", 10);
+        addStepButton(RequesterLayout.Control.AMOUNT_PLUS_LARGE, "+++", 64);
 
-        int quickY = amountY + 20;
-        addRenderableWidget(Button.builder(Component.literal("1"), b -> quick(1)).bounds(centerX, quickY, 18, 16).build());
-        addRenderableWidget(Button.builder(Component.literal("64"), b -> quick(64)).bounds(centerX + 20, quickY, 24, 16).build());
-        addRenderableWidget(Button.builder(Component.literal("256"), b -> quick(256)).bounds(centerX + 46, quickY, 30, 16).build());
-        addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.amount_max"), b -> quick(576)).bounds(centerX + 78, quickY, 26, 16).build());
+        addControlButton(RequesterLayout.Control.QUICK_ONE, Component.literal("1"), b -> quick(1));
+        addControlButton(RequesterLayout.Control.QUICK_STACK, Component.literal("64"), b -> quick(64));
+        addControlButton(RequesterLayout.Control.QUICK_LARGE_STACK, Component.literal("256"), b -> quick(256));
+        addControlButton(RequesterLayout.Control.QUICK_MAX,
+                Component.translatable("gui.logistics.requester.amount_max"), b -> quick(576));
+        RequesterLayout.Rect stack = controlRect(RequesterLayout.Control.STACK_MODE);
         addRenderableWidget(Button.builder(Component.literal(stackMode ? "st" : "it"),
                 b -> { stackMode = !stackMode; init(minecraft, width, height); })
                 .tooltip(Tooltip.create(Component.translatable(stackMode
                         ? "gui.logistics.requester.stack_mode_tooltip" : "gui.logistics.requester.item_mode_tooltip")))
-                .bounds(centerX + 106, quickY, 28, 16).build());
+                .bounds(stack.x(), stack.y(), stack.width(), stack.height()).build());
 
-        addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.presets_button"), b -> setMode(Mode.PRESETS))
-                .bounds(rightX + 8, bottomY, rightWidth - 16, 16).build());
+        addControlButton(RequesterLayout.Control.PRESETS,
+                Component.translatable("gui.logistics.requester.presets_button"), b -> setMode(Mode.PRESETS));
+        RequesterLayout.Rect request = controlRect(RequesterLayout.Control.REQUEST);
         requestButton = addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.request"),
-                b -> requestSelected()).bounds(rightX, bottomY + 62, rightWidth, 22).build());
+                b -> requestSelected()).bounds(request.x(), request.y(), request.width(), request.height()).build());
 
         if (popupOpen) {
-            int px = leftX;
-            int py = bottomY + 88;
-            addRenderableWidget(Button.builder(Component.literal("+"), b -> addCart()).bounds(px, py, 20, 16).build());
-            addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.mode.cart"), b -> setMode(Mode.CART)).bounds(px + 22, py, 34, 16).build());
-            addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.mode.orders"), b -> setMode(Mode.ORDERS)).bounds(px + 58, py, 42, 16).build());
-            addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.mode.history"), b -> setMode(Mode.HISTORY)).bounds(px + 102, py, 44, 16).build());
-            addRenderableWidget(Button.builder(Component.literal("★"), b -> favorite()).bounds(px + 148, py, 20, 16).build());
-            presetNameBox = new EditBox(font, px + 170, py, 58, 16,
+            addControlButton(RequesterLayout.Control.POPUP_ADD_CART, Component.literal("+"), b -> addCart());
+            addControlButton(RequesterLayout.Control.POPUP_CART,
+                    Component.translatable("gui.logistics.requester.mode.cart"), b -> setMode(Mode.CART));
+            addControlButton(RequesterLayout.Control.POPUP_ORDERS,
+                    Component.translatable("gui.logistics.requester.mode.orders"), b -> setMode(Mode.ORDERS));
+            addControlButton(RequesterLayout.Control.POPUP_HISTORY,
+                    Component.translatable("gui.logistics.requester.mode.history"), b -> setMode(Mode.HISTORY));
+            addControlButton(RequesterLayout.Control.POPUP_FAVORITE, Component.literal("★"), b -> favorite());
+            RequesterLayout.Rect presetName = controlRect(RequesterLayout.Control.POPUP_PRESET_NAME);
+            presetNameBox = new EditBox(font, presetName.x(), presetName.y(), presetName.width(), presetName.height(),
                     Component.translatable("gui.logistics.requester.save_preset"));
             presetNameBox.setMaxLength(24);
             presetNameBox.setValue(previousPresetName);
             addRenderableWidget(presetNameBox);
-            addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.submit_cart"), b -> submitCart()).bounds(px + 230, py, 46, 16).build());
-            addRenderableWidget(Button.builder(Component.translatable("gui.logistics.requester.save"), b -> savePreset()).bounds(px + 278, py, 34, 16).build());
+            addControlButton(RequesterLayout.Control.POPUP_SUBMIT_CART,
+                    Component.translatable(layout.style == RequesterLayout.Style.SPACIOUS
+                            ? "gui.logistics.requester.submit_cart" : "gui.logistics.requester.submit_cart_compact"), b -> submitCart());
+            addControlButton(RequesterLayout.Control.POPUP_SAVE,
+                    Component.translatable("gui.logistics.requester.save"), b -> savePreset());
         }
         refreshVisible(false);
     }
 
+    private RequesterLayout.Rect controlRect(RequesterLayout.Control control) {
+        return absoluteRect(layout.control(control));
+    }
+
+    private RequesterLayout.Rect absoluteRect(RequesterLayout.Rect rect) {
+        return new RequesterLayout.Rect(leftPos + rect.x(), topPos + rect.y(), rect.width(), rect.height());
+    }
+
+    private void addControlButton(RequesterLayout.Control control, Component label, Button.OnPress onPress) {
+        RequesterLayout.Rect rect = controlRect(control);
+        addRenderableWidget(Button.builder(label, onPress).bounds(rect.x(), rect.y(), rect.width(), rect.height()).build());
+    }
+
     private void page(int direction) {
         scrollRow = Mth.clamp(scrollRow + direction * rows, 0,
-                Math.max(0, (visible.size() + cols - 1) / cols - rows));
+                RequesterLayout.maxScrollRows(visible.size(), cols, rows));
+    }
+
+    private void addStepButton(RequesterLayout.Control control, String label, int delta) {
+        RequesterLayout.Rect rect = controlRect(control);
+        addStepButton(rect.x(), rect.y(), label, delta, rect.width());
     }
 
     private void addStepButton(int x, int y, String label, int delta, int width) {
@@ -248,14 +267,18 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         RequesterClientData data = RequesterClientData.get();
         String query = searchBox == null ? "" : searchBox.getValue();
         String signature = query + '\u0001' + filter + '\u0001' + sort + '\u0001' + ascending
+                + '\u0001' + cols + '\u0001' + rows
                 + '\u0001' + getMenu().syncState().revision() + '\u0001' + data.mutationVersion();
-        if (!resetScroll && signature.equals(browserSignature)) return;
+        if (!resetScroll && signature.equals(browserSignature)) {
+            updateRequestButton();
+            return;
+        }
         browserSignature = signature;
         visible.clear();
         visible.addAll(RequesterItemBrowser.apply(getMenu().syncState().entries(), query,
                 filter, sort, ascending, data.favoriteAmounts().keySet(), data.recents(), data.frequencies()));
         if (resetScroll) scrollRow = 0;
-        int maxScroll = Math.max(0, (visible.size() + cols - 1) / cols - rows);
+        int maxScroll = RequesterLayout.maxScrollRows(visible.size(), cols, rows);
         scrollRow = Mth.clamp(scrollRow, 0, maxScroll);
         if (selected != null && visible.stream().noneMatch(e -> e.identity().equals(selected))) {
             if (getMenu().syncState().get(selected) == null) {
@@ -271,11 +294,12 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
     }
 
     private void requestSelected() {
-        if (selected == null || orderInFlight) return;
+        if (selected == null || orderInFlight || mode != Mode.BROWSE) return;
         orderInFlight = true;
         orderNonce = sessionSeed + random.nextLong();
         orderSentAt = System.currentTimeMillis();
         ClientNetworking.send(new RequestItemPacket(getMenu().getPipePos(), selectedStack, amount(), getMenu().containerId, orderNonce));
+        updateRequestButton();
     }
 
     private void previewSelected() {
@@ -338,9 +362,10 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         }
         if (mode == Mode.BROWSE) {
             scrollRow = Mth.clamp(scrollRow - (int) verticalAmount, 0,
-                    Math.max(0, (visible.size() + cols - 1) / cols - rows));
+                    RequesterLayout.maxScrollRows(visible.size(), cols, rows));
         } else {
-            rowScroll = Math.max(0, rowScroll - (int) verticalAmount);
+            int maxScroll = Math.max(0, detailLines().size() - maxDetailRows());
+            rowScroll = Mth.clamp(rowScroll - (int) verticalAmount, 0, maxScroll);
         }
         return true;
     }
@@ -446,6 +471,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
             orderInFlight = false;
             status = localizedOrderStatus("UNKNOWN_RESULT");
             lastResultTime = now;
+            updateRequestButton();
         }
         if (batchInFlight && now - batchSentAt > 8_000) {
             batchInFlight = false;
@@ -481,12 +507,10 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         graphics.fill(listX - 1, listY - 1, listRight + 1, listBottom + 1, 0xFF8B8B8B);
         graphics.fill(listX, listY, listRight, listBottom, 0xFF9D9D9D);
 
-        int bottomY = contentBottom + 28;
-        int slotX = x + imageWidth - 84;
-        int slotY = bottomY + 20;
-        graphics.fill(slotX - 2, slotY - 2, slotX + 30, slotY + 30, 0xFF4A4A4A);
-        graphics.fill(slotX - 1, slotY - 1, slotX + 29, slotY + 29, 0xFF8B8B8B);
-        graphics.fill(slotX, slotY, slotX + 28, slotY + 28, 0xFF9D9D9D);
+        RequesterLayout.Rect slot = absoluteRect(layout.selectionSlot);
+        graphics.fill(slot.x() - 2, slot.y() - 2, slot.right() + 2, slot.bottom() + 2, 0xFF4A4A4A);
+        graphics.fill(slot.x() - 1, slot.y() - 1, slot.right() + 1, slot.bottom() + 1, 0xFF8B8B8B);
+        graphics.fill(slot.x(), slot.y(), slot.right(), slot.bottom(), 0xFF9D9D9D);
     }
 
     @Override
@@ -534,7 +558,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
             }
             graphics.pose().popPose();
         }
-        drawScrollbar(graphics, (visible.size() + cols - 1) / cols, scrollRow);
+        drawScrollbar(graphics, (visible.size() + cols - 1) / cols, scrollRow, rows);
         String pos = visible.size() + " " + Component.translatable("gui.logistics.requester.types").getString();
         graphics.drawString(font, pos, listX, listY - 10, 0x333333, false);
         if (System.currentTimeMillis() - lastResultTime < 10_000 && !status.isEmpty()) {
@@ -545,19 +569,34 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         }
     }
 
-    private void drawScrollbar(GuiGraphics graphics, int totalRows, int current) {
+    private void drawScrollbar(GuiGraphics graphics, int totalRows, int current, int visibleRows) {
         int x = leftPos + imageWidth - 10, y = listY;
         int h = rows * CELL;
         graphics.fill(x, y, x + 6, y + h, 0xFF181818);
-        if (totalRows > rows) {
-            int thumbH = Math.max(10, h * rows / totalRows);
-            int thumbY = y + (h - thumbH) * current / Math.max(1, totalRows - rows);
+        if (totalRows > visibleRows) {
+            int thumbH = Math.max(10, h * visibleRows / totalRows);
+            int thumbY = y + (h - thumbH) * current / Math.max(1, totalRows - visibleRows);
             graphics.fill(x + 1, thumbY, x + 5, thumbY + thumbH, 0xFF909090);
         }
     }
 
     private void renderRows(GuiGraphics graphics, int mouseX, int mouseY) {
-        List<String> lines = switch (mode) {
+        List<String> lines = detailLines();
+        rowScroll = Mth.clamp(rowScroll, 0, Math.max(0, lines.size() - maxDetailRows()));
+        int maxRows = maxDetailRows();
+        for (int i = 0; i < maxRows && rowScroll + i < lines.size(); i++) {
+            String line = lines.get(rowScroll + i);
+            graphics.drawString(font, line, listX, listY + i * 12, 0xE0E0E0, false);
+        }
+        drawScrollbar(graphics, lines.size(), rowScroll, maxDetailRows());
+    }
+
+    private int maxDetailRows() {
+        return Math.max(1, rows * CELL / 12);
+    }
+
+    private List<String> detailLines() {
+        return switch (mode) {
             case CART -> cartLines();
             case ORDERS -> orderLines();
             case PREVIEW -> previewLines();
@@ -565,12 +604,6 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
             case HISTORY -> historyLines();
             case BROWSE -> List.of();
         };
-        int maxRows = Math.max(1, rows * CELL / 12);
-        for (int i = 0; i < maxRows && rowScroll + i < lines.size(); i++) {
-            String line = lines.get(rowScroll + i);
-            graphics.drawString(font, line, listX, listY + i * 12, 0xE0E0E0, false);
-        }
-        drawScrollbar(graphics, lines.size(), rowScroll);
     }
 
     private List<String> cartLines() {
@@ -645,28 +678,34 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
     }
 
     private void renderFooter(GuiGraphics graphics, int mouseX, int mouseY) {
-        int bottomY = contentBottom + 28;
-        int slotX = leftPos + imageWidth - 84;
-        int slotY = bottomY + 20;
+        RequesterLayout.Rect slot = absoluteRect(layout.selectionSlot);
         if (!selectedStack.isEmpty()) {
-            graphics.renderItem(selectedStack, slotX + 6, slotY + 6);
-            graphics.renderItemDecorations(font, selectedStack, slotX + 6, slotY + 6);
+            graphics.renderItem(selectedStack, slot.x() + 6, slot.y() + 6);
+            graphics.renderItemDecorations(font, selectedStack, slot.x() + 6, slot.y() + 6);
         }
-        int infoX = leftPos + centerInfoX;
-        int infoWidth = centerInfoWidth;
-        String name = selectedStack.isEmpty() ? tr("gui.logistics.requester.no_selection") : selectedStack.getHoverName().getString();
-        String clippedName = clipWithEllipsis(name, infoWidth);
-        graphics.drawString(font, clippedName, infoX, bottomY + 2, 0x333333, false);
-        if (!selectedStack.isEmpty()) {
+        boolean tooltipMode = layout.selectionInfoMode == RequesterLayout.SelectionInfoMode.TOOLTIP;
+        if (!selectedStack.isEmpty() && tooltipMode && mouseX >= slot.x() && mouseX < slot.right()
+                && mouseY >= slot.y() && mouseY < slot.bottom()) {
             RequesterItemEntry selectedEntry = selected == null ? null : getMenu().syncState().get(selected);
             String stock = selectedEntry == null ? "-" : String.format("%,d", selectedEntry.stock());
-            graphics.drawString(font, font.plainSubstrByWidth(stock, infoWidth), infoX, bottomY + 12, 0x555555, false);
-            if (!clippedName.equals(name) && mouseX >= infoX && mouseX < infoX + infoWidth
-                    && mouseY >= bottomY && mouseY < bottomY + 20) {
-                graphics.renderTooltip(font, selectedStack.getHoverName(), mouseX, mouseY);
-            }
+            graphics.renderComponentTooltip(font, List.of(
+                    selectedStack.getHoverName(),
+                    Component.translatable("gui.logistics.requester.tooltip_stock", stock)), mouseX, mouseY);
         }
-
+        RequesterLayout.Rect info = absoluteRect(layout.selectionText);
+        if (tooltipMode || info.width() <= 0) return;
+        String name = selectedStack.isEmpty() ? tr("gui.logistics.requester.no_selection") : selectedStack.getHoverName().getString();
+        String clippedName = clipWithEllipsis(name, info.width());
+        graphics.drawString(font, clippedName, info.x(), info.y(), 0x333333, false);
+        if (!selectedStack.isEmpty() && info.height() >= 18) {
+            RequesterItemEntry selectedEntry = selected == null ? null : getMenu().syncState().get(selected);
+            String stock = selectedEntry == null ? "-" : String.format("%,d", selectedEntry.stock());
+            graphics.drawString(font, font.plainSubstrByWidth(stock, info.width()), info.x(), info.y() + 9, 0x555555, false);
+        }
+        if (!selectedStack.isEmpty() && !clippedName.equals(name) && mouseX >= info.x() && mouseX < info.right()
+                && mouseY >= info.y() && mouseY < info.bottom()) {
+            graphics.renderTooltip(font, selectedStack.getHoverName(), mouseX, mouseY);
+        }
     }
 
     private String clipWithEllipsis(String text, int width) {
@@ -764,6 +803,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         status = builder.toString();
         lastResultAccepted = RequesterOrderResults.allAccepted(packet.results());
         lastResultTime = System.currentTimeMillis();
+        updateRequestButton();
     }
 
     public void handlePreview(CraftPreviewResultPacket packet) {
@@ -776,9 +816,8 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
     protected void renderLabels(GuiGraphics graphics, int mouseX, int mouseY) {
         String heading = tr("gui.logistics.requester.title");
         graphics.drawString(font, heading, (imageWidth - font.width(heading)) / 2 - 30, 11, 0x333333, false);
-        int totalRows = Math.max(1, (visible.size() + cols - 1) / cols);
-        int totalPages = Math.max(1, (totalRows + rows - 1) / rows);
-        int page = Math.min(totalPages, scrollRow / Math.max(1, rows) + 1);
+        int totalPages = RequesterLayout.pageCount(visible.size(), cols, rows);
+        int page = RequesterLayout.currentPage(visible.size(), cols, rows, scrollRow);
         String pages = tr("gui.logistics.requester.page") + " " + page + " / " + totalPages;
         graphics.drawString(font, pages, imageWidth - 106, 11, 0x333333, false);
     }
