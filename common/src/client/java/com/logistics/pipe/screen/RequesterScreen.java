@@ -553,7 +553,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
             }
             graphics.pose().popPose();
         }
-        drawScrollbar(graphics, (visible.size() + cols - 1) / cols, scrollRow);
+        drawScrollbar(graphics, (visible.size() + cols - 1) / cols, scrollRow, rows);
         String pos = visible.size() + " " + Component.translatable("gui.logistics.requester.types").getString();
         graphics.drawString(font, pos, listX, listY - 10, 0x333333, false);
         if (System.currentTimeMillis() - lastResultTime < 10_000 && !status.isEmpty()) {
@@ -564,13 +564,13 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         }
     }
 
-    private void drawScrollbar(GuiGraphics graphics, int totalRows, int current) {
+    private void drawScrollbar(GuiGraphics graphics, int totalRows, int current, int visibleRows) {
         int x = leftPos + imageWidth - 10, y = listY;
         int h = rows * CELL;
         graphics.fill(x, y, x + 6, y + h, 0xFF181818);
-        if (totalRows > rows) {
-            int thumbH = Math.max(10, h * rows / totalRows);
-            int thumbY = y + (h - thumbH) * current / Math.max(1, totalRows - rows);
+        if (totalRows > visibleRows) {
+            int thumbH = Math.max(10, h * visibleRows / totalRows);
+            int thumbY = y + (h - thumbH) * current / Math.max(1, totalRows - visibleRows);
             graphics.fill(x + 1, thumbY, x + 5, thumbY + thumbH, 0xFF909090);
         }
     }
@@ -583,7 +583,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
             String line = lines.get(rowScroll + i);
             graphics.drawString(font, line, listX, listY + i * 12, 0xE0E0E0, false);
         }
-        drawScrollbar(graphics, lines.size(), rowScroll);
+        drawScrollbar(graphics, lines.size(), rowScroll, maxDetailRows());
     }
 
     private int maxDetailRows() {

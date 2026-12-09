@@ -188,19 +188,19 @@ public final class RequesterLayout {
     }
 
     private static Rect layoutSpacious(int imageWidth, int bottomY, EnumMap<Control, Rect> controls) {
-        int leftX = 12;
-        int leftWidth = 82;
-        controls.put(Control.MORE, new Rect(leftX, bottomY, leftWidth, CONTROL_HEIGHT));
-        controls.put(Control.FILTER, new Rect(leftX, bottomY + 22, leftWidth, CONTROL_HEIGHT));
-        controls.put(Control.CONTENT, new Rect(leftX, bottomY + 44, leftWidth, CONTROL_HEIGHT));
-        controls.put(Control.REFRESH, new Rect(leftX, bottomY + 66, leftWidth, CONTROL_HEIGHT));
-
         int rightWidth = 116;
         int rightX = imageWidth - rightWidth - 12;
         int centerWidth = 150;
         int centerX = Math.max(102, (imageWidth - centerWidth) / 2);
         centerX = Math.min(centerX, rightX - centerWidth - 6);
         centerX = Math.max(100, centerX);
+
+        int leftX = 12;
+        int leftWidth = Math.min(130, Math.max(82, centerX - leftX - 8));
+        controls.put(Control.MORE, new Rect(leftX, bottomY, leftWidth, CONTROL_HEIGHT));
+        controls.put(Control.FILTER, new Rect(leftX, bottomY + 22, leftWidth, CONTROL_HEIGHT));
+        controls.put(Control.CONTENT, new Rect(leftX, bottomY + 44, leftWidth, CONTROL_HEIGHT));
+        controls.put(Control.REFRESH, new Rect(leftX, bottomY + 66, leftWidth, CONTROL_HEIGHT));
 
         controls.put(Control.SORT, new Rect(centerX + 25, bottomY + 25, 66, 15));
         controls.put(Control.SORT_DIRECTION, new Rect(centerX + 95, bottomY + 25, 20, 15));
