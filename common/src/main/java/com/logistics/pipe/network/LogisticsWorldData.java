@@ -290,10 +290,13 @@ public class LogisticsWorldData extends SavedData {
         if (level.isClientSide() || pipePos == null || playerId == null || intent.isEmpty()) return;
         LogisticsWorldData data = get(level);
         String key = receiptKey(pipePos, level.dimension(), playerId, nonce);
+        long now = System.currentTimeMillis();
+        OrderReceipt existing = data.orderReceipts.get(key);
+        if (existing != null && now - existing.createdAt() <= ORDER_RECEIPT_TTL_MILLIS) return;
         data.orderReceipts.remove(key);
         data.orderReceipts.put(key, new OrderReceipt(pipePos, level.dimension(), playerId, nonce, batch,
-                copyLines(intent), copyResults(results), System.currentTimeMillis()));
-        data.pruneReceipts(System.currentTimeMillis());
+                copyLines(intent), copyResults(results), now));
+        data.pruneReceipts(now);
         data.setDirty();
     }
 

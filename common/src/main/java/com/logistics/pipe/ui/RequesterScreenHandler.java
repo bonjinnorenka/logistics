@@ -194,7 +194,11 @@ public class RequesterScreenHandler extends AbstractContainerMenu {
         }
         if (state == null) return;
         synchronized (state) {
-            if (state.results.containsKey(nonce)) state.results.put(nonce, List.copyOf(results));
+            // The first completed outcome is authoritative. A later nonce collision with a
+            // different intent must not overwrite an accepted order's replay result.
+            if (state.results.containsKey(nonce) && state.results.get(nonce) == null) {
+                state.results.put(nonce, List.copyOf(results));
+            }
         }
     }
 

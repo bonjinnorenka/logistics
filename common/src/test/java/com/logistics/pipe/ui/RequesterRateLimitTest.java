@@ -59,6 +59,22 @@ class RequesterRateLimitTest extends MinecraftTestEnvironment {
     }
 
     @Test
+    void firstCompletedOrderResultCannotBeOverwrittenByNonceCollision() {
+        RequesterScreenHandler menu = new RequesterScreenHandler(1, new SimpleContainer(36));
+        menu.setPipePos(new BlockPos(103, 1, 0));
+        var diamondIntent = java.util.List.of(new LogisticsWorldData.OrderLine(new ItemStack(Items.DIAMOND), 10));
+        assertTrue(menu.allowOrderRequest(89, diamondIntent));
+        var accepted = java.util.List.of(new com.logistics.pipe.network.packet.RequesterOrderResultPacket.LineResult(
+                new ItemStack(Items.DIAMOND), 10, "ACCEPTED", 0, java.util.List.of()));
+        var duplicateRejected = java.util.List.of(new com.logistics.pipe.network.packet.RequesterOrderResultPacket.LineResult(
+                new ItemStack(Items.EMERALD), 10, "DUPLICATE_REQUEST", 0, java.util.List.of()));
+        menu.recordOrderResult(89, accepted);
+        menu.recordOrderResult(89, duplicateRejected);
+
+        assertEquals(accepted, menu.cachedOrderResult(89, diamondIntent));
+    }
+
+    @Test
     void maxCalculationCooldownIsSharedAcrossReopenedMenus() {
         BlockPos pos = new BlockPos(104, 0, 0);
         RequesterScreenHandler first = new RequesterScreenHandler(1, new SimpleContainer(36));
