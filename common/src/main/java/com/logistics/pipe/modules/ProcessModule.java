@@ -350,7 +350,7 @@ public class ProcessModule implements MenuModule, TickingModule, RoutingModule, 
                 }
             }
 
-            UUID orderId = network.placeOrder(inputKey, needed, orderDest);
+            UUID orderId = network.placeIngredientOrder(inputKey, needed, orderDest);
             createdOrderIds.add(orderId);
             orderIds.add(StringTag.valueOf(orderId.toString()));
         }

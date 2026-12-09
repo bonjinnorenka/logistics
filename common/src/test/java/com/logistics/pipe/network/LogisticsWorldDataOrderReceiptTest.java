@@ -60,4 +60,34 @@ class LogisticsWorldDataOrderReceiptTest extends MinecraftTestEnvironment {
         assertTrue(ItemStack.isSameItemSameComponents(
                 emerald, roundTripped.results().getFirst().missing().getFirst().item()));
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void committedIngredientFlagSurvivesSavedDataRoundTrip() throws Exception {
+        LogisticsWorldData data = new LogisticsWorldData();
+        UUID orderId = UUID.randomUUID();
+        LogisticsWorldData.ActiveOrder active = new LogisticsWorldData.ActiveOrder(
+                orderId,
+                new ItemStack(Items.OAK_LOG),
+                7,
+                0,
+                new BlockPos(4, 5, 6),
+                Level.OVERWORLD,
+                com.logistics.core.lib.network.FulfillmentMode.PARTIAL,
+                true);
+
+        Field ordersField = LogisticsWorldData.class.getDeclaredField("activeOrders");
+        ordersField.setAccessible(true);
+        ((LinkedHashMap<UUID, LogisticsWorldData.ActiveOrder>) ordersField.get(data)).put(orderId, active);
+
+        CompoundTag saved = data.save(new CompoundTag(), registries());
+        Method load = LogisticsWorldData.class.getDeclaredMethod(
+                "load", CompoundTag.class, net.minecraft.core.HolderLookup.Provider.class);
+        load.setAccessible(true);
+        LogisticsWorldData loaded = (LogisticsWorldData) load.invoke(null, saved, registries());
+        var loadedOrders = (LinkedHashMap<UUID, LogisticsWorldData.ActiveOrder>) ordersField.get(loaded);
+
+        assertTrue(loadedOrders.get(orderId).committedIngredient());
+        assertEquals(7, loadedOrders.get(orderId).queued());
+    }
 }

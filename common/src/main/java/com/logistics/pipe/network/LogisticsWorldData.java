@@ -48,9 +48,11 @@ public class LogisticsWorldData extends SavedData {
             long inTransit,
             BlockPos requester,
             ResourceKey<Level> dimension,
-            FulfillmentMode fulfillmentMode) {
+            FulfillmentMode fulfillmentMode,
+            boolean committedIngredient) {
         ActiveOrder copy() {
-            return new ActiveOrder(orderId, item.copy(), queued, inTransit, requester, dimension, fulfillmentMode);
+            return new ActiveOrder(orderId, item.copy(), queued, inTransit, requester, dimension,
+                    fulfillmentMode, committedIngredient);
         }
     }
 
@@ -122,7 +124,8 @@ public class LogisticsWorldData extends SavedData {
                         entry.getLong("in_transit"),
                         new BlockPos(requesterArray[0], requesterArray[1], requesterArray[2]),
                         dimension,
-                        mode));
+                        mode,
+                        entry.getBoolean("committed_ingredient")));
                 }
             } catch (IllegalArgumentException ignored) {
                 // Skip corrupt entries rather than rejecting the world save.
@@ -167,6 +170,7 @@ public class LogisticsWorldData extends SavedData {
                     order.requester().getX(), order.requester().getY(), order.requester().getZ()});
             entryTag.putString("dimension", order.dimension().location().toString());
             entryTag.putString("fulfillment_mode", order.fulfillmentMode().name());
+            entryTag.putBoolean("committed_ingredient", order.committedIngredient());
             active.add(entryTag);
         }
         tag.put("active_orders", active);
@@ -219,43 +223,62 @@ public class LogisticsWorldData extends SavedData {
     /** Upsert one active logical order. No dirty mark is written when nothing changed. */
     public static synchronized void upsertActiveOrder(Level level, UUID orderId, ItemStack item,
             long queued, long inTransit, BlockPos requester, FulfillmentMode fulfillmentMode) {
+        upsertActiveOrder(level, orderId, item, queued, inTransit, requester, fulfillmentMode, false);
+    }
+
+    /** Upsert one active logical order. No dirty mark is written when nothing changed. */
+    public static synchronized void upsertActiveOrder(Level level, UUID orderId, ItemStack item,
+            long queued, long inTransit, BlockPos requester, FulfillmentMode fulfillmentMode,
+            boolean committedIngredient) {
         if (level.isClientSide() || orderId == null || item == null || requester == null) return;
         if (queued <= 0 && inTransit <= 0) return;
         LogisticsWorldData data = get(level);
         ActiveOrder existing = data.activeOrders.get(orderId);
-        if (isUnchanged(existing, level, queued, inTransit, requester, fulfillmentMode)
+        if (isUnchanged(existing, level, queued, inTransit, requester, fulfillmentMode, committedIngredient)
                 && ItemStack.isSameItemSameComponents(existing.item(), item)) {
             return;
         }
-        upsertActiveOrderTemplate(level, orderId, item.copyWithCount(1), queued, inTransit, requester, fulfillmentMode);
+        upsertActiveOrderTemplate(level, orderId, item.copyWithCount(1), queued, inTransit, requester,
+                fulfillmentMode, committedIngredient);
     }
 
     /** Item-key variant used on the hot path; unchanged entries allocate no replacement ItemStack. */
     public static synchronized void upsertActiveOrder(Level level, UUID orderId, IItemKey item,
             long queued, long inTransit, BlockPos requester, FulfillmentMode fulfillmentMode) {
+        upsertActiveOrder(level, orderId, item, queued, inTransit, requester, fulfillmentMode, false);
+    }
+
+    /** Item-key variant used on the hot path; unchanged entries allocate no replacement ItemStack. */
+    public static synchronized void upsertActiveOrder(Level level, UUID orderId, IItemKey item,
+            long queued, long inTransit, BlockPos requester, FulfillmentMode fulfillmentMode,
+            boolean committedIngredient) {
         if (level.isClientSide() || orderId == null || item == null || requester == null) return;
         if (queued <= 0 && inTransit <= 0) return;
         ActiveOrder existing = get(level).activeOrders.get(orderId);
-        if (isUnchanged(existing, level, queued, inTransit, requester, fulfillmentMode)
+        if (isUnchanged(existing, level, queued, inTransit, requester, fulfillmentMode, committedIngredient)
                 && item.matches(existing.item())) {
             return;
         }
-        upsertActiveOrderTemplate(level, orderId, item.toStack(1), queued, inTransit, requester, fulfillmentMode);
+        upsertActiveOrderTemplate(level, orderId, item.toStack(1), queued, inTransit, requester,
+                fulfillmentMode, committedIngredient);
     }
 
     private static boolean isUnchanged(ActiveOrder existing, Level level, long queued, long inTransit,
-            BlockPos requester, FulfillmentMode fulfillmentMode) {
+            BlockPos requester, FulfillmentMode fulfillmentMode, boolean committedIngredient) {
         return existing != null && existing.queued() == queued && existing.inTransit() == inTransit
                 && existing.requester().equals(requester) && existing.dimension().equals(level.dimension())
-                && existing.fulfillmentMode() == fulfillmentMode;
+                && existing.fulfillmentMode() == fulfillmentMode
+                && existing.committedIngredient() == committedIngredient;
     }
 
     private static synchronized void upsertActiveOrderTemplate(Level level, UUID orderId, ItemStack template,
-            long queued, long inTransit, BlockPos requester, FulfillmentMode fulfillmentMode) {
+            long queued, long inTransit, BlockPos requester, FulfillmentMode fulfillmentMode,
+            boolean committedIngredient) {
         LogisticsWorldData data = get(level);
         data.activeOrders.remove(orderId);
         data.activeOrders.put(orderId, new ActiveOrder(
-                orderId, template, queued, inTransit, requester, level.dimension(), fulfillmentMode));
+                orderId, template, queued, inTransit, requester, level.dimension(), fulfillmentMode,
+                committedIngredient));
         data.setDirty();
     }
 

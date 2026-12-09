@@ -89,6 +89,11 @@ public class NetworkController implements PlanningView {
     // Standing orders in insertion order (FIFO)
     private final Map<UUID, Order> orderQueue = new LinkedHashMap<>();
 
+    // Queued production inputs already committed to a craft/process job. This is explicit order
+    // metadata because ingredient destinations can be satellites or crafters currently hidden by
+    // blocking mode, neither of which is discoverable from the provider table.
+    private final Set<UUID> committedIngredientOrders = new HashSet<>();
+
     // Dispatched orders that are physically traveling and can be retried if delivery fails.
     private final Map<UUID, Order> inTransitOrders = new HashMap<>();
 
@@ -262,6 +267,17 @@ public class NetworkController implements PlanningView {
     /** Place a standing order with default {@link FulfillmentMode#PARTIAL} fulfillment. */
     public UUID placeOrder(IItemKey item, long amount, BlockPos requester) {
         return placeOrder(item, amount, requester, FulfillmentMode.PARTIAL);
+    }
+
+    /** Place a production input order whose materials are already committed to a queued job. */
+    public UUID placeIngredientOrder(IItemKey item, long amount, BlockPos requester) {
+        UUID id = placeOrder(item, amount, requester);
+        committedIngredientOrders.add(id);
+        return id;
+    }
+
+    boolean isCommittedIngredientOrder(UUID id) {
+        return committedIngredientOrders.contains(id);
     }
 
     /**
@@ -665,12 +681,15 @@ public class NetworkController implements PlanningView {
      */
     @Nullable
     public UUID notifyDeliveryFailed(UUID orderId, BlockPos requester, IItemKey item, long amount) {
+        boolean committedIngredient = committedIngredientOrders.contains(orderId);
         Order resolved = resolveInTransit(orderId, requester, item, amount, false);
         if (resolved == null) return null;
 
         NetDbg.out("Delivery failed: {} lost {}x {}",
                 resolved.requester(), resolved.amount(), resolved.item().toStack(1).getItem());
-        return placeOrder(resolved.item(), resolved.amount(), resolved.requester(), resolved.fulfillmentMode());
+        UUID replacement = placeOrder(resolved.item(), resolved.amount(), resolved.requester(), resolved.fulfillmentMode());
+        if (committedIngredient) committedIngredientOrders.add(replacement);
+        return replacement;
     }
 
     /**
@@ -790,8 +809,8 @@ public class NetworkController implements PlanningView {
 
     /**
      * Claims visible to one dispatch decision. Later external orders must not block FIFO progress,
-     * while orders addressed to dynamic providers are already-committed craft ingredients and
-     * constrain every sibling craft even though they are queued behind the parent output order.
+     * while explicitly marked production-input orders constrain every sibling craft even though
+     * they are queued behind the parent output order.
      */
     private Map<IItemKey, Long> claimsForDispatch(Order currentOrder) {
         Map<IItemKey, Long> claimed = new HashMap<>();
@@ -801,7 +820,7 @@ public class NetworkController implements PlanningView {
                 beforeCurrent = false;
                 continue;
             }
-            if (beforeCurrent || providerChecks.containsKey(order.requester())) {
+            if (beforeCurrent || committedIngredientOrders.contains(order.id())) {
                 collectMissing(order.item(), order.amount(), claimed, new HashSet<>());
             }
         }
@@ -1100,7 +1119,7 @@ public class NetworkController implements PlanningView {
     @FunctionalInterface
     interface ActiveOrderVisitor {
         void visit(UUID orderId, IItemKey item, long queued, long inTransit,
-                BlockPos requester, FulfillmentMode fulfillmentMode);
+                BlockPos requester, FulfillmentMode fulfillmentMode, boolean committedIngredient);
     }
 
     void forEachActiveOrder(ActiveOrderVisitor visitor) {
@@ -1108,21 +1127,32 @@ public class NetworkController implements PlanningView {
             Order queuedOrder = entry.getValue();
             Order transit = inTransitOrders.get(entry.getKey());
             visitor.visit(entry.getKey(), queuedOrder.item(), queuedOrder.amount(),
-                    transit == null ? 0 : transit.amount(), queuedOrder.requester(), queuedOrder.fulfillmentMode());
+                    transit == null ? 0 : transit.amount(), queuedOrder.requester(), queuedOrder.fulfillmentMode(),
+                    committedIngredientOrders.contains(entry.getKey()));
         }
         for (Map.Entry<UUID, Order> entry : inTransitOrders.entrySet()) {
             if (orderQueue.containsKey(entry.getKey())) continue;
             Order transit = entry.getValue();
             visitor.visit(entry.getKey(), transit.item(), 0, transit.amount(),
-                    transit.requester(), transit.fulfillmentMode());
+                    transit.requester(), transit.fulfillmentMode(), committedIngredientOrders.contains(entry.getKey()));
         }
     }
 
     /** Restore one order loaded from the persistent ledger and mark it as ledger-owned for this boot. */
     void restorePersistedOrder(UUID orderId, IItemKey item, long queuedAmount, long inTransitAmount,
             BlockPos requester, FulfillmentMode fulfillmentMode) {
-        if (orderQueue.containsKey(orderId) || inTransitOrders.containsKey(orderId)) return;
+        restorePersistedOrder(orderId, item, queuedAmount, inTransitAmount, requester, fulfillmentMode, false);
+    }
+
+    /** Restore one order loaded from the persistent ledger and mark it as ledger-owned for this boot. */
+    void restorePersistedOrder(UUID orderId, IItemKey item, long queuedAmount, long inTransitAmount,
+            BlockPos requester, FulfillmentMode fulfillmentMode, boolean committedIngredient) {
+        if (orderQueue.containsKey(orderId) || inTransitOrders.containsKey(orderId)) {
+            if (committedIngredient) committedIngredientOrders.add(orderId);
+            return;
+        }
         restoreOrderState(orderId, item, queuedAmount, inTransitAmount, requester, fulfillmentMode);
+        if (committedIngredient) committedIngredientOrders.add(orderId);
         ledgerRestoredOrders.add(orderId);
     }
 
@@ -1323,6 +1353,7 @@ public class NetworkController implements PlanningView {
         Long original = originalOrderAmounts.remove(id);
         if (original == null) return;
         ledgerRestoredOrders.remove(id);
+        committedIngredientOrders.remove(id);
         if (terminalOrderListener != null) {
             terminalOrderListener.onTerminalOrder(id, state);
         }
@@ -1424,6 +1455,9 @@ public class NetworkController implements PlanningView {
             if (ledgerRestoredOrders.remove(orderId)) {
                 target.ledgerRestoredOrders.add(orderId);
             }
+            if (committedIngredientOrders.remove(orderId)) {
+                target.committedIngredientOrders.add(orderId);
+            }
             reservationManager.transferByOrder(orderId, target.reservationManager, component);
         }
 
@@ -1495,6 +1529,7 @@ public class NetworkController implements PlanningView {
         terminalItems.putAll(other.terminalItems);
         terminalRequesters.putAll(other.terminalRequesters);
         ledgerRestoredOrders.addAll(other.ledgerRestoredOrders);
+        committedIngredientOrders.addAll(other.committedIngredientOrders);
         for (OrderSnapshot terminal : other.terminalOrders.values()) {
             terminalOrders.putIfAbsent(terminal.orderId(), terminal);
         }

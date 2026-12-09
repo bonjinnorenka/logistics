@@ -144,15 +144,16 @@ public class PipeNetwork implements ILogisticsNetwork {
                         order.queued(),
                         order.inTransit(),
                         order.requester(),
-                        order.fulfillmentMode()));
+                        order.fulfillmentMode(),
+                        order.committedIngredient()));
     }
 
     /** Mirror the controller's active logical orders into world-scoped restart state. */
     private void syncActiveOrderLedger() {
         if (!(worldView instanceof MinecraftWorldView minecraftWorld)) return;
-        controller.forEachActiveOrder((orderId, item, queued, inTransit, requester, fulfillmentMode) ->
+        controller.forEachActiveOrder((orderId, item, queued, inTransit, requester, fulfillmentMode, committedIngredient) ->
                 LogisticsWorldData.upsertActiveOrder(
-                        minecraftWorld.level(), orderId, item, queued, inTransit, requester, fulfillmentMode));
+                        minecraftWorld.level(), orderId, item, queued, inTransit, requester, fulfillmentMode, committedIngredient));
     }
 
     public boolean contains(BlockPos pos) {
@@ -229,6 +230,11 @@ public class PipeNetwork implements ILogisticsNetwork {
     @Override
     public UUID placeOrder(IItemKey item, long amount, BlockPos requester, FulfillmentMode fulfillmentMode) {
         return controller.placeOrder(item, amount, requester, fulfillmentMode);
+    }
+
+    @Override
+    public UUID placeIngredientOrder(IItemKey item, long amount, BlockPos requester) {
+        return controller.placeIngredientOrder(item, amount, requester);
     }
 
     @Override

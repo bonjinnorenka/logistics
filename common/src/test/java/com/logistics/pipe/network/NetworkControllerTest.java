@@ -744,7 +744,9 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
 
         // Models ingredients already ordered by earlier craft queue entries. The remaining four
         // outputs may only use the three emeralds not committed to those entries.
-        controller.placeOrder(emerald(), 7L, CRAFTER_POS);
+        // Use a satellite-like destination with no registered provider check: committed-input
+        // identity is explicit order metadata, not inferred from the destination pipe.
+        controller.placeIngredientOrder(emerald(), 7L, new BlockPos(99, 0, 0));
         NetworkController.DispatchCommand next = controller.nextDispatchable();
         assertNotNull(next);
         assertEquals(orderId, next.orderId());
@@ -1127,6 +1129,21 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
         assertTrue(controller.isLedgerRestoredOrder(orderId));
         controller.addRestoredInTransit(orderId, diamond(), 5L, REQUESTER, FulfillmentMode.PARTIAL);
         assertEquals(5L, controller.getInTransitAmount(orderId));
+    }
+
+    @Test
+    void committedIngredientMarkerSurvivesRestoreTransferAndMerge() {
+        UUID orderId = UUID.randomUUID();
+        controller.restorePersistedOrder(orderId, emerald(), 4L, 0L, REQUESTER, FulfillmentMode.PARTIAL, true);
+        assertTrue(controller.isCommittedIngredientOrder(orderId));
+
+        NetworkController split = new NetworkController();
+        controller.transferOrdersForRequesters(java.util.Set.of(REQUESTER), split);
+        assertFalse(controller.isCommittedIngredientOrder(orderId));
+        assertTrue(split.isCommittedIngredientOrder(orderId));
+
+        controller.merge(split);
+        assertTrue(controller.isCommittedIngredientOrder(orderId));
     }
 
     @Test

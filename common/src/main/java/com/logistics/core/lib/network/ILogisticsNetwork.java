@@ -119,6 +119,15 @@ public interface ILogisticsNetwork {
     }
 
     /**
+     * Place an input order already committed to a queued production job. Unlike an external
+     * request, this inventory is conceptually spoken for even when the destination is a satellite
+     * or a crafter that temporarily stopped advertising its capability.
+     */
+    default UUID placeIngredientOrder(IItemKey item, long amount, BlockPos requester) {
+        return placeOrder(item, amount, requester);
+    }
+
+    /**
      * Cancel a standing order by ID. Decrements orderedForRequester.
      *
      * @param orderId order to cancel
