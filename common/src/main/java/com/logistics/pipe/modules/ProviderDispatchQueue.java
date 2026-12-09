@@ -2,10 +2,13 @@ package com.logistics.pipe.modules;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.Tag;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
@@ -123,9 +126,41 @@ public class ProviderDispatchQueue {
     public Map<String, Long> getReservations() {
         Map<String, Long> result = new HashMap<>();
         for (Entry e : entries) {
-            result.merge(e.itemId(), e.remaining(), Long::sum);
+            result.merge(reservationKey(e.itemId(), e.itemTag()), e.remaining(), Long::sum);
         }
         return result;
+    }
+
+    /**
+     * Exact item-variant reservation key. Entries written before data-component preservation have
+     * no tag and intentionally retain the legacy bare-item key; scans subtract that legacy bucket
+     * only from bare variants.
+     */
+    public static String reservationKey(String itemId, @Nullable CompoundTag itemTag) {
+        if (itemTag == null) return itemId;
+        return itemId + "#" + canonicalNbt(itemTag);
+    }
+
+    private static String canonicalNbt(Tag tag) {
+        if (tag instanceof CompoundTag compound) {
+            List<String> keys = new ArrayList<>(compound.getAllKeys());
+            Collections.sort(keys);
+            StringBuilder out = new StringBuilder("{");
+            for (String key : keys) {
+                if (out.length() > 1) out.append(',');
+                out.append(key.length()).append(':').append(key).append('=').append(canonicalNbt(compound.get(key)));
+            }
+            return out.append('}').toString();
+        }
+        if (tag instanceof ListTag list) {
+            StringBuilder out = new StringBuilder("[");
+            for (int i = 0; i < list.size(); i++) {
+                if (i > 0) out.append(',');
+                out.append(canonicalNbt(list.get(i)));
+            }
+            return out.append(']').toString();
+        }
+        return tag.getId() + ":" + tag;
     }
 
     /**
@@ -143,9 +178,14 @@ public class ProviderDispatchQueue {
      * @param itemId     item to look up in the reservation map
      * @return effective available amount (≥ 0)
      */
-    public static long subtractReservation(long rawAmount, Map<String, Long> reservations, String itemId) {
-        Long reserved = reservations.get(itemId);
-        if (reserved == null) return rawAmount;
+    public static long subtractReservation(long rawAmount, Map<String, Long> reservations, String itemKey) {
+        long reserved = reservations.getOrDefault(itemKey, 0L);
+        String bareItemId = itemKey.contains("#") ? itemKey.substring(0, itemKey.indexOf('#')) : itemKey;
+        if (!bareItemId.equals(itemKey)) {
+            // Pre-component queues cannot name their variant. Treat them as bare-item reservations
+            // rather than losing the protection entirely when an old world is loaded.
+            reserved += reservations.getOrDefault(bareItemId, 0L);
+        }
         return Math.max(0L, rawAmount - reserved);
     }
 }

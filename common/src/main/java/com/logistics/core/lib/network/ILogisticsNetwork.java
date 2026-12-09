@@ -38,6 +38,16 @@ public interface ILogisticsNetwork {
     void registerSupply(BlockPos pos, Map<IItemKey, Long> items, int priority);
 
     /**
+     * Register a physical-provider scan whose amounts already subtract that provider's unextracted
+     * dispatch queue. Such a scan is newer than the transient network reservation for the same
+     * committed stock, so implementations may release reservations superseded by it. Dynamic
+     * crafter/proxy capability scans must use plain {@link #registerSupply} instead.
+     */
+    default void registerSupplyNetOfDispatchQueue(BlockPos pos, Map<IItemKey, Long> items, int priority) {
+        registerSupply(pos, items, priority);
+    }
+
+    /**
      * Register supply whose physical stock and on-demand crafting capability are independent.
      * Implementations may represent both facts for the same item at one provider position.
      * Existing stock-display semantics are unchanged: this is a supply-registration/snapshot API,

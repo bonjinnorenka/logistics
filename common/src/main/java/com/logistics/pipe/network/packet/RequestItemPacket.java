@@ -47,7 +47,14 @@ public record RequestItemPacket(BlockPos pipePos, ItemStack stack, int amount, i
         // tied to the open menu so one player cannot target another player's or pipe's menu.
         RequesterScreenHandler menu = RequesterPacketSecurity.validateMenu(player, containerId, pipePos);
         if (menu == null) return;
-        if (!menu.allowOrderRequest(nonce)) {
+        var intent = RequesterOrderReceipts.line(stack, amount);
+        List<RequesterOrderResultPacket.LineResult> cached = menu.cachedOrderResult(nonce, intent);
+        if (cached == null) cached = RequesterOrderReceipts.find(menu, nonce, false, intent);
+        if (cached != null) {
+            ServerNetworking.send(player, new RequesterOrderResultPacket(containerId, pipePos, nonce, cached));
+            return;
+        }
+        if (!menu.allowOrderRequest(nonce, intent)) {
             OrderRequestResult rejected = OrderRequestResult.simple(
                     menu.hasSeenOrderNonce(nonce) ? OrderRequestResult.Status.DUPLICATE_REQUEST : OrderRequestResult.Status.RATE_LIMITED);
             ServerNetworking.send(player, new RequesterOrderResultPacket(
@@ -59,9 +66,11 @@ public record RequestItemPacket(BlockPos pipePos, ItemStack stack, int amount, i
                 menu.pipeEntity(), RequesterModule.class, menu.targetModuleStateKey(),
                 (ctx, module) -> module.requestItem(ctx, stack, amount),
                 OrderRequestResult.simple(OrderRequestResult.Status.INVALID_REQUESTER));
-        ServerNetworking.send(player, new RequesterOrderResultPacket(
-                containerId, pipePos, nonce,
-                List.of(RequesterPacketMapping.toLineResult(stack, amount, result))));
+        List<RequesterOrderResultPacket.LineResult> results =
+                List.of(RequesterPacketMapping.toLineResult(stack, amount, result));
+        menu.recordOrderResult(nonce, results);
+        RequesterOrderReceipts.record(menu, nonce, false, intent, results);
+        ServerNetworking.send(player, new RequesterOrderResultPacket(containerId, pipePos, nonce, results));
         menu.requestSyncSoon();
     }
 }

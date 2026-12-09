@@ -184,6 +184,12 @@ public class NetworkController implements PlanningView {
         }
     }
 
+    /** Register a physical-provider scan that is already net of its unextracted dispatch queue. */
+    public void registerSupplyNetOfDispatchQueue(BlockPos pos, Map<IItemKey, Long> items, int priority) {
+        reservationManager.markSupersededByNetScan(pos);
+        registerSupply(pos, items, priority);
+    }
+
     /**
      * Register physical stock and crafting capability as independent facts for one provider.
      *
@@ -433,7 +439,15 @@ public class NetworkController implements PlanningView {
         if (entries.size() < 2) return List.copyOf(entries);
         List<SupplyEntry> ordered = new ArrayList<>(entries);
         ordered.sort(Comparator.comparingInt((SupplyEntry e) -> e.priority)
-                .thenComparing(e -> e.pos, RoutingPreference.among(requester, hopDistance)));
+                .thenComparing((a, b) -> {
+                    // Dynamic-provider order must match the admission dry-run's base table order.
+                    // Distance is still used for physical stock, where allocation order cannot
+                    // change which ingredients a craft consumes.
+                    if (a.available == 0 && b.available == 0) {
+                        return RoutingPreference.mostPositiveFirst(a.pos, b.pos);
+                    }
+                    return RoutingPreference.among(requester, hopDistance).compare(a.pos, b.pos);
+                }));
         return ordered;
     }
 
@@ -446,14 +460,28 @@ public class NetworkController implements PlanningView {
             Iterator<Map.Entry<UUID, Order>> orderIt, Order order, List<SupplyEntry> entries,
             SupplyEntry supply) {
         if (supply.available == 0) {
-            // On-demand supply (crafter): validate ingredient chain before dispatching
-            List<IItemKey> missing = getMissingIngredients(order.item(), order.amount());
-            if (!missing.isEmpty()) {
-                cancelAndNotify(orderIt, order, missing);
+            // On-demand supply: validate this specific provider before committing the order to it.
+            // Different crafters can expose the same output through different recipes; the globally
+            // satisfiable chain does not imply that the first zero-marker provider is the one that
+            // can produce the whole remainder.
+            ProviderCanFulfill check = providerChecks.get(supply.pos);
+            if (check == null) {
+                cancelAndNotify(orderIt, order, List.of(order.item()));
                 return null;
             }
+            Probe probe = probeProvider(check, order.item(), order.amount(), Map.of(), Set.of());
+            long dispatchAmount = order.amount();
+            if (!probe.missing().isEmpty()) {
+                List<IItemKey> globallyMissing = getMissingIngredients(order.item(), order.amount());
+                if (!globallyMissing.isEmpty()) {
+                    cancelAndNotify(orderIt, order, globallyMissing);
+                    return null;
+                }
+                dispatchAmount = maxProviderAmount(check, order.item(), order.amount(), Map.of(), Set.of());
+                if (dispatchAmount <= 0) return null; // another dynamic provider may cover the first slice
+            }
             return new DispatchCommand(
-                    order.id(), supply.pos, order.requester(), order.item(), order.amount());
+                    order.id(), supply.pos, order.requester(), order.item(), dispatchAmount);
         }
 
         // Real stock: compute effective availability (raw minus active reservations)
@@ -734,12 +762,83 @@ public class NetworkController implements PlanningView {
 
     /** Dry-run a new external order after reserving every order still waiting for dispatch. */
     public List<IItemKey> getMissingIngredientsAfterQueuedOrders(IItemKey item, long amount) {
-        Map<IItemKey, Long> claimed = new HashMap<>();
-        for (Order order : orderQueue.values()) {
-            claimed.merge(order.item(), order.amount(), Long::sum);
-        }
+        Map<IItemKey, Long> claimed = claimsAfterQueuedOrders();
         Set<IItemKey> visited = new HashSet<>();
         return collectMissing(item, amount, claimed, visited);
+    }
+
+    private Map<IItemKey, Long> claimsAfterQueuedOrders() {
+        Map<IItemKey, Long> claimed = new HashMap<>();
+        for (Order order : orderQueue.values()) {
+            // Simulate each queued order in FIFO order rather than claiming its target directly.
+            // This distinguishes stock fulfillment from craft fulfillment and also claims the
+            // ingredients that the earlier order will consume, so a shared raw material cannot be
+            // sold twice to two independent manual orders.
+            collectMissing(order.item(), order.amount(), claimed, new HashSet<>());
+        }
+        return claimed;
+    }
+
+    /**
+     * Largest amount, up to {@code cap}, whose supply chain remains satisfiable after all queued
+     * orders. Fulfillment is monotone in the network model (larger requests never need fewer
+     * resources), so the boundary is binary searched; every probe is a fresh dry run.
+     */
+    public long maxOrderAmountAfterQueuedOrders(IItemKey item, long cap) {
+        if (cap <= 0) return 0;
+        Map<IItemKey, Long> initialClaims = claimsAfterQueuedOrders();
+        if (collectMissing(item, cap, new HashMap<>(initialClaims), new HashSet<>()).isEmpty()) return cap;
+        long low = 0;
+        long high = cap - 1;
+        while (low < high) {
+            long mid = (low + high + 1) >>> 1;
+            if (collectMissing(item, mid, new HashMap<>(initialClaims), new HashSet<>()).isEmpty()) low = mid;
+            else high = mid - 1;
+        }
+        return low;
+    }
+
+    private record Probe(List<IItemKey> missing, Map<IItemKey, Long> claims) {}
+
+    /** Probe one dynamic provider with an isolated copy of the current claim and cycle state. */
+    private Probe probeProvider(ProviderCanFulfill check, IItemKey item, long amount,
+            Map<IItemKey, Long> baseClaims, Set<IItemKey> visited) {
+        Map<IItemKey, Long> probeClaims = new HashMap<>(baseClaims);
+        Set<IItemKey> probeVisited = new HashSet<>(visited);
+        int[] probeNodes = new int[] {0};
+        IngredientChecker checker = (ingredient, ingredientAmount) ->
+                collectMissing(ItemStorageLookup.of(ingredient), ingredientAmount,
+                        probeClaims, probeVisited, 0, probeNodes, false);
+        return new Probe(check.getMissingFor(item, amount, checker), probeClaims);
+    }
+
+    /** Probe inside the current dry run, preserving its depth and node budget. */
+    private Probe probeProviderWithin(ProviderCanFulfill check, IItemKey item, long amount,
+            Map<IItemKey, Long> baseClaims, Set<IItemKey> visited, int depth, int[] nodes) {
+        Map<IItemKey, Long> probeClaims = new HashMap<>(baseClaims);
+        IngredientChecker checker = (ingredient, ingredientAmount) ->
+                collectMissing(ItemStorageLookup.of(ingredient), ingredientAmount,
+                        probeClaims, visited, depth + 1, nodes, false);
+        return new Probe(check.getMissingFor(item, amount, checker), probeClaims);
+    }
+
+    /**
+     * Largest slice this provider can prove feasible. Production inputs are monotone in output
+     * amount for the supported recipe model (fewer outputs never need more ingredients), so the
+     * boundary is binary searched with a fresh dry run for every probe.
+     */
+    private long maxProviderAmount(ProviderCanFulfill check, IItemKey item, long amount,
+            Map<IItemKey, Long> baseClaims, Set<IItemKey> visited) {
+        if (amount <= 0) return 0;
+        if (probeProvider(check, item, amount, baseClaims, visited).missing().isEmpty()) return amount;
+        long low = 0;
+        long high = amount - 1;
+        while (low < high) {
+            long mid = (low + high + 1) >>> 1;
+            if (probeProvider(check, item, mid, baseClaims, visited).missing().isEmpty()) low = mid;
+            else high = mid - 1;
+        }
+        return low;
     }
 
     /**
@@ -755,7 +854,17 @@ public class NetworkController implements PlanningView {
     private List<IItemKey> collectMissing(
             IItemKey item, long amount,
             Map<IItemKey, Long> claimed, Set<IItemKey> visited) {
-        if (!visited.add(item)) return List.of(); // cycle guard: optimistically assume satisfiable
+        return collectMissing(item, amount, claimed, visited, 0, new int[] {0}, true);
+    }
+
+    private List<IItemKey> collectMissing(
+            IItemKey item, long amount,
+            Map<IItemKey, Long> claimed, Set<IItemKey> visited, int depth, int[] nodes, boolean allowProviderSplit) {
+        if (!visited.add(item)) return List.of(item); // cycles are conservatively unprovable in this dry run
+        if (++nodes[0] > 512 || depth > 32) {
+            visited.remove(item);
+            return List.of(item);
+        }
 
         try {
             // Sum real stock across all provider entries for this item
@@ -763,7 +872,9 @@ public class NetworkController implements PlanningView {
             List<SupplyEntry> entries = supplyTable.get(item);
             if (entries != null) {
                 for (SupplyEntry e : entries) {
-                    if (e.available > 0) realStock += e.available;
+                    if (e.available > 0) {
+                        realStock += reservationManager.effectiveAvailable(e.pos, item, e.available);
+                    }
                 }
             }
 
@@ -782,24 +893,68 @@ public class NetworkController implements PlanningView {
                 claimed.merge(item, effectiveStock, Long::sum);
             }
 
-            // Try the first dynamic provider (crafter) that covers this item
+            // Try dynamic providers that cover this item. With one provider a whole-remainder probe
+            // keeps deep craft chains linear. With several providers, allocate the largest feasible
+            // slice from each in turn; crafting requirements are monotone in output amount, so the
+            // slice boundary can be binary searched. Claims from an accepted slice remain visible to
+            // the next provider, preventing shared materials from being counted twice.
             if (entries != null) {
+                List<SupplyEntry> dynamic = new ArrayList<>();
                 for (SupplyEntry e : entries) {
-                    if (e.available != 0) continue; // skip real-stock entries
-                    ProviderCanFulfill check = providerChecks.get(e.pos);
-                    if (check == null) {
-                        // Provider registered supply with available=0 but never registered a
-                        // ProviderCanFulfill check — treat as unfulfillable so we don't silently
-                        // dispatch to a provider that cannot prove it can satisfy the request.
-                        LogisticsMod.LOGGER.warn("No ProviderCanFulfill registered for provider at {} — "
-                                + "treating as missing (missing registerProviderCheck call?)", e.pos);
-                        return List.of(item);
+                    if (e.available == 0) dynamic.add(e);
+                }
+                if (!dynamic.isEmpty()) {
+                    if (dynamic.size() == 1 || !allowProviderSplit) {
+                        List<IItemKey> lastMissing = List.of(item);
+                        boolean probed = false;
+                        for (SupplyEntry e : dynamic) {
+                            if (probed && !allowProviderSplit) break;
+                            ProviderCanFulfill check = providerChecks.get(e.pos);
+                            if (check == null) {
+                                LogisticsMod.LOGGER.warn("No ProviderCanFulfill registered for provider at {} — "
+                                        + "treating as missing (missing registerProviderCheck call?)", e.pos);
+                                continue;
+                            }
+                            probed = true;
+                            Probe probe = probeProviderWithin(check, item, remaining, claimed, visited, depth, nodes);
+                            if (probe.missing().isEmpty()) {
+                                claimed.clear();
+                                claimed.putAll(probe.claims());
+                                return List.of();
+                            }
+                            lastMissing = probe.missing();
+                        }
+                        return lastMissing;
                     }
-                    IngredientChecker checker = (ing, amt) ->
-                            collectMissing(ItemStorageLookup.of(ing), amt, claimed, visited);
-                    List<IItemKey> missing = check.getMissingFor(item, remaining, checker);
-                    if (missing.isEmpty()) return List.of();
-                    return missing; // return first failure; only one provider is tried
+
+                    long unallocated = remaining;
+                    Map<IItemKey, Long> combinedClaims = new HashMap<>(claimed);
+                    List<IItemKey> firstMissing = List.of(item);
+                    for (SupplyEntry e : dynamic) {
+                        if (unallocated <= 0) break;
+                        ProviderCanFulfill check = providerChecks.get(e.pos);
+                        if (check == null) {
+                            LogisticsMod.LOGGER.warn("No ProviderCanFulfill registered for provider at {} — "
+                                    + "treating as missing (missing registerProviderCheck call?)", e.pos);
+                            firstMissing = List.of(item);
+                            continue;
+                        }
+                        long slice = maxProviderAmount(check, item, unallocated, combinedClaims, visited);
+                        if (slice <= 0) continue;
+                        Probe probe = probeProvider(check, item, slice, combinedClaims, visited);
+                        if (!probe.missing().isEmpty()) {
+                            firstMissing = probe.missing();
+                            continue;
+                        }
+                        combinedClaims = probe.claims();
+                        unallocated -= slice;
+                    }
+                    if (unallocated <= 0) {
+                        claimed.clear();
+                        claimed.putAll(combinedClaims);
+                        return List.of();
+                    }
+                    return firstMissing;
                 }
             }
 
@@ -810,13 +965,16 @@ public class NetworkController implements PlanningView {
         }
     }
 
+
+    /** Total active provider reservation for one item; zero after all delivery lifecycle settlement. */
+    public long activeReservedAmount(IItemKey item) {
+        return reservationManager.activeAmountFor(item);
+    }
+
     /** Side-effect-free recursive craft preview over the live supply/crafter view. */
     public com.logistics.pipe.network.CraftPreviewPlanner.Result previewCraft(IItemKey item, long amount) {
-        Map<IItemKey, Long> initialClaims = new HashMap<>();
-        for (Order order : orderQueue.values()) {
-            initialClaims.merge(order.item(), order.amount(), Long::sum);
-        }
-        return new com.logistics.pipe.network.CraftPreviewPlanner().preview(item, amount, this, initialClaims);
+        return new com.logistics.pipe.network.CraftPreviewPlanner()
+                .preview(item, amount, this, claimsAfterQueuedOrders());
     }
 
     // ===== Crafter Snapshot Registration =====
@@ -978,7 +1136,13 @@ public class NetworkController implements PlanningView {
         if (entries == null || entries.isEmpty()) return List.of();
         List<PlanningView.SupplyPoint> result = new ArrayList<>(entries.size());
         for (SupplyEntry e : entries) {
-            result.add(new PlanningView.SupplyPoint(e.pos, e.available, e.priority));
+            long available = e.available > 0
+                    ? reservationManager.effectiveAvailable(e.pos, item, e.available)
+                    : e.available;
+            // A fully reserved positive entry is not a dynamic-provider marker; omit it rather
+            // than letting consumers mistake the zero for craft-on-demand capability.
+            if (e.available > 0 && available == 0) continue;
+            result.add(new PlanningView.SupplyPoint(e.pos, available, e.priority));
         }
         return Collections.unmodifiableList(result);
     }
@@ -1034,7 +1198,7 @@ public class NetworkController implements PlanningView {
         long total = 0;
         for (SupplyEntry e : entries) {
             if (e.available == 0) return Long.MAX_VALUE; // crafter: on-demand, effectively unlimited
-            total += e.available;
+            total += reservationManager.effectiveAvailable(e.pos, item, e.available);
         }
         return total;
     }
@@ -1047,7 +1211,9 @@ public class NetworkController implements PlanningView {
         for (Map.Entry<IItemKey, List<SupplyEntry>> entry : supplyTable.entrySet()) {
             long total = 0;
             for (SupplyEntry e : entry.getValue()) {
-                total += e.available; // 0 for crafters; positive for real stock
+                total += e.available == 0
+                        ? 0
+                        : reservationManager.effectiveAvailable(e.pos, entry.getKey(), e.available);
             }
             result.merge(entry.getKey().toStack(1), total, Long::sum);
         }
@@ -1066,7 +1232,7 @@ public class NetworkController implements PlanningView {
             boolean craftable = false;
             for (SupplyEntry supply : entry.getValue()) {
                 if (supply.available == 0) craftable = true;
-                else stock += supply.available;
+                else stock += reservationManager.effectiveAvailable(supply.pos, entry.getKey(), supply.available);
             }
             if (stock > 0 || craftable) {
                 result.put(entry.getKey(), new SupplyCapability(stock, craftable));

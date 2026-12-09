@@ -3,6 +3,7 @@ package com.logistics.pipe.network.packet;
 import com.logistics.LogisticsPipe;
 import com.logistics.pipe.network.NetworkRegistry;
 import com.logistics.pipe.network.PipeNetwork;
+import com.logistics.pipe.requester.RequesterAmounts;
 import com.logistics.pipe.ui.RequesterScreenHandler;
 import com.logistics.core.lib.platform.ServerNetworking;
 import net.minecraft.core.BlockPos;
@@ -32,7 +33,7 @@ public record RequestCraftPreviewPacket(int containerId, BlockPos pipePos, ItemS
 
     public void handle(ServerPlayer player) {
         RequesterScreenHandler menu = RequesterPacketSecurity.validateMenu(player, containerId, pipePos);
-        if (menu == null || amount <= 0 || amount > 576 || !menu.allowPreviewRequest() || menu.pipeEntity() == null) return;
+        if (menu == null || amount <= 0 || amount > RequesterAmounts.maxRequest() || !menu.allowPreviewRequest() || menu.pipeEntity() == null) return;
         if (!(NetworkRegistry.getOrCreateNetwork(menu.pipeEntity().getLevel(), pipePos) instanceof PipeNetwork network)) return;
         var result = network.previewCraft(com.logistics.core.lib.storage.ItemStorageLookup.of(item), amount);
         ServerNetworking.send(player, CraftPreviewResultPacket.from(containerId, pipePos, nonce, item, result));

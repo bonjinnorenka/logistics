@@ -21,6 +21,7 @@ public final class ItemReservation {
     public long amount;
     public final boolean hard;
     AllocationState state;
+    boolean supersededByNetScan;
 
     ItemReservation(ReservationId id, UUID orderId, BlockPos provider, BlockPos requester,
                     IItemKey item, long amount, boolean hard, AllocationState initialState) {

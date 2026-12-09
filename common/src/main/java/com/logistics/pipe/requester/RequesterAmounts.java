@@ -1,13 +1,26 @@
 package com.logistics.pipe.requester;
 
+import com.logistics.LogisticsConfigHost;
+import com.logistics.LogisticsPipe;
+
 /** Count formatting and validation shared by the requester screen and tests. */
 public final class RequesterAmounts {
-    public static final int MAX_REQUEST = 576;
+    public static final int DEFAULT_MAX_REQUEST = 65_536;
+    public static final int HARD_MAX_REQUEST = 1_000_000;
 
     private RequesterAmounts() {}
 
-    public static int clamp(int amount) {
-        return Math.max(1, Math.min(MAX_REQUEST, amount));
+    public static int maxRequest() {
+        return LogisticsConfigHost.get(LogisticsPipe.CONFIG.REQUESTER_MANUAL_ORDER_MAX);
+    }
+
+    public static int clamp(long amount) {
+        return clamp(amount, maxRequest());
+    }
+
+    public static int clamp(long amount, int max) {
+        int boundedMax = Math.max(1, Math.min(HARD_MAX_REQUEST, max));
+        return (int) Math.max(1L, Math.min((long) boundedMax, amount));
     }
 
     public static int parse(String text, int fallback) {

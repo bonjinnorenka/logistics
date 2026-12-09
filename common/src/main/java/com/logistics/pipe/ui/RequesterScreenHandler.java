@@ -4,12 +4,15 @@ import com.logistics.LogisticsPipe;
 import com.logistics.core.lib.platform.ServerNetworking;
 import com.logistics.pipe.block.entity.PipeBlockEntity;
 import com.logistics.pipe.network.NetworkRegistry;
+import com.logistics.pipe.network.LogisticsWorldData;
 import com.logistics.pipe.network.packet.SyncOrderMonitorPacket;
 import com.logistics.pipe.network.packet.SyncRequesterInventoryPacket;
 import com.logistics.pipe.requester.RequesterInventorySyncState;
 import com.logistics.pipe.requester.RequesterItemEntry;
 import com.logistics.pipe.requester.RequesterItemIdentity;
 import net.minecraft.core.BlockPos;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.level.Level;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.Container;
 import net.minecraft.world.entity.player.Inventory;
@@ -22,12 +25,18 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 /** Server-validated, revision-synchronized menu behind the modern requester screen. */
 public class RequesterScreenHandler extends AbstractContainerMenu {
     private static final int SYNC_INTERVAL_TICKS = 30;
     private static final int MAX_ORDER_RATE_PER_SECOND = 8;
+    private static final long ORDER_COOLDOWN_NANOS = 500_000_000L;
+    private static final int MAX_TRACKED_ORDER_KEYS = 1024;
+    private static final int MAX_CACHED_RESULTS_PER_KEY = 64;
+    private static final UUID UNKNOWN_PLAYER = new UUID(0L, 0L);
 
     private final PipeBlockEntity pipeEntity;
     @Nullable private final ServerPlayer viewer;
@@ -48,10 +57,22 @@ public class RequesterScreenHandler extends AbstractContainerMenu {
     private record CachedSupplySnapshot(long gameTime, LinkedHashMap<RequesterItemIdentity, RequesterItemEntry> snapshot) {}
     private static final Map<java.util.UUID, CachedSupplySnapshot> SUPPLY_SNAPSHOT_CACHE = new java.util.HashMap<>();
 
-    private final Deque<Long> orderRequestTimes = new ArrayDeque<>();
-    private final Deque<Long> recentNonces = new ArrayDeque<>();
     private long lastPreviewRequest;
     private long lastRefreshRequest;
+
+    private record OrderAdmissionKey(BlockPos pipePos, ResourceKey<Level> dimension, UUID playerId) {}
+
+    private static final class OrderAdmissionState {
+        private final Deque<Long> orderRequestTimes = new ArrayDeque<>();
+        private final LinkedHashMap<Long, List<com.logistics.pipe.network.packet.RequesterOrderResultPacket.LineResult>> results =
+                new LinkedHashMap<>();
+        private final LinkedHashMap<Long, List<LogisticsWorldData.OrderLine>> intents = new LinkedHashMap<>();
+        private long lastOrderAt;
+        private long lastMaxAt;
+    }
+
+    private static final LinkedHashMap<OrderAdmissionKey, OrderAdmissionState> ORDER_ADMISSION =
+            new LinkedHashMap<>();
 
     public RequesterScreenHandler(int syncId, Container playerInventory) {
         super(LogisticsPipe.SCREEN.REQUESTER, syncId);
@@ -83,8 +104,17 @@ public class RequesterScreenHandler extends AbstractContainerMenu {
     public BlockPos getPipePos() { return pipePos; }
     public void setPipePos(BlockPos pos) { this.pipePos = pos; }
     @Nullable public PipeBlockEntity pipeEntity() { return pipeEntity; }
+    public UUID viewerId() { return viewer == null ? UNKNOWN_PLAYER : viewer.getUUID(); }
     @Nullable public String targetModuleStateKey() { return targetModuleStateKey; }
     public RequesterInventorySyncState syncState() { return syncState; }
+
+    /** Latest server-side inventory revision; order/MAX requests echoing an older one are stale. */
+    public long serverRevision() { return serverRevision; }
+
+    /** Whether this exact item identity is present in the requester's current server-side capability view. */
+    public boolean isKnownRequesterItem(ItemStack stack) {
+        return !stack.isEmpty() && serverSnapshot().containsKey(RequesterItemIdentity.of(stack));
+    }
 
     /** Apply one inventory sync payload on the client. */
     public RequesterInventorySyncState.Result applySync(SyncRequesterInventoryPacket packet) {
@@ -112,22 +142,106 @@ public class RequesterScreenHandler extends AbstractContainerMenu {
         ticksSinceSync = Math.max(ticksSinceSync, SYNC_INTERVAL_TICKS - 3);
     }
 
-    /** Per-menu sliding-window rate limit plus nonce replay protection for manual orders. */
+    /** Pipe/player-scoped replay protection that survives closing and reopening the menu. */
     public boolean hasSeenOrderNonce(long nonce) {
-        return recentNonces.contains(nonce);
+        OrderAdmissionState state;
+        synchronized (ORDER_ADMISSION) {
+            state = ORDER_ADMISSION.get(orderAdmissionKey());
+        }
+        return state != null && state.results.containsKey(nonce);
     }
 
+    /**
+     * Shared manual-order admission for single and batch requests. A nonce is reserved before the
+     * order is evaluated; the completed result is then cached by {@link #recordOrderResult}.
+     */
     public boolean allowOrderRequest(long nonce) {
-        if (recentNonces.contains(nonce)) return false;
+        return allowOrderRequest(nonce, null);
+    }
+
+    /** Intent-aware variant; packets must use it so a reused nonce cannot borrow another order's result. */
+    public boolean allowOrderRequest(long nonce, @Nullable List<LogisticsWorldData.OrderLine> intent) {
         long now = System.nanoTime();
-        while (!orderRequestTimes.isEmpty() && now - orderRequestTimes.peekFirst() > 1_000_000_000L) {
-            orderRequestTimes.removeFirst();
+        OrderAdmissionState state = admissionState();
+        synchronized (state) {
+            if (state.results.containsKey(nonce)) return false;
+            while (!state.orderRequestTimes.isEmpty()
+                    && now - state.orderRequestTimes.peekFirst() > 1_000_000_000L) {
+                state.orderRequestTimes.removeFirst();
+            }
+            if (now - state.lastOrderAt < ORDER_COOLDOWN_NANOS) return false;
+            if (state.orderRequestTimes.size() >= MAX_ORDER_RATE_PER_SECOND) return false;
+            state.orderRequestTimes.addLast(now);
+            state.lastOrderAt = now;
+            state.results.put(nonce, null);
+            state.intents.put(nonce, intent == null ? null : copyIntent(intent));
+            while (state.results.size() > MAX_CACHED_RESULTS_PER_KEY) {
+                var eldest = state.results.entrySet().iterator();
+                Long eldestNonce = eldest.next().getKey();
+                eldest.remove();
+                state.intents.remove(eldestNonce);
+            }
+            return true;
         }
-        if (orderRequestTimes.size() >= MAX_ORDER_RATE_PER_SECOND) return false;
-        orderRequestTimes.addLast(now);
-        recentNonces.addLast(nonce);
-        while (recentNonces.size() > 64) recentNonces.removeFirst();
+    }
+
+    /** Cache the authoritative outcome so a retransmitted nonce is idempotent instead of reordered. */
+    public void recordOrderResult(
+            long nonce, List<com.logistics.pipe.network.packet.RequesterOrderResultPacket.LineResult> results) {
+        OrderAdmissionState state;
+        synchronized (ORDER_ADMISSION) {
+            state = ORDER_ADMISSION.get(orderAdmissionKey());
+        }
+        if (state == null) return;
+        synchronized (state) {
+            if (state.results.containsKey(nonce)) state.results.put(nonce, List.copyOf(results));
+        }
+    }
+
+    /** Cached outcome for a replayed nonce, or null when the nonce is unknown or still unresolved. */
+    public List<com.logistics.pipe.network.packet.RequesterOrderResultPacket.LineResult> cachedOrderResult(long nonce) {
+        return cachedOrderResult(nonce, null);
+    }
+
+    /** Intent-aware cached outcome. A nonce reused for different items/amounts is never answered with stale success. */
+    public List<com.logistics.pipe.network.packet.RequesterOrderResultPacket.LineResult> cachedOrderResult(
+            long nonce, @Nullable List<LogisticsWorldData.OrderLine> intent) {
+        OrderAdmissionState state;
+        synchronized (ORDER_ADMISSION) {
+            state = ORDER_ADMISSION.get(orderAdmissionKey());
+        }
+        if (state == null) return null;
+        synchronized (state) {
+            List<com.logistics.pipe.network.packet.RequesterOrderResultPacket.LineResult> result = state.results.get(nonce);
+            if (result == null || !intentsMatch(state.intents.get(nonce), intent)) return null;
+            return result;
+        }
+    }
+
+    private static List<LogisticsWorldData.OrderLine> copyIntent(List<LogisticsWorldData.OrderLine> intent) {
+        List<LogisticsWorldData.OrderLine> copy = new ArrayList<>(intent.size());
+        for (LogisticsWorldData.OrderLine line : intent) {
+            copy.add(new LogisticsWorldData.OrderLine(line.item().copyWithCount(1), line.amount()));
+        }
+        return List.copyOf(copy);
+    }
+
+    private static boolean intentsMatch(
+            @Nullable List<LogisticsWorldData.OrderLine> left, @Nullable List<LogisticsWorldData.OrderLine> right) {
+        if (left == null || right == null) return true; // legacy unit-test path only; packets always pass both
+        if (left.size() != right.size()) return false;
+        for (int i = 0; i < left.size(); i++) {
+            var a = left.get(i);
+            var b = right.get(i);
+            if (a.amount() != b.amount() || !ItemStack.isSameItemSameComponents(a.item(), b.item())) return false;
+        }
         return true;
+    }
+
+    private OrderAdmissionKey orderAdmissionKey() {
+        ResourceKey<Level> dimension = pipeEntity != null && pipeEntity.getLevel() != null
+                ? pipeEntity.getLevel().dimension() : Level.OVERWORLD;
+        return new OrderAdmissionKey(pipePos, dimension, viewer == null ? UNKNOWN_PLAYER : viewer.getUUID());
     }
 
     public boolean allowPreviewRequest() {
@@ -135,6 +249,29 @@ public class RequesterScreenHandler extends AbstractContainerMenu {
         if (now - lastPreviewRequest < 250_000_000L) return false;
         lastPreviewRequest = now;
         return true;
+    }
+
+    public boolean allowMaxRequest() {
+        long now = System.nanoTime();
+        OrderAdmissionState state = admissionState();
+        synchronized (state) {
+            if (now - state.lastMaxAt < 500_000_000L) return false;
+            state.lastMaxAt = now;
+            return true;
+        }
+    }
+
+    private OrderAdmissionState admissionState() {
+        synchronized (ORDER_ADMISSION) {
+            OrderAdmissionState state = ORDER_ADMISSION.computeIfAbsent(orderAdmissionKey(), key -> new OrderAdmissionState());
+            while (ORDER_ADMISSION.size() > MAX_TRACKED_ORDER_KEYS) {
+                var eldest = ORDER_ADMISSION.entrySet().iterator();
+                if (!eldest.hasNext()) break;
+                eldest.next();
+                eldest.remove();
+            }
+            return state;
+        }
     }
 
     @Override

@@ -528,6 +528,12 @@ public class ProviderModule implements MenuModule, TickingModule, DispatchableMo
     }
 
     /** Load the dispatch queue from NBT state. Returns an empty queue if nothing is stored. */
+
+    /** Total item count committed to this provider's unextracted dispatch queue. */
+    public long pendingDispatchAmount(PipeContext ctx) {
+        return loadQueue(ctx).getReservations().values().stream().mapToLong(Long::longValue).sum();
+    }
+
     private ProviderDispatchQueue loadQueue(PipeContext ctx) {
         return readQueue(ctx.moduleState(this));
     }
@@ -630,7 +636,7 @@ public class ProviderModule implements MenuModule, TickingModule, DispatchableMo
         ctx.saveInt(this, TICKS_SINCE_SCAN, 0);
         ILogisticsNetwork network = NetworkRegistry.getOrCreateNetwork(ctx.world(), ctx.pos());
         if (network != null) {
-            network.registerSupply(ctx.pos(), new HashMap<>(), SUPPLY_PRIORITY);
+            network.registerSupplyNetOfDispatchQueue(ctx.pos(), new HashMap<>(), SUPPLY_PRIORITY);
         }
         ctx.markDirtyAndSync();
     }
@@ -673,13 +679,13 @@ public class ProviderModule implements MenuModule, TickingModule, DispatchableMo
 
         List<Direction> inventoryFaces = ctx.getInventoryConnections();
         if (inventoryFaces.isEmpty()) {
-            network.registerSupply(ctx.pos(), new HashMap<>(), SUPPLY_PRIORITY);
+            network.registerSupplyNetOfDispatchQueue(ctx.pos(), new HashMap<>(), SUPPLY_PRIORITY);
             return;
         }
 
         ProviderMode mode = getMode(ctx);
         Map<ItemStack, Long> availableItems = aggregateInventoryItems(ctx, inventoryFaces, mode);
-        network.registerSupply(ctx.pos(), toKeyMap(availableItems), SUPPLY_PRIORITY);
+        network.registerSupplyNetOfDispatchQueue(ctx.pos(), toKeyMap(availableItems), SUPPLY_PRIORITY);
 
         if (!availableItems.isEmpty() && NetDbg.isEnabled()) {
             long totalItems = availableItems.values().stream().mapToLong(Long::longValue).sum();
@@ -700,9 +706,17 @@ public class ProviderModule implements MenuModule, TickingModule, DispatchableMo
         // does not double-count items that are reserved but not yet physically extracted.
         Map<String, Long> reservations = loadQueue(ctx).getReservations();
         if (!reservations.isEmpty()) {
+            RegistryOps<Tag> ops = ctx.world().registryAccess().createSerializationContext(NbtOps.INSTANCE);
             for (Map.Entry<IItemKey, Long> entry : new ArrayList<>(keyAmounts.entrySet())) {
-                String id = BuiltInRegistries.ITEM.getKey(entry.getKey().toStack(1).getItem()).toString();
-                long adjusted = ProviderDispatchQueue.subtractReservation(entry.getValue(), reservations, id);
+                ItemStack stack = keyToStack.get(entry.getKey());
+                String id = BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
+                CompoundTag itemTag = ItemStack.CODEC.encodeStart(ops, stack.copyWithCount(1))
+                        .result()
+                        .filter(tag -> tag instanceof CompoundTag)
+                        .map(tag -> (CompoundTag) tag)
+                        .orElse(null);
+                String reservationKey = ProviderDispatchQueue.reservationKey(id, itemTag);
+                long adjusted = ProviderDispatchQueue.subtractReservation(entry.getValue(), reservations, reservationKey);
                 if (adjusted == 0) {
                     keyAmounts.remove(entry.getKey());
                     keyToStack.remove(entry.getKey());

@@ -192,6 +192,11 @@ public class PipeNetwork implements ILogisticsNetwork {
     }
 
     @Override
+    public void registerSupplyNetOfDispatchQueue(BlockPos pos, Map<IItemKey, Long> items, int priority) {
+        controller.registerSupplyNetOfDispatchQueue(pos, items, priority);
+    }
+
+    @Override
     public void registerSupplyCapabilities(
             BlockPos pos, Map<IItemKey, SupplyCapability> items, int priority) {
         controller.registerSupplyCapabilities(pos, items, priority);
@@ -264,6 +269,16 @@ public class PipeNetwork implements ILogisticsNetwork {
     /** Side-effect-free recursive craft preview over the live supply view. */
     public CraftPreviewPlanner.Result previewCraft(IItemKey item, long amount) {
         return controller.previewCraft(item, amount);
+    }
+
+    /** Conservative maximum that remains satisfiable after already queued orders. */
+    public long maxOrderAmountAfterQueuedOrders(IItemKey item, long cap) {
+        return controller.maxOrderAmountAfterQueuedOrders(item, cap);
+    }
+
+    /** Total active provider reservation for one item; used by conservation diagnostics. */
+    public long activeReservedAmount(IItemKey item) {
+        return controller.activeReservedAmount(item);
     }
 
     @Override

@@ -172,6 +172,12 @@ public final class LogisticsPipe extends LogisticsMod implements DomainBootstrap
                 .describe("Fixed item speed in logistics network pipes (blocks/tick, max 1.0)")
                 .register();
 
+        public static final ConfigKey<Integer> REQUESTER_MANUAL_ORDER_MAX =
+                pipes.defineInt("requester_manual_order_max", 65_536)
+                        .range(1, 1_000_000)
+                        .describe("Maximum amount accepted for one manual Requester order line")
+                        .register();
+
         // ---- fluid pipe + pump (fluids.json) ----
 
         public static final ConfigKey<Integer> FLUID_PIPE_BASE_TRANSFER_RATE =

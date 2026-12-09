@@ -14,6 +14,8 @@ import com.logistics.pipe.network.packet.RequestItemPacket;
 import com.logistics.pipe.network.packet.RefreshRequesterInventoryPacket;
 import com.logistics.pipe.network.packet.RequestBatchOrderPacket;
 import com.logistics.pipe.network.packet.RequestCraftPreviewPacket;
+import com.logistics.pipe.network.packet.RequestMaxAmountPacket;
+import com.logistics.pipe.network.packet.MaxAmountResultPacket;
 import com.logistics.pipe.network.packet.CraftPreviewResultPacket;
 import com.logistics.pipe.network.packet.RequesterOrderResultPacket;
 import com.logistics.pipe.network.packet.SetFluidSupplierPacket;
@@ -38,6 +40,7 @@ public final class NeoForgePacketRegistration {
     private static volatile Consumer<ConfigSyncPacket> configSyncHandler = packet -> {};
     private static volatile Consumer<RequesterOrderResultPacket> requesterOrderResultHandler = packet -> {};
     private static volatile Consumer<CraftPreviewResultPacket> craftPreviewResultHandler = packet -> {};
+    private static volatile Consumer<MaxAmountResultPacket> maxAmountResultHandler = packet -> {};
 
     private NeoForgePacketRegistration() {}
 
@@ -64,6 +67,10 @@ public final class NeoForgePacketRegistration {
         craftPreviewResultHandler = handler;
     }
 
+    public static void registerMaxAmountResultHandler(Consumer<MaxAmountResultPacket> handler) {
+        maxAmountResultHandler = handler;
+    }
+
     public static void registerSyncOrderMonitorHandler(Consumer<SyncOrderMonitorPacket> handler) {
         syncOrderMonitorHandler = handler;
     }
@@ -81,7 +88,7 @@ public final class NeoForgePacketRegistration {
     }
 
     private static void registerPayloads(RegisterPayloadHandlersEvent event) {
-        PayloadRegistrar registrar = event.registrar("1");
+        PayloadRegistrar registrar = event.registrar("2");
 
         registrar.playToServer(RequestItemPacket.TYPE, RequestItemPacket.CODEC,
                 (packet, context) -> context.enqueueWork(() -> packet.handle((ServerPlayer) context.player())));
@@ -90,6 +97,8 @@ public final class NeoForgePacketRegistration {
         registrar.playToServer(RequestBatchOrderPacket.TYPE, RequestBatchOrderPacket.CODEC,
                 (packet, context) -> context.enqueueWork(() -> packet.handle((ServerPlayer) context.player())));
         registrar.playToServer(RequestCraftPreviewPacket.TYPE, RequestCraftPreviewPacket.CODEC,
+                (packet, context) -> context.enqueueWork(() -> packet.handle((ServerPlayer) context.player())));
+        registrar.playToServer(RequestMaxAmountPacket.TYPE, RequestMaxAmountPacket.CODEC,
                 (packet, context) -> context.enqueueWork(() -> packet.handle((ServerPlayer) context.player())));
         registrar.playToServer(SetSatelliteIdPacket.TYPE, SetSatelliteIdPacket.CODEC,
                 (packet, context) -> context.enqueueWork(() -> packet.handle((ServerPlayer) context.player())));
@@ -114,6 +123,8 @@ public final class NeoForgePacketRegistration {
                 (packet, context) -> context.enqueueWork(() -> requesterOrderResultHandler.accept(packet)));
         registrar.playToClient(CraftPreviewResultPacket.TYPE, CraftPreviewResultPacket.CODEC,
                 (packet, context) -> context.enqueueWork(() -> craftPreviewResultHandler.accept(packet)));
+        registrar.playToClient(MaxAmountResultPacket.TYPE, MaxAmountResultPacket.CODEC,
+                (packet, context) -> context.enqueueWork(() -> maxAmountResultHandler.accept(packet)));
         registrar.playToClient(SyncFabricatorOutputsPacket.TYPE, SyncFabricatorOutputsPacket.CODEC,
                 (packet, context) -> context.enqueueWork(() -> syncFabricatorOutputsHandler.accept(packet)));
         registrar.playToClient(SyncMachineRecipesPacket.TYPE, SyncMachineRecipesPacket.CODEC,
