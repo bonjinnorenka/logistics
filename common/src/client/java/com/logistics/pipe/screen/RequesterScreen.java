@@ -269,7 +269,10 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         String signature = query + '\u0001' + filter + '\u0001' + sort + '\u0001' + ascending
                 + '\u0001' + cols + '\u0001' + rows
                 + '\u0001' + getMenu().syncState().revision() + '\u0001' + data.mutationVersion();
-        if (!resetScroll && signature.equals(browserSignature)) return;
+        if (!resetScroll && signature.equals(browserSignature)) {
+            updateRequestButton();
+            return;
+        }
         browserSignature = signature;
         visible.clear();
         visible.addAll(RequesterItemBrowser.apply(getMenu().syncState().entries(), query,
@@ -291,11 +294,12 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
     }
 
     private void requestSelected() {
-        if (selected == null || orderInFlight) return;
+        if (selected == null || orderInFlight || mode != Mode.BROWSE) return;
         orderInFlight = true;
         orderNonce = sessionSeed + random.nextLong();
         orderSentAt = System.currentTimeMillis();
         ClientNetworking.send(new RequestItemPacket(getMenu().getPipePos(), selectedStack, amount(), getMenu().containerId, orderNonce));
+        updateRequestButton();
     }
 
     private void previewSelected() {
@@ -467,6 +471,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
             orderInFlight = false;
             status = localizedOrderStatus("UNKNOWN_RESULT");
             lastResultTime = now;
+            updateRequestButton();
         }
         if (batchInFlight && now - batchSentAt > 8_000) {
             batchInFlight = false;
@@ -678,8 +683,17 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
             graphics.renderItem(selectedStack, slot.x() + 6, slot.y() + 6);
             graphics.renderItemDecorations(font, selectedStack, slot.x() + 6, slot.y() + 6);
         }
+        boolean tooltipMode = layout.selectionInfoMode == RequesterLayout.SelectionInfoMode.TOOLTIP;
+        if (!selectedStack.isEmpty() && tooltipMode && mouseX >= slot.x() && mouseX < slot.right()
+                && mouseY >= slot.y() && mouseY < slot.bottom()) {
+            RequesterItemEntry selectedEntry = selected == null ? null : getMenu().syncState().get(selected);
+            String stock = selectedEntry == null ? "-" : String.format("%,d", selectedEntry.stock());
+            graphics.renderComponentTooltip(font, List.of(
+                    selectedStack.getHoverName(),
+                    Component.translatable("gui.logistics.requester.tooltip_stock", stock)), mouseX, mouseY);
+        }
         RequesterLayout.Rect info = absoluteRect(layout.selectionText);
-        if (info.width() <= 0) return;
+        if (tooltipMode || info.width() <= 0) return;
         String name = selectedStack.isEmpty() ? tr("gui.logistics.requester.no_selection") : selectedStack.getHoverName().getString();
         String clippedName = clipWithEllipsis(name, info.width());
         graphics.drawString(font, clippedName, info.x(), info.y(), 0x333333, false);
@@ -789,6 +803,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         status = builder.toString();
         lastResultAccepted = RequesterOrderResults.allAccepted(packet.results());
         lastResultTime = System.currentTimeMillis();
+        updateRequestButton();
     }
 
     public void handlePreview(CraftPreviewResultPacket packet) {

@@ -91,6 +91,22 @@ class RequesterLayoutTest {
     }
 
     @Test
+    @DisplayName("narrow layout exposes selection details through a tooltip without reducing wider layout capacity")
+    void narrowSelectionDetailsUseTooltipFallback() {
+        RequesterLayout.Metrics narrow = RequesterLayout.compute(260, 240, false);
+        RequesterLayout.Metrics compact = RequesterLayout.compute(480, 270, false);
+        RequesterLayout.Metrics spacious = RequesterLayout.compute(640, 360, false);
+
+        assertThat(narrow.style).isEqualTo(RequesterLayout.Style.NARROW);
+        assertThat(narrow.selectionText.width()).isLessThanOrEqualTo(0);
+        assertThat(narrow.selectionInfoMode).isEqualTo(RequesterLayout.SelectionInfoMode.TOOLTIP);
+        assertThat(compact.selectionInfoMode).isEqualTo(RequesterLayout.SelectionInfoMode.TEXT);
+        assertThat(spacious.selectionInfoMode).isEqualTo(RequesterLayout.SelectionInfoMode.TEXT);
+        assertThat(compact.cols * compact.rows).isGreaterThanOrEqualTo(100);
+        assertThat(spacious.rows).isGreaterThan(8);
+    }
+
+    @Test
     @DisplayName("the final partial page is reported as the last page at maximum scroll")
     void finalPartialPageNumberIsConsistent() {
         int cols = 20;

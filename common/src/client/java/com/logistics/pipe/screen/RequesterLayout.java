@@ -20,6 +20,8 @@ public final class RequesterLayout {
 
     public enum Style { SPACIOUS, COMPACT, NARROW }
 
+    public enum SelectionInfoMode { TEXT, TOOLTIP }
+
     public enum Control {
         PAGE_PREVIOUS,
         PAGE_NEXT,
@@ -83,6 +85,7 @@ public final class RequesterLayout {
         public final int footerHeight;
         public final Rect selectionSlot;
         public final Rect selectionText;
+        public final SelectionInfoMode selectionInfoMode;
         private final EnumMap<Control, Rect> controls;
 
         private Metrics(
@@ -98,6 +101,7 @@ public final class RequesterLayout {
                 int footerHeight,
                 Rect selectionSlot,
                 Rect selectionText,
+                SelectionInfoMode selectionInfoMode,
                 EnumMap<Control, Rect> controls) {
             this.style = style;
             this.imageWidth = imageWidth;
@@ -111,6 +115,7 @@ public final class RequesterLayout {
             this.footerHeight = footerHeight;
             this.selectionSlot = selectionSlot;
             this.selectionText = selectionText;
+            this.selectionInfoMode = selectionInfoMode;
             this.controls = controls;
         }
 
@@ -183,8 +188,9 @@ public final class RequesterLayout {
             case NARROW -> 54;
         });
 
+        SelectionInfoMode selectionInfoMode = style == Style.NARROW ? SelectionInfoMode.TOOLTIP : SelectionInfoMode.TEXT;
         return new Metrics(style, imageWidth, imageHeight, listX, listY, cols, rows, contentBottom, bottomY,
-                footerHeight, selectionSlot, selectionText, controls);
+                footerHeight, selectionSlot, selectionText, selectionInfoMode, controls);
     }
 
     private static Rect layoutSpacious(int imageWidth, int bottomY, EnumMap<Control, Rect> controls) {
