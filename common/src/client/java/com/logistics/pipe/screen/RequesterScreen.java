@@ -470,10 +470,17 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
             if (row >= 0 && row < history.size()) {
                 if (button == 1) RequesterClientData.get().removeHistory(row);
                 else if (!history.get(row).item().isEmpty()) {
-                    cart.addAll(RequesterClientData.aggregate(List.of(new RequesterClientData.CartLine(
+                    List<RequesterClientData.CartLine> merged = new ArrayList<>(cart);
+                    merged.addAll(RequesterClientData.aggregate(List.of(new RequesterClientData.CartLine(
                             history.get(row).item(), history.get(row).amount()))));
-                    cart = new ArrayList<>(RequesterClientData.aggregate(cart));
-                    setMode(Mode.CART);
+                    merged = new ArrayList<>(RequesterClientData.aggregate(merged));
+                    if (merged.size() > RequestBatchOrderPacket.MAX_LINES) {
+                        status = tr("gui.logistics.requester.batch_too_large", RequestBatchOrderPacket.MAX_LINES);
+                        lastResultTime = System.currentTimeMillis();
+                    } else {
+                        cart = merged;
+                        setMode(Mode.CART);
+                    }
                 }
                 return true;
             }
