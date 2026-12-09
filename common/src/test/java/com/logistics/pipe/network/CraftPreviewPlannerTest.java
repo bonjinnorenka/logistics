@@ -78,7 +78,7 @@ class CraftPreviewPlannerTest extends MinecraftTestEnvironment {
     }
 
     @Test
-    void capacityLimitIsReportedUncertainRatherThanAFalseNegative() {
+    void capacityLimitIsReportedWithoutReducingEventualProduction() {
         NetworkController controller = new NetworkController();
         IItemKey plank = new TestItemKey(Items.OAK_PLANKS);
         IItemKey log = new TestItemKey(Items.OAK_LOG);
@@ -87,7 +87,7 @@ class CraftPreviewPlannerTest extends MinecraftTestEnvironment {
 
         CraftPreviewPlanner.Result preview = controller.previewCraft(plank, 8);
         assertTrue(preview.capacityLimited());
-        assertTrue(preview.uncertain());
+        assertFalse(preview.uncertain(), "buffer capacity is pacing information, not a cap on eventual production");
     }
 
     @Test

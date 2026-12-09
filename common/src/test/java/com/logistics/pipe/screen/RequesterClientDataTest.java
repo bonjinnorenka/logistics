@@ -12,11 +12,12 @@ import static org.junit.jupiter.api.Assertions.*;
 class RequesterClientDataTest extends MinecraftTestEnvironment {
     @Test
     void aggregationSplitsOverflowInsteadOfDiscardingIt() {
+        int max = com.logistics.pipe.requester.RequesterAmounts.maxRequest();
         List<RequesterClientData.CartLine> aggregated = RequesterClientData.aggregate(List.of(
-                new RequesterClientData.CartLine(new ItemStack(Items.DIAMOND), 576),
+                new RequesterClientData.CartLine(new ItemStack(Items.DIAMOND), max),
                 new RequesterClientData.CartLine(new ItemStack(Items.DIAMOND), 20)));
         assertEquals(2, aggregated.size());
-        assertEquals(576, aggregated.get(0).amount());
+        assertEquals(max, aggregated.get(0).amount());
         assertEquals(20, aggregated.get(1).amount());
     }
 

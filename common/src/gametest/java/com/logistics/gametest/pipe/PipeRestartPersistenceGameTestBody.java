@@ -5,11 +5,14 @@ import com.logistics.pipe.block.entity.PipeBlockEntity;
 import com.logistics.pipe.network.PipeNetwork;
 import com.logistics.pipe.network.NetworkRegistry;
 import com.logistics.pipe.network.LogisticsWorldData;
+import com.logistics.pipe.network.packet.RequesterOrderResultPacket;
 import com.logistics.core.lib.network.FulfillmentMode;
 import com.logistics.core.lib.storage.ItemStorageLookup;
 import com.logistics.core.lib.pipe.TravelingItem;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.network.chat.Component;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.item.ItemStack;
@@ -99,6 +102,48 @@ public final class PipeRestartPersistenceGameTestBody {
                 return;
             }
             verifyRestartedCargo(context, level, pipe1, pipe2, pipe3, chestPos, observedRestoredAccounting[0]);
+        });
+    }
+
+    /** Write and reload one manual-order receipt through the real two-process world save path. */
+    public static void testOrderReceiptSurvivesActualServerRestart(GameTestHelper context) {
+        String phase = System.getenv().getOrDefault("LOGISTICS_RESTART_PHASE", "off");
+        if (!"write".equals(phase) && !"verify".equals(phase)) {
+            context.succeed();
+            return;
+        }
+        ServerLevel level = context.getLevel();
+        BlockPos requester = LANE_ORIGIN.offset(0, 0, 12);
+        java.util.UUID player = java.util.UUID.fromString("8f7f4d62-a608-4b57-9428-4f34f5a81053");
+        long nonce = 65_536_123L;
+        var intent = java.util.List.of(new LogisticsWorldData.OrderLine(new ItemStack(Items.DIAMOND), 65_536));
+        if ("write".equals(phase)) {
+            var results = java.util.List.of(new RequesterOrderResultPacket.LineResult(
+                    new ItemStack(Items.DIAMOND), 65_536, "ACCEPTED", 0, java.util.List.of()));
+            LogisticsWorldData.recordOrderReceipt(level, requester, player, nonce, false, intent, results);
+            context.runAfterDelay(2, context::succeed);
+            return;
+        }
+        context.runAfterDelay(20, () -> {
+            var receipt = LogisticsWorldData.findOrderReceipt(level, requester, player, nonce, false, intent);
+            if (receipt == null || receipt.size() != 1 || !"ACCEPTED".equals(receipt.getFirst().status())
+                    || receipt.getFirst().amount() != 65_536) {
+                context.fail("manual-order receipt did not survive the server restart");
+                return;
+            }
+            var wrongIntent = java.util.List.of(new LogisticsWorldData.OrderLine(new ItemStack(Items.EMERALD), 65_536));
+            if (LogisticsWorldData.findOrderReceipt(level, requester, player, nonce, false, wrongIntent) != null) {
+                context.fail("manual-order receipt replay ignored the item identity");
+                return;
+            }
+            ItemStack namedDiamond = new ItemStack(Items.DIAMOND);
+            namedDiamond.set(DataComponents.CUSTOM_NAME, Component.literal("different component"));
+            var wrongComponents = java.util.List.of(new LogisticsWorldData.OrderLine(namedDiamond, 65_536));
+            if (LogisticsWorldData.findOrderReceipt(level, requester, player, nonce, false, wrongComponents) != null) {
+                context.fail("manual-order receipt replay ignored data components");
+                return;
+            }
+            context.succeed();
         });
     }
 

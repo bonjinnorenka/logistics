@@ -486,14 +486,36 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
         controller.recordDispatched(cmd.orderId(), 32L);
         controller.notifyDelivery(orderId, REQUESTER, diamond(), 12L);
 
-        // 20 of the 32 are still in flight, so only 12 of the provider's stock is free again.
-        controller.registerSupply(PROVIDER1, Map.of(diamond(), 32L), 1);
+        // A fresh provider scan is net of committed work. Model the realistic remainder here:
+        // 12 uncommitted items remain physically available while 20 are still in flight.
+        controller.registerSupplyNetOfDispatchQueue(PROVIDER1, Map.of(diamond(), 12L), 1);
         controller.placeOrder(diamond(), 32L, REQUESTER2);
 
         NetworkController.DispatchCommand second = controller.nextDispatchable();
         assertNotNull(second);
         assertEquals(12L, second.amount(),
                 "A partial delivery must release only what arrived, not the whole reservation");
+    }
+
+
+    @Test
+    void testNetScanSupersessionStillTracksDeliveryLifecycle() {
+        controller.registerSupply(PROVIDER1, Map.of(diamond(), 32L), 1);
+        UUID orderId = controller.placeOrder(diamond(), 32L, REQUESTER);
+        NetworkController.DispatchCommand cmd = controller.nextDispatchable();
+        assertNotNull(cmd);
+        controller.recordDispatched(orderId, 32L);
+
+        controller.registerSupplyNetOfDispatchQueue(PROVIDER1, Map.of(), 1);
+        controller.notifyDelivery(orderId, REQUESTER, diamond(), 12L);
+
+        var partial = controller.snapshotOrders(10).getFirst();
+        assertEquals(20L, partial.inTransit());
+        assertEquals(20L, partial.reserved(), "the unresolved in-flight reservation must survive the net scan");
+        assertEquals(0L, controller.getAvailableAmount(diamond()));
+
+        controller.notifyDelivery(orderId, REQUESTER, diamond(), 20L);
+        assertEquals(0L, controller.getOrderedAmountFor(REQUESTER, diamond()));
     }
 
     @Test
@@ -538,9 +560,9 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
         assertNotNull(cmd);
         controller.recordDispatched(cmd.orderId(), 32L);
 
-        // The provider rescans before the items physically leave, so it re-advertises stock that
-        // is entirely spoken for. A second chest holds the same item at lower priority.
-        controller.registerSupply(PROVIDER1, Map.of(diamond(), 32L), 1);
+        // The provider rescans net of its committed dispatch queue, so it contributes no
+        // uncommitted stock. A second chest holds the same item at lower priority.
+        controller.registerSupplyNetOfDispatchQueue(PROVIDER1, Map.of(), 1);
         controller.registerSupply(PROVIDER2, Map.of(diamond(), 32L), 2);
         controller.placeOrder(diamond(), 32L, REQUESTER2);
 
@@ -682,6 +704,27 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
                 "Once the nearest provider is fully reserved the next one must still be reachable");
     }
 
+    @Test
+    void nextDispatchable_dynamicProviderOrderMatchesTheAdmissionDryRun() {
+        NetworkController controller = new NetworkController(pipeLine()::hopDistance);
+        controller.registerSupply(NEAR_PROVIDER, Map.of(diamond(), 0L), 5);
+        controller.registerSupply(FAR_PROVIDER, Map.of(diamond(), 0L), 5);
+        controller.registerSupply(new BlockPos(0, 2, 0), Map.of(emerald(), 10L), 1);
+        controller.registerProviderCheck(NEAR_PROVIDER, (amount, checker) ->
+                checker.check(new ItemStack(Items.EMERALD), amount * 2));
+        controller.registerProviderCheck(FAR_PROVIDER, (amount, checker) ->
+                checker.check(new ItemStack(Items.EMERALD), amount));
+
+        assertTrue(controller.getMissingIngredientsAfterQueuedOrders(diamond(), 10L).isEmpty(),
+                "the admission dry-run should use the efficient base-order crafter first");
+        controller.placeOrder(diamond(), 10L, ORDER_SOURCE);
+        NetworkController.DispatchCommand cmd = controller.nextDispatchable();
+        assertNotNull(cmd);
+        assertEquals(FAR_PROVIDER, cmd.provider(),
+                "dispatch must not reallocate the craft to the nearer but ingredient-inefficient crafter");
+        assertEquals(10L, cmd.amount());
+    }
+
     // ===== merge =====
 
     @Test
@@ -777,6 +820,52 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
         assertNotNull(cmd, "Order should dispatch when ingredients are available");
         assertEquals(CRAFTER_POS, cmd.provider());
         assertEquals(4L, cmd.amount());
+    }
+
+
+    @Test
+    void testDispatchSkipsIncapableCrafterAndUsesCapableAlternative() {
+        controller.registerSupply(CRAFTER_POS, Map.of(oakPlanks(), 0L), 4);
+        controller.registerSupply(CRAFTER_POS2, Map.of(oakPlanks(), 0L), 5);
+        controller.registerSupply(PROVIDER1, Map.of(emerald(), 8L), 1);
+        controller.registerProviderCheck(CRAFTER_POS, (amount, checker) ->
+                checker.check(new ItemStack(Items.OAK_LOG), amount));
+        controller.registerProviderCheck(CRAFTER_POS2, (amount, checker) ->
+                checker.check(new ItemStack(Items.EMERALD), amount));
+
+        controller.placeOrder(oakPlanks(), 4L, REQUESTER);
+
+        NetworkController.DispatchCommand cmd = controller.nextDispatchable();
+        assertNotNull(cmd, "A capable alternative crafter should be used");
+        assertEquals(CRAFTER_POS2, cmd.provider());
+        assertEquals(4L, cmd.amount());
+    }
+
+
+    @Test
+    void testDispatchSplitsOrderAcrossCraftersWithDistinctIngredients() {
+        controller.registerSupply(CRAFTER_POS, Map.of(oakPlanks(), 0L), 4);
+        controller.registerSupply(CRAFTER_POS2, Map.of(oakPlanks(), 0L), 5);
+        controller.registerSupply(PROVIDER1, Map.of(emerald(), 6L, ironIngot(), 4L), 1);
+        controller.registerProviderCheck(CRAFTER_POS, (amount, checker) ->
+                checker.check(new ItemStack(Items.EMERALD), amount));
+        controller.registerProviderCheck(CRAFTER_POS2, (amount, checker) ->
+                checker.check(new ItemStack(Items.IRON_INGOT), amount));
+
+        UUID orderId = controller.placeOrder(oakPlanks(), 10L, REQUESTER);
+        NetworkController.DispatchCommand first = controller.nextDispatchable();
+        assertNotNull(first, "the first crafter should accept its feasible slice");
+        assertEquals(CRAFTER_POS, first.provider());
+        assertEquals(6L, first.amount());
+        controller.recordDispatched(orderId, 6L);
+
+        // Model the first crafter's ingredients becoming committed; the remainder must move to the
+        // second crafter rather than being re-promised against the same six emeralds.
+        controller.registerSupply(PROVIDER1, Map.of(emerald(), 0L, ironIngot(), 4L), 1);
+        NetworkController.DispatchCommand second = controller.nextDispatchable();
+        assertNotNull(second, "the remaining slice should use the second crafter");
+        assertEquals(CRAFTER_POS2, second.provider());
+        assertEquals(4L, second.amount());
     }
 
     @Test
@@ -946,7 +1035,7 @@ class NetworkControllerTest extends MinecraftTestEnvironment {
 
         // The provider's next scan republishes raw stock; the released reservation must not hide
         // the requeued forty from that refresh.
-        controller.registerSupply(PROVIDER1, Map.of(diamond(), 100L), 1);
+        controller.registerSupplyNetOfDispatchQueue(PROVIDER1, Map.of(diamond(), 100L), 1);
         NetworkController.DispatchCommand reassignment = controller.nextDispatchable();
         assertNotNull(reassignment);
         assertEquals(40L, reassignment.amount());

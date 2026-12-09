@@ -107,6 +107,7 @@ class ConfigSyncTest {
             pathOf(LogisticsPipe.CONFIG.PIPE_MIN_SPEED),
             pathOf(LogisticsPipe.CONFIG.PIPE_GOLD_POWERED_SPEED),
             pathOf(LogisticsPipe.CONFIG.PIPE_LOGISTICS_SPEED),
+            pathOf(LogisticsPipe.CONFIG.REQUESTER_MANUAL_ORDER_MAX),
             pathOf(LogisticsPower.CONFIG.MAGMATIC_OUTPUT),
             pathOf(LogisticsPower.CONFIG.MAGMATIC_BUFFER_CAPACITY),
             pathOf(LogisticsPower.CONFIG.MAGMATIC_TANK_CAPACITY),

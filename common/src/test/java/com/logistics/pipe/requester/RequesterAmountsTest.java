@@ -20,9 +20,28 @@ class RequesterAmountsTest {
 
     @Test
     void amountIsClampedToProtocolCap() {
+        assertEquals(1, RequesterAmounts.clamp(Integer.MIN_VALUE));
         assertEquals(1, RequesterAmounts.clamp(-5));
-        assertEquals(576, RequesterAmounts.clamp(999));
+        assertEquals(1, RequesterAmounts.clamp(0));
+        assertEquals(1, RequesterAmounts.clamp(1));
+        assertEquals(575, RequesterAmounts.clamp(575));
+        assertEquals(576, RequesterAmounts.clamp(576));
+        assertEquals(577, RequesterAmounts.clamp(577));
+        assertEquals(1_728, RequesterAmounts.clamp(1_728));
+        assertEquals(3_456, RequesterAmounts.clamp(3_456));
+        assertEquals(6_400, RequesterAmounts.clamp(6_400));
+        assertEquals(10_000, RequesterAmounts.clamp(10_000));
+        assertEquals(65_535, RequesterAmounts.clamp(65_535));
+        assertEquals(65_536, RequesterAmounts.clamp(65_536));
+        assertEquals(65_536, RequesterAmounts.clamp(65_537));
+        assertEquals(65_536, RequesterAmounts.clamp(Integer.MAX_VALUE));
+        assertEquals(999, RequesterAmounts.clamp(999));
+        assertEquals(65_536, RequesterAmounts.clamp(99_999));
+        assertEquals(1_000_000, RequesterAmounts.clamp(Integer.MAX_VALUE, Integer.MAX_VALUE));
+        assertEquals(10, RequesterAmounts.clamp(99, 10));
         assertEquals(64, RequesterAmounts.parse("64", 1));
+        assertEquals(1, RequesterAmounts.parse("-64", 1));
+        assertEquals(65_536, RequesterAmounts.parse("9999999", 1));
         assertEquals(1, RequesterAmounts.parse("not-a-number", 1));
     }
 
