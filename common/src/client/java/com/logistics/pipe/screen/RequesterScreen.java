@@ -470,8 +470,8 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
             if (row >= 0 && row < history.size()) {
                 if (button == 1) RequesterClientData.get().removeHistory(row);
                 else if (!history.get(row).item().isEmpty()) {
-                    cart.add(new RequesterClientData.CartLine(
-                            history.get(row).item(), RequesterAmounts.clamp(history.get(row).amount())));
+                    cart.addAll(RequesterClientData.aggregate(List.of(new RequesterClientData.CartLine(
+                            history.get(row).item(), history.get(row).amount()))));
                     cart = new ArrayList<>(RequesterClientData.aggregate(cart));
                     setMode(Mode.CART);
                 }
