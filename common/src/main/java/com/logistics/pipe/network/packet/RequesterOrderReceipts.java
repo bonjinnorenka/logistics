@@ -36,7 +36,8 @@ final class RequesterOrderReceipts {
     static void record(RequesterScreenHandler menu, long nonce, boolean batch,
             List<LogisticsWorldData.OrderLine> intent, List<RequesterOrderResultPacket.LineResult> results) {
         Level level = level(menu);
-        if (level != null) {
+        boolean hasSideEffect = results.stream().anyMatch(result -> "ACCEPTED".equals(result.status()));
+        if (level != null && hasSideEffect) {
             LogisticsWorldData.recordOrderReceipt(level, menu.getPipePos(), menu.viewerId(), nonce, batch, intent, results);
         }
     }

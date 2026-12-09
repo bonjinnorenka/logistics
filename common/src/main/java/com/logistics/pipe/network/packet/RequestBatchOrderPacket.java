@@ -70,10 +70,9 @@ public record RequestBatchOrderPacket(int containerId, BlockPos pipePos, long no
             if (rejected.isEmpty()) {
                 rejected.add(new RequesterOrderResultPacket.LineResult(ItemStack.EMPTY, 0, status.name(), 0, List.of()));
             }
-            if (!lines.isEmpty() && lines.size() <= MAX_LINES) {
-                menu.recordOrderResult(nonce, rejected);
-                RequesterOrderReceipts.record(menu, nonce, true, intent, rejected);
-            }
+            // Validation/admission rejections have no side effect to replay, so they are not
+            // persisted in the shared receipt cache. Otherwise cheap rejected floods could evict
+            // genuine order receipts before their TTL.
             ServerNetworking.send(player, new RequesterOrderResultPacket(containerId, pipePos, nonce, rejected));
             return;
         }
