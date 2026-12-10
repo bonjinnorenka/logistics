@@ -371,6 +371,7 @@ public final class TransportBenchmarkGameTestBody {
         double avgMspt = state.mspt.stream().mapToDouble(Double::doubleValue).average().orElse(Double.NaN);
         List<Double> sorted = new ArrayList<>(state.mspt);
         java.util.Collections.sort(sorted);
+        double p50 = percentile(sorted, 0.50);
         double p95 = percentile(sorted, 0.95);
         double p99 = percentile(sorted, 0.99);
         double avgInFlight = state.inFlightSamples == 0 ? 0.0 : state.inFlightSum / (double) state.inFlightSamples;
@@ -383,6 +384,7 @@ public final class TransportBenchmarkGameTestBody {
                 + "\"measuredSpeed\":" + measuredSpeed + ","
                 + "\"itemsPerSecond\":" + itemsPerSecond + ","
                 + "\"avgMspt\":" + avgMspt + ","
+                + "\"p50Mspt\":" + p50 + ","
                 + "\"p95Mspt\":" + p95 + ","
                 + "\"p99Mspt\":" + p99 + ","
                 + "\"avgInFlightObjects\":" + avgInFlight + ","

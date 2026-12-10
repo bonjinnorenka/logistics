@@ -42,9 +42,19 @@ public final class RequesterBulkOrderGameTestRegistration {
         RequesterBulkOrderGameTestBody.testManualBulkOrder65536AcrossProvidersDeliveredAndConserved(context);
     }
 
+    @GameTest(template = "bulk_empty", batch = "requesterbulkorder", timeoutTicks = 20_000)
+    public static void testManualBulkOrderMillionDeliveredPersistedAndMeasured(GameTestHelper context) {
+        RequesterBulkOrderGameTestBody.testManualBulkOrderMillionDeliveredPersistedAndMeasured(context);
+    }
+
     @GameTest(template = "empty", batch = "requesterbulkorder", timeoutTicks = 520)
     public static void testManualBulkOrderCancellationConservesCommittedCargo(GameTestHelper context) {
         RequesterBulkOrderGameTestBody.testManualBulkOrderCancellationConservesCommittedCargo(context);
+    }
+
+    @GameTest(template = "bulk_empty", batch = "requesterbulkorder", timeoutTicks = 3000)
+    public static void testManualBulkOrder65536CancellationCyclesAreBounded(GameTestHelper context) {
+        RequesterBulkOrderGameTestBody.testManualBulkOrder65536CancellationCyclesAreBounded(context);
     }
 
     @GameTest(template = "empty", batch = "requesterbulkorder", timeoutTicks = 1800)

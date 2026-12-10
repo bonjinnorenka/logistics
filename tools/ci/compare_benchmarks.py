@@ -9,7 +9,7 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-METRICS = ("measuredSpeed", "itemsPerSecond", "avgMspt", "p95Mspt", "p99Mspt", "gcCount", "gcTimeMs")
+METRICS = ("measuredSpeed", "itemsPerSecond", "avgMspt", "p50Mspt", "p95Mspt", "p99Mspt", "gcCount", "gcTimeMs")
 
 
 def load(path: Path) -> dict[tuple[str, str, str], list[dict]]:
