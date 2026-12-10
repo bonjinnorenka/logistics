@@ -98,6 +98,7 @@ public final class NeoForgeClientSetup {
         NeoForgePacketRegistration.registerSyncRequesterInventoryHandler(NeoForgeClientSetup::handleSyncRequesterInventory);
         NeoForgePacketRegistration.registerRequesterOrderResultHandler(com.logistics.pipe.screen.RequesterClientPackets::handleOrderResult);
         NeoForgePacketRegistration.registerCraftPreviewResultHandler(com.logistics.pipe.screen.RequesterClientPackets::handlePreviewResult);
+        NeoForgePacketRegistration.registerMaxAmountResultHandler(com.logistics.pipe.screen.RequesterClientPackets::handleMaxAmountResult);
         NeoForgePacketRegistration.registerSyncGatewayScreenHandler(NeoForgeClientSetup::handleSyncGatewayScreen);
         NeoForgePacketRegistration.registerSyncOrderMonitorHandler(NeoForgeClientSetup::handleSyncOrderMonitor);
         NeoForgePacketRegistration.registerSyncFabricatorOutputsHandler(NeoForgeClientSetup::handleSyncFabricatorOutputs);

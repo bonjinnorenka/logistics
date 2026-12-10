@@ -337,15 +337,40 @@ class ProviderDispatchQueueTest {
     }
 
     @Test
-    void getReservations_itemTagDoesNotAffectReservationKey() {
+    void getReservations_itemTagKeepsVariantsSeparate() {
         CompoundTag tag = new CompoundTag();
         tag.putString("enchantment", "sharpness");
 
         queue.enqueue(DIAMOND, tag, 3, REQUESTER_A, null);
         queue.enqueue(DIAMOND, 5, REQUESTER_B, null); // bare, same item type
 
-        // Reservations are keyed by itemId only — components are not factored in
         Map<String, Long> res = queue.getReservations();
-        assertEquals(8L, res.get(DIAMOND), "enchanted and bare counts should both contribute to item-type reservation");
+        String taggedKey = ProviderDispatchQueue.reservationKey(DIAMOND, tag);
+        assertEquals(3L, res.get(taggedKey), "tagged reservations must use the exact item variant");
+        assertEquals(5L, res.get(DIAMOND), "bare reservations must remain separate");
+    }
+
+    @Test
+    void subtractReservation_exactVariantDoesNotConsumeOtherTaggedReservation() {
+        CompoundTag wanted = new CompoundTag();
+        wanted.putString("enchantment", "sharpness");
+        CompoundTag other = new CompoundTag();
+        other.putString("enchantment", "knockback");
+        String wantedKey = ProviderDispatchQueue.reservationKey(DIAMOND, wanted);
+        String otherKey = ProviderDispatchQueue.reservationKey(DIAMOND, other);
+        Map<String, Long> reservations = Map.of(otherKey, 7L);
+
+        assertEquals(10L, ProviderDispatchQueue.subtractReservation(10, reservations, wantedKey));
+    }
+
+    @Test
+    void subtractReservation_legacyBareReservationIsConservativelySubtractedFromVariants() {
+        CompoundTag tag = new CompoundTag();
+        tag.putString("enchantment", "sharpness");
+        String taggedKey = ProviderDispatchQueue.reservationKey(DIAMOND, tag);
+        Map<String, Long> reservations = Map.of(taggedKey, 3L, DIAMOND, 5L);
+
+        assertEquals(2L, ProviderDispatchQueue.subtractReservation(10, reservations, taggedKey));
+        assertEquals(5L, ProviderDispatchQueue.subtractReservation(10, reservations, DIAMOND));
     }
 }

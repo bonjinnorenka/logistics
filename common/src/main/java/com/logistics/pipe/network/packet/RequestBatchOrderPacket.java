@@ -3,6 +3,7 @@ package com.logistics.pipe.network.packet;
 import com.logistics.LogisticsPipe;
 import com.logistics.pipe.modules.RequesterModule;
 import com.logistics.pipe.requester.OrderRequestResult;
+import com.logistics.pipe.requester.RequesterAmounts;
 import com.logistics.pipe.ui.PipeModuleHelper;
 import com.logistics.pipe.ui.RequesterScreenHandler;
 import com.logistics.core.lib.platform.ServerNetworking;
@@ -51,8 +52,21 @@ public record RequestBatchOrderPacket(int containerId, BlockPos pipePos, long no
     public void handle(ServerPlayer player) {
         RequesterScreenHandler menu = RequesterPacketSecurity.validateMenu(player, containerId, pipePos);
         if (menu == null) return;
-        if (lines.isEmpty() || lines.size() > MAX_LINES || !menu.allowOrderRequest(nonce)) {
-            OrderRequestResult.Status status = lines.isEmpty() || lines.size() > MAX_LINES
+        var intent = RequesterOrderReceipts.lines(lines);
+        List<RequesterOrderResultPacket.LineResult> cached = menu.cachedOrderResult(nonce, intent);
+        var receipt = RequesterOrderReceipts.lookup(menu, nonce, true, intent);
+        if (cached == null && receipt.status() == com.logistics.pipe.network.LogisticsWorldData.OrderReceiptStatus.MATCH) {
+            cached = receipt.results();
+        }
+        if (cached != null) {
+            ServerNetworking.send(player, new RequesterOrderResultPacket(containerId, pipePos, nonce, cached));
+            return;
+        }
+        boolean receiptConflict = receipt.status() == com.logistics.pipe.network.LogisticsWorldData.OrderReceiptStatus.CONFLICT;
+        if (receiptConflict || lines.isEmpty() || lines.size() > MAX_LINES || !menu.allowOrderRequest(nonce, intent)) {
+            OrderRequestResult.Status status = receiptConflict
+                    ? OrderRequestResult.Status.DUPLICATE_REQUEST
+                    : lines.isEmpty() || lines.size() > MAX_LINES
                     ? OrderRequestResult.Status.INVALID_AMOUNT
                     : menu.hasSeenOrderNonce(nonce) ? OrderRequestResult.Status.DUPLICATE_REQUEST : OrderRequestResult.Status.RATE_LIMITED;
             List<RequesterOrderResultPacket.LineResult> rejected = new ArrayList<>();
@@ -62,13 +76,16 @@ public record RequestBatchOrderPacket(int containerId, BlockPos pipePos, long no
             if (rejected.isEmpty()) {
                 rejected.add(new RequesterOrderResultPacket.LineResult(ItemStack.EMPTY, 0, status.name(), 0, List.of()));
             }
+            // Validation/admission rejections have no side effect to replay, so they are not
+            // persisted in the shared receipt cache. Otherwise cheap rejected floods could evict
+            // genuine order receipts before their TTL.
             ServerNetworking.send(player, new RequesterOrderResultPacket(containerId, pipePos, nonce, rejected));
             return;
         }
         List<RequesterOrderResultPacket.LineResult> results = new ArrayList<>();
         PipeModuleHelper.withModule(menu.pipeEntity(), RequesterModule.class, menu.targetModuleStateKey(), (ctx, module) -> {
             for (Line line : lines) {
-                OrderRequestResult result = line.amount() <= 0 || line.amount() > 576
+                OrderRequestResult result = line.amount() <= 0 || line.amount() > RequesterAmounts.maxRequest()
                         ? OrderRequestResult.simple(OrderRequestResult.Status.INVALID_AMOUNT)
                         : module.requestItem(ctx, line.item(), line.amount());
                 results.add(RequesterPacketMapping.toLineResult(line.item(), line.amount(), result));
@@ -80,6 +97,8 @@ public record RequestBatchOrderPacket(int containerId, BlockPos pipePos, long no
                         line.item(), line.amount(), OrderRequestResult.Status.INVALID_REQUESTER.name(), 0, List.of()));
             }
         }
+        menu.recordOrderResult(nonce, results);
+        RequesterOrderReceipts.record(menu, nonce, true, intent, results);
         ServerNetworking.send(player, new RequesterOrderResultPacket(containerId, pipePos, nonce, results));
         menu.requestSyncSoon();
     }

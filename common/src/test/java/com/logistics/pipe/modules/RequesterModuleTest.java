@@ -84,22 +84,22 @@ class RequesterModuleTest extends MinecraftTestEnvironment {
     }
 
     @Test
-    @DisplayName("setRequestConfig clamps amount to MAX_REQUEST_AMOUNT")
+    @DisplayName("setRequestConfig clamps amount to AUTO_REQUEST_AMOUNT")
     void setRequestConfig_clampsToMaxAmount() {
-        int overLimit = RequesterModule.MAX_REQUEST_AMOUNT + 100;
+        int overLimit = RequesterModule.AUTO_REQUEST_AMOUNT + 100;
         module.setRequestConfig(ctx, 0, "minecraft:diamond", overLimit);
 
         List<RequesterModule.RequestConfig> configs = module.getRequestConfigs(ctx);
-        assertThat(configs.get(0).amount()).isEqualTo(RequesterModule.MAX_REQUEST_AMOUNT);
+        assertThat(configs.get(0).amount()).isEqualTo(RequesterModule.AUTO_REQUEST_AMOUNT);
     }
 
     @Test
-    @DisplayName("setRequestConfig accepts exactly MAX_REQUEST_AMOUNT")
+    @DisplayName("setRequestConfig accepts exactly AUTO_REQUEST_AMOUNT")
     void setRequestConfig_acceptsExactlyMaxAmount() {
-        module.setRequestConfig(ctx, 0, "minecraft:diamond", RequesterModule.MAX_REQUEST_AMOUNT);
+        module.setRequestConfig(ctx, 0, "minecraft:diamond", RequesterModule.AUTO_REQUEST_AMOUNT);
 
         assertThat(module.getRequestConfigs(ctx).get(0).amount())
-                .isEqualTo(RequesterModule.MAX_REQUEST_AMOUNT);
+                .isEqualTo(RequesterModule.AUTO_REQUEST_AMOUNT);
     }
 
     @Test
@@ -125,9 +125,9 @@ class RequesterModuleTest extends MinecraftTestEnvironment {
     }
 
     @Test
-    @DisplayName("MAX_REQUEST_AMOUNT is 576 (9 stacks)")
+    @DisplayName("automatic per-slot request cap remains 576 (9 stacks)")
     void maxRequestAmount_is576() {
-        assertThat(RequesterModule.MAX_REQUEST_AMOUNT).isEqualTo(576);
+        assertThat(RequesterModule.AUTO_REQUEST_AMOUNT).isEqualTo(576);
     }
 
     // ==================== Tick counter ====================

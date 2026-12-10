@@ -32,8 +32,13 @@ public final class GameTestPlayers {
      * a {@code finally}.
      */
     public static ServerPlayer connectedPlayer(GameTestHelper context, GameType mode) {
+        return connectedPlayer(context, mode, UUID.randomUUID(), "test-connected-player");
+    }
+
+    /** A connected player with a stable identity, for state that must match across a server restart. */
+    public static ServerPlayer connectedPlayer(GameTestHelper context, GameType mode, UUID uuid, String name) {
         CommonListenerCookie cookie =
-                CommonListenerCookie.createInitial(new GameProfile(UUID.randomUUID(), "test-connected-player"), false);
+                CommonListenerCookie.createInitial(new GameProfile(uuid, name), false);
         ServerPlayer player = new ServerPlayer(
                 context.getLevel().getServer(), context.getLevel(), cookie.gameProfile(), cookie.clientInformation());
         Connection connection = new Connection(PacketFlow.SERVERBOUND);

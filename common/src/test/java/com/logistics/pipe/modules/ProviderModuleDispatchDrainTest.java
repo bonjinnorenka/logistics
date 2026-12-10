@@ -129,6 +129,35 @@ class ProviderModuleDispatchDrainTest extends MinecraftTestEnvironment {
     }
 
     @Test
+    @DisplayName("bulk drains never create stacks larger than the item's vanilla maximum")
+    void bulkDrainRespectsVanillaMaximumStackSizes() {
+        for (int slot = 0; slot < 4; slot++) {
+            chest.setItem(slot, new ItemStack(Items.ENDER_PEARL, 16));
+            chest.setItem(4 + slot, new ItemStack(Items.TOTEM_OF_UNDYING, 1));
+        }
+
+        ProviderModule provider = providerMkII();
+        ProviderDispatchQueue queue = new ProviderDispatchQueue();
+        queue.enqueue("minecraft:ender_pearl", 64, REQUESTER_A, DELIVERY_A);
+        seedQueue(provider, queue);
+        provider.processDispatchQueue(ctx);
+
+        List<TravelingItem> pearls = access.getInjectedItems();
+        assertThat(pearls).hasSize(4);
+        assertThat(pearls).allSatisfy(item -> assertThat(item.getStack().getCount()).isEqualTo(16));
+        assertThat(chest.countItem(Items.ENDER_PEARL)).isZero();
+
+        ProviderDispatchQueue totems = new ProviderDispatchQueue();
+        totems.enqueue("minecraft:totem_of_undying", 4, REQUESTER_A, DELIVERY_A);
+        seedQueue(provider, totems);
+        provider.processDispatchQueue(ctx);
+
+        List<TravelingItem> shippedTotems = access.getInjectedItems().subList(4, access.getInjectedItems().size());
+        assertThat(shippedTotems).hasSize(4);
+        assertThat(shippedTotems).allSatisfy(item -> assertThat(item.getStack().getCount()).isEqualTo(1));
+    }
+
+    @Test
     @DisplayName("a single-stack provider is unaffected — it never reaches the second entry")
     void singleStackProviderShipsOnlyTheHeadEntry() {
         chest.setItem(0, new ItemStack(Items.DIAMOND, 64));

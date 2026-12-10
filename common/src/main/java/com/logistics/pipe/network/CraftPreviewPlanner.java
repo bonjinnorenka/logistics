@@ -75,7 +75,7 @@ public final class CraftPreviewPlanner {
             out.add(new Line(entry.getKey(), l.required, l.stockUsed, l.craftAmount, l.missing,
                     l.minDepth == Integer.MAX_VALUE ? 0 : l.minDepth, l.craftable));
         }
-        boolean uncertain = flags[0] || flags[1] || flags[2] || flags[3];
+        boolean uncertain = flags[0] || flags[1] || flags[3];
         long effectiveTargetStock = Math.max(0L, stock - initialClaims.getOrDefault(target, 0L));
         return new Result(target, amount, effectiveTargetStock, Math.max(0, amount - effectiveTargetStock), ok,
                 flags[0], flags[1], flags[2], uncertain, List.copyOf(out));
@@ -140,6 +140,8 @@ public final class CraftPreviewPlanner {
             long batches = (remaining + crafter.outputCount() - 1L) / crafter.outputCount();
             boolean ok = true;
             if (batches > crafter.availableBatchCapacity()) {
+                // Informational only: a small input buffer throttles each dispatch cycle, but does
+                // not reduce the amount that can eventually be produced across repeated cycles.
                 flags[2] = true;
             }
             for (RecipeIngredient ingredient : crafter.ingredients()) {

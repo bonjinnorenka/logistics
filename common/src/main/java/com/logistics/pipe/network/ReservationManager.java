@@ -117,6 +117,19 @@ public class ReservationManager {
     }
 
     /**
+     * Mark reservations superseded by a fresh provider scan. That scan is already net of the
+     * unextracted dispatch queue, and extracted cargo is no longer in the chest, so it must not be
+     * subtracted again. The reservation itself remains until delivery/failure resolves it.
+     */
+    public void markSupersededByNetScan(BlockPos provider) {
+        for (ItemReservation reservation : byId.values()) {
+            if (reservation.provider.equals(provider) && reservation.state.isActive()) {
+                reservation.supersededByNetScan = true;
+            }
+        }
+    }
+
+    /**
      * Release {@code amount} units of the in-flight reservation backing {@code orderId}.
      *
      * <p>Called when part of a shipment is resolved — delivered or lost. The reservation shrinks
@@ -164,7 +177,8 @@ public class ReservationManager {
     public long effectiveAvailable(BlockPos provider, IItemKey item, long raw) {
         long reserved = 0;
         for (ItemReservation res : byId.values()) {
-            if (res.provider.equals(provider) && res.item.equals(item) && res.state.isActive()) {
+            if (res.provider.equals(provider) && res.item.equals(item) && res.state.isActive()
+                    && !res.supersededByNetScan) {
                 reserved += res.amount;
             }
         }
@@ -178,6 +192,15 @@ public class ReservationManager {
         long total = 0;
         for (ItemReservation res : byId.values()) {
             if (res.orderId.equals(orderId) && res.state.isActive()) total += res.amount;
+        }
+        return total;
+    }
+
+    /** Total active reservation amount for one exact item key; diagnostics and conservation tests use this. */
+    public long activeAmountFor(IItemKey item) {
+        long total = 0;
+        for (ItemReservation res : byId.values()) {
+            if (res.item.equals(item) && res.state.isActive()) total += res.amount;
         }
         return total;
     }

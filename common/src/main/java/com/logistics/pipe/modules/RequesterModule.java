@@ -20,6 +20,7 @@ import com.logistics.pipe.block.entity.PipeBlockEntity;
 import com.logistics.pipe.network.NetworkRegistry;
 import com.logistics.pipe.ui.RequesterScreenHandler;
 import com.logistics.pipe.requester.OrderRequestResult;
+import com.logistics.pipe.requester.RequesterAmounts;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -55,7 +56,8 @@ public class RequesterModule implements MenuModule, TickingModule, RoutingModule
     private static final String TICKS_SINCE_REQUEST = "ticks_since_request";
     private static final int REQUEST_INTERVAL = 20;
     public static final int MAX_REQUEST_SLOTS = 9;
-    public static final int MAX_REQUEST_AMOUNT = 576;
+    /** Per-slot cap for automatic top-up requests; manual GUI orders use RequesterAmounts instead. */
+    public static final int AUTO_REQUEST_AMOUNT = 576;
     // Energy cost to place an order during the automatic request cycle.
     private static final long RF_PER_REQUEST = 10;
 
@@ -172,7 +174,7 @@ public class RequesterModule implements MenuModule, TickingModule, RoutingModule
             long alreadyOrdered = network.getOrderedAmountFor(ctx.pos(), stack);
             long needed = config.amount() - alreadyOrdered;
 
-            long clamped = Math.min(needed, MAX_REQUEST_AMOUNT);
+            long clamped = Math.min(needed, AUTO_REQUEST_AMOUNT);
             if (clamped > 0) {
                 if (!network.consumeEnergy(RF_PER_REQUEST)) return;
                 NetDbg.out("[Requester @ {}] Placed order for {}x{}", ctx.pos(), clamped, item);
@@ -241,7 +243,7 @@ public class RequesterModule implements MenuModule, TickingModule, RoutingModule
         if (itemId.isEmpty() || amount <= 0) {
             requests.remove(key);
         } else {
-            int clamped = Math.min(amount, MAX_REQUEST_AMOUNT);
+            int clamped = Math.min(amount, AUTO_REQUEST_AMOUNT);
             CompoundTag slotTag = new CompoundTag();
             slotTag.putString("item", itemId);
             slotTag.putInt("amount", clamped);
@@ -289,7 +291,7 @@ public class RequesterModule implements MenuModule, TickingModule, RoutingModule
         if (ctx.world().isClientSide()) {
             return OrderRequestResult.simple(OrderRequestResult.Status.UNKNOWN_FAILURE);
         }
-        if (amount <= 0 || amount > MAX_REQUEST_AMOUNT) {
+        if (amount <= 0 || amount > RequesterAmounts.maxRequest()) {
             return OrderRequestResult.simple(OrderRequestResult.Status.INVALID_AMOUNT);
         }
 
@@ -312,17 +314,24 @@ public class RequesterModule implements MenuModule, TickingModule, RoutingModule
                     OrderRequestResult.Status.INSUFFICIENT_STOCK, null, available, List.of());
         }
 
-        if (available == Long.MAX_VALUE) {
-            List<IItemKey> missing = network.getMissingIngredients(key, amount);
-            if (!missing.isEmpty()) {
-                String missingNames = missing.stream()
-                        .map(k -> k.toStack(1).getHoverName().getString())
-                        .collect(Collectors.joining(", "));
-                sendOrderFailure(ctx, itemName, "missing ingredients: " + missingNames);
+        List<IItemKey> missing = network.getMissingIngredientsAfterQueuedOrders(key, amount);
+        if (!missing.isEmpty()) {
+            long orderable = network instanceof com.logistics.pipe.network.PipeNetwork pipeNetwork
+                    ? pipeNetwork.maxOrderAmountAfterQueuedOrders(key, amount) : 0L;
+            boolean craftable = network.getSupplyCapabilities().getOrDefault(
+                    key, new com.logistics.core.lib.network.SupplyCapability(0, false)).craftable();
+            if (!craftable && missing.size() == 1 && missing.getFirst().equals(key)) {
+                sendOrderFailure(ctx, itemName, "only " + orderable + " available after pending orders, need " + amount);
                 return new OrderRequestResult(
-                        OrderRequestResult.Status.MISSING_INGREDIENTS, null, available,
-                        missingQuantities(network, key, amount, missing));
+                        OrderRequestResult.Status.INSUFFICIENT_STOCK, null, orderable, List.of());
             }
+            String missingNames = missing.stream()
+                    .map(k -> k.toStack(1).getHoverName().getString())
+                    .collect(Collectors.joining(", "));
+            sendOrderFailure(ctx, itemName, "missing ingredients: " + missingNames);
+            return new OrderRequestResult(
+                    OrderRequestResult.Status.MISSING_INGREDIENTS, null, orderable,
+                    missingQuantities(network, key, amount, missing));
         }
 
         if (!network.consumeEnergy(RF_PER_REQUEST)) {

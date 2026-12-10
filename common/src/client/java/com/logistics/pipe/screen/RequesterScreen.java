@@ -2,10 +2,12 @@ package com.logistics.pipe.screen;
 
 import com.logistics.core.lib.platform.ClientNetworking;
 import com.logistics.pipe.network.packet.CraftPreviewResultPacket;
+import com.logistics.pipe.network.packet.MaxAmountResultPacket;
 import com.logistics.pipe.network.packet.RefreshRequesterInventoryPacket;
 import com.logistics.pipe.network.packet.RequestBatchOrderPacket;
 import com.logistics.pipe.network.packet.RequestCraftPreviewPacket;
 import com.logistics.pipe.network.packet.RequestItemPacket;
+import com.logistics.pipe.network.packet.RequestMaxAmountPacket;
 import com.logistics.pipe.network.packet.RequesterOrderResultPacket;
 import com.logistics.pipe.network.packet.SyncOrderMonitorPacket;
 import com.logistics.pipe.network.packet.SyncRequesterInventoryPacket;
@@ -41,6 +43,8 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
     private EditBox amountBox;
     private EditBox presetNameBox;
     private Button requestButton;
+    private Button submitCartButton;
+    private Button maxButton;
     private Mode mode = Mode.BROWSE;
     private RequesterItemBrowser.Filter filter = RequesterItemBrowser.Filter.ALL;
     private RequesterItemBrowser.SortMode sort = RequesterItemBrowser.SortMode.NAME;
@@ -59,7 +63,6 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
     private CraftPreviewResultPacket preview;
     private final long sessionSeed = System.nanoTime();
     private int listX, listY, cols, rows;
-    private boolean stackMode;
     private String lastPersistedSearch;
     private String browserSignature;
     private boolean orderInFlight;
@@ -68,6 +71,10 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
     private long batchNonce;
     private long orderSentAt;
     private long batchSentAt;
+    private ItemStack pendingOrderItem = ItemStack.EMPTY;
+    private int pendingOrderAmount;
+    private int orderRetransmits;
+    private int batchRetransmits;
     private List<RequesterClientData.CartLine> pendingBatchLines = List.of();
     private boolean batchOutcomeUnknown;
     private long previewNonce;
@@ -75,6 +82,12 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
     private ItemStack previewTarget = ItemStack.EMPTY;
     private int previewAmount;
     private boolean popupOpen;
+    private long orderCooldownUntil;
+    private boolean maxInFlight;
+    private long maxNonce;
+    private long maxRequestedAt;
+    private ItemStack maxTarget = ItemStack.EMPTY;
+    private long maxInventoryRevision;
     private RequesterLayout.Metrics layout;
 
     public RequesterScreen(RequesterScreenHandler handler, Inventory inventory, Component title) {
@@ -151,12 +164,13 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
                 .tooltip(Tooltip.create(Component.translatable("gui.logistics.requester.sort_direction_tooltip")))
                 .bounds(direction.x(), direction.y(), direction.width(), direction.height()).build());
 
-        addStepButton(RequesterLayout.Control.AMOUNT_MINUS_LARGE, "--", -64);
+        addStepButton(RequesterLayout.Control.AMOUNT_MINUS_HUGE, "---", -64);
+        addStepButton(RequesterLayout.Control.AMOUNT_MINUS_LARGE, "--", -10);
         addStepButton(RequesterLayout.Control.AMOUNT_MINUS, "-", -1);
         RequesterLayout.Rect amount = controlRect(RequesterLayout.Control.AMOUNT_BOX);
         amountBox = new EditBox(font, amount.x(), amount.y(), amount.width(), amount.height(),
                 Component.translatable("gui.logistics.requester.amount"));
-        amountBox.setMaxLength(3);
+        amountBox.setMaxLength(7);
         amountBox.setFilter(value -> value.chars().allMatch(Character::isDigit));
         amountBox.setValue(previousAmount);
         addRenderableWidget(amountBox);
@@ -165,16 +179,11 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         addStepButton(RequesterLayout.Control.AMOUNT_PLUS_LARGE, "+++", 64);
 
         addControlButton(RequesterLayout.Control.QUICK_ONE, Component.literal("1"), b -> quick(1));
-        addControlButton(RequesterLayout.Control.QUICK_STACK, Component.literal("64"), b -> quick(64));
-        addControlButton(RequesterLayout.Control.QUICK_LARGE_STACK, Component.literal("256"), b -> quick(256));
-        addControlButton(RequesterLayout.Control.QUICK_MAX,
-                Component.translatable("gui.logistics.requester.amount_max"), b -> quick(576));
-        RequesterLayout.Rect stack = controlRect(RequesterLayout.Control.STACK_MODE);
-        addRenderableWidget(Button.builder(Component.literal(stackMode ? "st" : "it"),
-                b -> { stackMode = !stackMode; init(minecraft, width, height); })
-                .tooltip(Tooltip.create(Component.translatable(stackMode
-                        ? "gui.logistics.requester.stack_mode_tooltip" : "gui.logistics.requester.item_mode_tooltip")))
-                .bounds(stack.x(), stack.y(), stack.width(), stack.height()).build());
+        RequesterLayout.Rect maxRect = controlRect(RequesterLayout.Control.QUICK_MAX);
+        maxButton = addRenderableWidget(Button.builder(
+                Component.translatable("gui.logistics.requester.amount_max"), b -> requestMaxAmount())
+                .tooltip(Tooltip.create(Component.translatable("gui.logistics.requester.amount_max_tooltip")))
+                .bounds(maxRect.x(), maxRect.y(), maxRect.width(), maxRect.height()).build());
 
         addControlButton(RequesterLayout.Control.PRESETS,
                 Component.translatable("gui.logistics.requester.presets_button"), b -> setMode(Mode.PRESETS));
@@ -197,9 +206,11 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
             presetNameBox.setMaxLength(24);
             presetNameBox.setValue(previousPresetName);
             addRenderableWidget(presetNameBox);
-            addControlButton(RequesterLayout.Control.POPUP_SUBMIT_CART,
+            RequesterLayout.Rect submitCart = controlRect(RequesterLayout.Control.POPUP_SUBMIT_CART);
+            submitCartButton = addRenderableWidget(Button.builder(
                     Component.translatable(layout.style == RequesterLayout.Style.SPACIOUS
-                            ? "gui.logistics.requester.submit_cart" : "gui.logistics.requester.submit_cart_compact"), b -> submitCart());
+                            ? "gui.logistics.requester.submit_cart" : "gui.logistics.requester.submit_cart_compact"),
+                    b -> submitCart()).bounds(submitCart.x(), submitCart.y(), submitCart.width(), submitCart.height()).build());
             addControlButton(RequesterLayout.Control.POPUP_SAVE,
                     Component.translatable("gui.logistics.requester.save"), b -> savePreset());
         }
@@ -249,14 +260,35 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         init(minecraft, width, height);
     }
 
+    static int wheelStep(boolean shift, boolean control) {
+        return shift ? 64 : control ? 10 : 1;
+    }
+
     private void adjust(int delta) {
         int amount = RequesterAmounts.parse(amountBox.getValue(), 1);
-        if (stackMode && selectedStack.getMaxStackSize() > 1) delta *= selectedStack.getMaxStackSize();
-        amountBox.setValue(String.valueOf(RequesterAmounts.clamp(amount + delta)));
+        long next;
+        if (amount == 1 && delta == 10) next = 10;
+        else if (amount == 1 && delta == 64) next = 64;
+        else next = (long) amount + delta;
+        amountBox.setValue(String.valueOf(RequesterAmounts.clamp(next)));
     }
 
     private void quick(int amount) {
-        amountBox.setValue(String.valueOf(Math.min(576, amount)));
+        amountBox.setValue(String.valueOf(RequesterAmounts.clamp(amount)));
+    }
+
+    private void requestMaxAmount() {
+        if (selected == null || maxInFlight || orderInputLocked()) return;
+        maxInFlight = true;
+        maxNonce = sessionSeed + random.nextLong();
+        maxRequestedAt = System.currentTimeMillis();
+        maxTarget = selectedStack.copy();
+        maxInventoryRevision = getMenu().syncState().revision();
+        ClientNetworking.send(new RequestMaxAmountPacket(
+                getMenu().containerId, getMenu().getPipePos(), selectedStack, maxNonce, maxInventoryRevision));
+        status = tr("gui.logistics.requester.max_calculating");
+        lastResultTime = System.currentTimeMillis();
+        updateRequestButton();
     }
 
     private int amount() {
@@ -290,15 +322,36 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
     }
 
     private void updateRequestButton() {
-        if (requestButton != null) requestButton.active = selected != null && mode == Mode.BROWSE && !orderInFlight;
+        boolean locked = orderInputLocked();
+        if (requestButton != null) requestButton.active = selected != null && mode == Mode.BROWSE && !locked;
+        if (submitCartButton != null) submitCartButton.active = !cart.isEmpty() && !locked;
+        if (maxButton != null) maxButton.active = selected != null && mode == Mode.BROWSE && !maxInFlight && !locked;
+    }
+
+    private boolean orderInputLocked() {
+        return orderInFlight || batchInFlight || System.currentTimeMillis() < orderCooldownUntil;
     }
 
     private void requestSelected() {
-        if (selected == null || orderInFlight || mode != Mode.BROWSE) return;
+        if (selected == null || orderInputLocked() || mode != Mode.BROWSE) return;
+        int requestedAmount = amount();
+        var pendingIntent = RequesterPendingOrders.singleIntent(selectedStack, requestedAmount);
+        Long reusedNonce = RequesterPendingOrders.find(getMenu().getPipePos(), false, pendingIntent);
+        if (reusedNonce == null) {
+            boolean retryUnknownResult = !pendingOrderItem.isEmpty()
+                    && ItemStack.isSameItemSameComponents(pendingOrderItem, selectedStack)
+                    && pendingOrderAmount == requestedAmount;
+            orderNonce = retryUnknownResult ? orderNonce : sessionSeed + random.nextLong();
+        } else {
+            orderNonce = reusedNonce;
+        }
         orderInFlight = true;
-        orderNonce = sessionSeed + random.nextLong();
         orderSentAt = System.currentTimeMillis();
-        ClientNetworking.send(new RequestItemPacket(getMenu().getPipePos(), selectedStack, amount(), getMenu().containerId, orderNonce));
+        orderRetransmits = 0;
+        pendingOrderItem = selectedStack.copy();
+        pendingOrderAmount = requestedAmount;
+        RequesterPendingOrders.remember(getMenu().getPipePos(), false, orderNonce, pendingIntent);
+        ClientNetworking.send(new RequestItemPacket(getMenu().getPipePos(), pendingOrderItem, pendingOrderAmount, getMenu().containerId, orderNonce));
         updateRequestButton();
     }
 
@@ -330,19 +383,40 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
     }
 
     private void submitCart() {
-        if (cart.isEmpty() || batchInFlight || batchOutcomeUnknown) return;
+        if (cart.isEmpty() || orderInputLocked()) return;
         if (cart.size() > RequestBatchOrderPacket.MAX_LINES) {
             status = tr("gui.logistics.requester.batch_too_large", RequestBatchOrderPacket.MAX_LINES);
             lastResultTime = System.currentTimeMillis();
             return;
         }
+        List<RequesterClientData.CartLine> submitted = List.copyOf(cart);
+        var pendingIntent = RequesterPendingOrders.batchIntent(submitted);
+        Long reusedNonce = RequesterPendingOrders.find(getMenu().getPipePos(), true, pendingIntent);
+        if (reusedNonce == null) {
+            boolean retryUnknownResult = batchOutcomeUnknown && sameCartLines(pendingBatchLines, submitted);
+            batchNonce = retryUnknownResult ? batchNonce : sessionSeed + random.nextLong();
+        } else {
+            batchNonce = reusedNonce;
+        }
         batchInFlight = true;
-        batchNonce = sessionSeed + random.nextLong();
         batchSentAt = System.currentTimeMillis();
-        pendingBatchLines = List.copyOf(cart);
+        batchRetransmits = 0;
+        pendingBatchLines = submitted;
+        RequesterPendingOrders.remember(getMenu().getPipePos(), true, batchNonce, pendingIntent);
         List<RequestBatchOrderPacket.Line> lines = new ArrayList<>();
         for (RequesterClientData.CartLine line : pendingBatchLines) lines.add(new RequestBatchOrderPacket.Line(line.item(), line.amount()));
         ClientNetworking.send(new RequestBatchOrderPacket(getMenu().containerId, getMenu().getPipePos(), batchNonce, lines));
+    }
+
+    private static boolean sameCartLines(
+            List<RequesterClientData.CartLine> left, List<RequesterClientData.CartLine> right) {
+        if (left.size() != right.size()) return false;
+        for (int i = 0; i < left.size(); i++) {
+            var a = left.get(i);
+            var b = right.get(i);
+            if (a.amount() != b.amount() || !ItemStack.isSameItemSameComponents(a.item(), b.item())) return false;
+        }
+        return true;
     }
 
     private void savePreset() {
@@ -356,8 +430,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
     public boolean mouseScrolled(double mouseX, double mouseY, double horizontalAmount, double verticalAmount) {
         if (searchBox != null && searchBox.isMouseOver(mouseX, mouseY)) return super.mouseScrolled(mouseX, mouseY, horizontalAmount, verticalAmount);
         if (amountBox != null && amountBox.isMouseOver(mouseX, mouseY)) {
-            int step = hasShiftDown() ? 64 : hasControlDown() ? 10 : 1;
-            adjust((int) Math.signum(verticalAmount) * step);
+            adjust((int) Math.signum(verticalAmount) * wheelStep(hasShiftDown(), hasControlDown()));
             return true;
         }
         if (mode == Mode.BROWSE) {
@@ -402,7 +475,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
             else {
                 RequesterClientData.CartLine line = cart.get(row);
                 int delta = hasShiftDown() ? 10 : 1;
-                cart.set(row, new RequesterClientData.CartLine(line.item(), RequesterAmounts.clamp(line.amount() + delta)));
+                cart.set(row, new RequesterClientData.CartLine(line.item(), RequesterAmounts.clamp((long) line.amount() + delta)));
             }
             return true;
         }
@@ -411,8 +484,17 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
             if (row >= 0 && row < history.size()) {
                 if (button == 1) RequesterClientData.get().removeHistory(row);
                 else if (!history.get(row).item().isEmpty()) {
-                    cart.add(new RequesterClientData.CartLine(history.get(row).item(), history.get(row).amount()));
-                    setMode(Mode.CART);
+                    List<RequesterClientData.CartLine> merged = new ArrayList<>(cart);
+                    merged.addAll(RequesterClientData.aggregate(List.of(new RequesterClientData.CartLine(
+                            history.get(row).item(), history.get(row).amount()))));
+                    merged = new ArrayList<>(RequesterClientData.aggregate(merged));
+                    if (merged.size() > RequestBatchOrderPacket.MAX_LINES) {
+                        status = tr("gui.logistics.requester.batch_too_large", RequestBatchOrderPacket.MAX_LINES);
+                        lastResultTime = System.currentTimeMillis();
+                    } else {
+                        cart = merged;
+                        setMode(Mode.CART);
+                    }
                 }
                 return true;
             }
@@ -423,7 +505,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
                 if (button == 1) RequesterClientData.get().deletePreset(row);
                 else {
                     cart.clear();
-                    cart.addAll(presets.get(row).lines());
+                    cart.addAll(RequesterClientData.aggregate(presets.get(row).lines()));
                     setMode(Mode.CART);
                 }
                 return true;
@@ -468,17 +550,42 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         super.containerTick();
         long now = System.currentTimeMillis();
         if (orderInFlight && now - orderSentAt > 5_000) {
-            orderInFlight = false;
-            status = localizedOrderStatus("UNKNOWN_RESULT");
-            lastResultTime = now;
-            updateRequestButton();
+            if (orderRetransmits < 3) {
+                orderRetransmits++;
+                orderSentAt = now;
+                ClientNetworking.send(new RequestItemPacket(
+                        getMenu().getPipePos(), pendingOrderItem, pendingOrderAmount, getMenu().containerId, orderNonce));
+            } else if (orderRetransmits == 3) {
+                orderRetransmits++;
+                orderInFlight = false;
+                status = localizedOrderStatus("UNKNOWN_RESULT");
+                lastResultTime = now;
+                updateRequestButton();
+            }
         }
         if (batchInFlight && now - batchSentAt > 8_000) {
-            batchInFlight = false;
-            batchOutcomeUnknown = true;
-            pendingBatchLines = List.of();
-            status = localizedOrderStatus("UNKNOWN_RESULT");
+            if (batchRetransmits < 3) {
+                batchRetransmits++;
+                batchSentAt = now;
+                List<RequestBatchOrderPacket.Line> lines = new ArrayList<>();
+                for (RequesterClientData.CartLine line : pendingBatchLines) {
+                    lines.add(new RequestBatchOrderPacket.Line(line.item(), line.amount()));
+                }
+                ClientNetworking.send(new RequestBatchOrderPacket(getMenu().containerId, getMenu().getPipePos(), batchNonce, lines));
+            } else if (batchRetransmits == 3) {
+                batchRetransmits++;
+                batchInFlight = false;
+                batchOutcomeUnknown = true;
+                status = localizedOrderStatus("UNKNOWN_RESULT");
+                lastResultTime = now;
+                updateRequestButton();
+            }
+        }
+        if (maxInFlight && now - maxRequestedAt > 5_000) {
+            maxInFlight = false;
+            status = tr("gui.logistics.requester.max_timeout");
             lastResultTime = now;
+            updateRequestButton();
         }
         if (batchOutcomeUnknown && cart.isEmpty()) batchOutcomeUnknown = false;
         String search = searchBox == null ? "" : searchBox.getValue();
@@ -773,13 +880,18 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
 
     public void handleOrderResult(RequesterOrderResultPacket packet) {
         if (packet.containerId() != getMenu().containerId) return;
-        boolean single = orderInFlight && packet.nonce() == orderNonce;
-        boolean batch = batchInFlight && packet.nonce() == batchNonce;
+        boolean single = packet.nonce() == orderNonce && (orderInFlight || !pendingOrderItem.isEmpty());
+        boolean batch = packet.nonce() == batchNonce && (batchInFlight || batchOutcomeUnknown);
         if (!single && !batch) return; // delayed, replayed, or unrelated response
-        if (single) orderInFlight = false;
+        if (single) {
+            orderInFlight = false;
+            pendingOrderItem = ItemStack.EMPTY;
+            RequesterPendingOrders.forget(getMenu().getPipePos(), false, packet.nonce());
+        }
         if (batch) {
             batchInFlight = false;
             batchOutcomeUnknown = false;
+            RequesterPendingOrders.forget(getMenu().getPipePos(), true, packet.nonce());
             cart = new ArrayList<>(RequesterOrderResults.removeAcceptedBatchLines(cart, pendingBatchLines, packet.results()));
             pendingBatchLines = List.of();
         }
@@ -802,6 +914,26 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         }
         status = builder.toString();
         lastResultAccepted = RequesterOrderResults.allAccepted(packet.results());
+        lastResultTime = System.currentTimeMillis();
+        orderCooldownUntil = Math.max(orderCooldownUntil, lastResultTime + 500);
+        updateRequestButton();
+    }
+
+    public void handleMaxAmount(MaxAmountResultPacket packet) {
+        if (packet.containerId() != getMenu().containerId || packet.nonce() != maxNonce) return;
+        if (!ItemStack.isSameItemSameComponents(packet.item(), maxTarget)) return;
+        if (packet.inventoryRevision() != maxInventoryRevision
+                || packet.inventoryRevision() != getMenu().syncState().revision()) return;
+        maxInFlight = false;
+        if (packet.amount() > 0) {
+            amountBox.setValue(String.valueOf(RequesterAmounts.clamp((int) Math.min(Integer.MAX_VALUE, packet.amount()))));
+        }
+        status = switch (packet.status()) {
+            case MaxAmountResultPacket.STATUS_EXACT -> tr("gui.logistics.requester.max_exact", packet.amount());
+            case MaxAmountResultPacket.STATUS_UNCERTAIN -> tr("gui.logistics.requester.max_uncertain", packet.amount());
+            default -> tr("gui.logistics.requester.max_unavailable");
+        };
+        lastResultAccepted = packet.amount() > 0;
         lastResultTime = System.currentTimeMillis();
         updateRequestButton();
     }

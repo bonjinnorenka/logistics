@@ -33,6 +33,7 @@ public final class RequesterLayout {
         REFRESH,
         SORT,
         SORT_DIRECTION,
+        AMOUNT_MINUS_HUGE,
         AMOUNT_MINUS_LARGE,
         AMOUNT_MINUS,
         AMOUNT_BOX,
@@ -40,10 +41,7 @@ public final class RequesterLayout {
         AMOUNT_PLUS_SMALL,
         AMOUNT_PLUS_LARGE,
         QUICK_ONE,
-        QUICK_STACK,
-        QUICK_LARGE_STACK,
         QUICK_MAX,
-        STACK_MODE,
         PRESETS,
         REQUEST,
         POPUP_ADD_CART,
@@ -196,10 +194,10 @@ public final class RequesterLayout {
     private static Rect layoutSpacious(int imageWidth, int bottomY, EnumMap<Control, Rect> controls) {
         int rightWidth = 116;
         int rightX = imageWidth - rightWidth - 12;
-        int centerWidth = 150;
-        int centerX = Math.max(102, (imageWidth - centerWidth) / 2);
+        int centerWidth = 190;
+        int centerX = Math.max(92, (imageWidth - centerWidth) / 2);
         centerX = Math.min(centerX, rightX - centerWidth - 6);
-        centerX = Math.max(100, centerX);
+        centerX = Math.max(92, centerX);
 
         int leftX = 12;
         int leftWidth = Math.min(130, Math.max(82, centerX - leftX - 8));
@@ -211,19 +209,17 @@ public final class RequesterLayout {
         controls.put(Control.SORT, new Rect(centerX + 25, bottomY + 25, 66, 15));
         controls.put(Control.SORT_DIRECTION, new Rect(centerX + 95, bottomY + 25, 20, 15));
         int amountY = bottomY + 47;
-        controls.put(Control.AMOUNT_MINUS_LARGE, new Rect(centerX, amountY, 20, CONTROL_HEIGHT));
-        controls.put(Control.AMOUNT_MINUS, new Rect(centerX + 22, amountY, 18, CONTROL_HEIGHT));
-        controls.put(Control.AMOUNT_BOX, new Rect(centerX + 42, amountY, 42, CONTROL_HEIGHT));
-        controls.put(Control.AMOUNT_PLUS, new Rect(centerX + 86, amountY, 18, CONTROL_HEIGHT));
-        controls.put(Control.AMOUNT_PLUS_SMALL, new Rect(centerX + 106, amountY, 20, CONTROL_HEIGHT));
-        controls.put(Control.AMOUNT_PLUS_LARGE, new Rect(centerX + 128, amountY, 22, CONTROL_HEIGHT));
+        controls.put(Control.AMOUNT_MINUS_HUGE, new Rect(centerX, amountY, 24, CONTROL_HEIGHT));
+        controls.put(Control.AMOUNT_MINUS_LARGE, new Rect(centerX + 26, amountY, 22, CONTROL_HEIGHT));
+        controls.put(Control.AMOUNT_MINUS, new Rect(centerX + 50, amountY, 18, CONTROL_HEIGHT));
+        controls.put(Control.AMOUNT_BOX, new Rect(centerX + 70, amountY, 44, CONTROL_HEIGHT));
+        controls.put(Control.AMOUNT_PLUS, new Rect(centerX + 116, amountY, 18, CONTROL_HEIGHT));
+        controls.put(Control.AMOUNT_PLUS_SMALL, new Rect(centerX + 136, amountY, 22, CONTROL_HEIGHT));
+        controls.put(Control.AMOUNT_PLUS_LARGE, new Rect(centerX + 160, amountY, 24, CONTROL_HEIGHT));
 
         int quickY = amountY + 20;
         controls.put(Control.QUICK_ONE, new Rect(centerX, quickY, 18, CONTROL_HEIGHT));
-        controls.put(Control.QUICK_STACK, new Rect(centerX + 20, quickY, 24, CONTROL_HEIGHT));
-        controls.put(Control.QUICK_LARGE_STACK, new Rect(centerX + 46, quickY, 30, CONTROL_HEIGHT));
-        controls.put(Control.QUICK_MAX, new Rect(centerX + 78, quickY, 26, CONTROL_HEIGHT));
-        controls.put(Control.STACK_MODE, new Rect(centerX + 106, quickY, 28, CONTROL_HEIGHT));
+        controls.put(Control.QUICK_MAX, new Rect(centerX + 22, quickY, 34, CONTROL_HEIGHT));
         controls.put(Control.PRESETS, new Rect(rightX + 8, bottomY, rightWidth - 16, CONTROL_HEIGHT));
         controls.put(Control.REQUEST, new Rect(rightX, bottomY + 62, rightWidth, 22));
         return new Rect(imageWidth - 84, bottomY + 20, 28, 28);
@@ -246,22 +242,21 @@ public final class RequesterLayout {
         int centerX = 130;
         controls.put(Control.SORT, new Rect(centerX, bottomY, 62, CONTROL_HEIGHT));
         controls.put(Control.SORT_DIRECTION, new Rect(centerX + 64, bottomY, 20, CONTROL_HEIGHT));
+        int rightX = imageWidth - 122;
         int amountY = bottomY + 18;
-        controls.put(Control.AMOUNT_MINUS_LARGE, new Rect(centerX, amountY, 20, CONTROL_HEIGHT));
-        controls.put(Control.AMOUNT_MINUS, new Rect(centerX + 22, amountY, 18, CONTROL_HEIGHT));
-        controls.put(Control.AMOUNT_BOX, new Rect(centerX + 42, amountY, 36, CONTROL_HEIGHT));
-        controls.put(Control.AMOUNT_PLUS, new Rect(centerX + 80, amountY, 18, CONTROL_HEIGHT));
-        controls.put(Control.AMOUNT_PLUS_SMALL, new Rect(centerX + 100, amountY, 20, CONTROL_HEIGHT));
-        controls.put(Control.AMOUNT_PLUS_LARGE, new Rect(centerX + 122, amountY, 22, CONTROL_HEIGHT));
+        addRow(controls, centerX, amountY, Math.max(96, rightX - centerX - 4), 184, List.of(
+                new Segment(Control.AMOUNT_MINUS_HUGE, 0, 24),
+                new Segment(Control.AMOUNT_MINUS_LARGE, 26, 22),
+                new Segment(Control.AMOUNT_MINUS, 50, 18),
+                new Segment(Control.AMOUNT_BOX, 70, 44),
+                new Segment(Control.AMOUNT_PLUS, 116, 18),
+                new Segment(Control.AMOUNT_PLUS_SMALL, 136, 22),
+                new Segment(Control.AMOUNT_PLUS_LARGE, 160, 24)));
 
         int quickY = bottomY + 36;
         controls.put(Control.QUICK_ONE, new Rect(centerX, quickY, 18, CONTROL_HEIGHT));
-        controls.put(Control.QUICK_STACK, new Rect(centerX + 20, quickY, 24, CONTROL_HEIGHT));
-        controls.put(Control.QUICK_LARGE_STACK, new Rect(centerX + 46, quickY, 30, CONTROL_HEIGHT));
-        controls.put(Control.QUICK_MAX, new Rect(centerX + 78, quickY, 28, CONTROL_HEIGHT));
-        controls.put(Control.STACK_MODE, new Rect(centerX + 108, quickY, 28, CONTROL_HEIGHT));
+        controls.put(Control.QUICK_MAX, new Rect(centerX + 22, quickY, 34, CONTROL_HEIGHT));
 
-        int rightX = imageWidth - 122;
         controls.put(Control.PRESETS, new Rect(rightX, bottomY, 100, CONTROL_HEIGHT));
         controls.put(Control.REQUEST, new Rect(rightX, bottomY + 38, 68, CONTROL_HEIGHT));
         return new Rect(rightX + 72, bottomY + 18, 28, 28);
@@ -280,21 +275,19 @@ public final class RequesterLayout {
                 new Segment(Control.FILTER, 46, 54),
                 new Segment(Control.CONTENT, 102, 60),
                 new Segment(Control.REFRESH, 164, 54)));
-        addRow(controls, innerX, bottomY + 18, innerWidth - reservedForSlot, 218, List.of(
+        addRow(controls, innerX, bottomY + 18, innerWidth - reservedForSlot, 246, List.of(
                 new Segment(Control.SORT, 0, 54),
                 new Segment(Control.SORT_DIRECTION, 56, 18),
-                new Segment(Control.AMOUNT_MINUS_LARGE, 76, 20),
-                new Segment(Control.AMOUNT_MINUS, 98, 18),
-                new Segment(Control.AMOUNT_BOX, 118, 34),
-                new Segment(Control.AMOUNT_PLUS, 154, 18),
-                new Segment(Control.AMOUNT_PLUS_SMALL, 174, 20),
-                new Segment(Control.AMOUNT_PLUS_LARGE, 196, 22)));
+                new Segment(Control.AMOUNT_MINUS_HUGE, 76, 24),
+                new Segment(Control.AMOUNT_MINUS_LARGE, 102, 22),
+                new Segment(Control.AMOUNT_MINUS, 126, 18),
+                new Segment(Control.AMOUNT_BOX, 146, 34),
+                new Segment(Control.AMOUNT_PLUS, 182, 18),
+                new Segment(Control.AMOUNT_PLUS_SMALL, 202, 20),
+                new Segment(Control.AMOUNT_PLUS_LARGE, 224, 22)));
         addRow(controls, innerX, bottomY + 36, innerWidth, 258, List.of(
                 new Segment(Control.QUICK_ONE, 0, 18),
-                new Segment(Control.QUICK_STACK, 20, 24),
-                new Segment(Control.QUICK_LARGE_STACK, 46, 30),
-                new Segment(Control.QUICK_MAX, 78, 26),
-                new Segment(Control.STACK_MODE, 106, 28),
+                new Segment(Control.QUICK_MAX, 22, 34),
                 new Segment(Control.REQUEST, 136, 66),
                 new Segment(Control.PRESETS, 204, 54)));
         return new Rect(imageWidth - 40, bottomY + 4, 28, 28);

@@ -144,15 +144,16 @@ public class PipeNetwork implements ILogisticsNetwork {
                         order.queued(),
                         order.inTransit(),
                         order.requester(),
-                        order.fulfillmentMode()));
+                        order.fulfillmentMode(),
+                        order.committedIngredient()));
     }
 
     /** Mirror the controller's active logical orders into world-scoped restart state. */
     private void syncActiveOrderLedger() {
         if (!(worldView instanceof MinecraftWorldView minecraftWorld)) return;
-        controller.forEachActiveOrder((orderId, item, queued, inTransit, requester, fulfillmentMode) ->
+        controller.forEachActiveOrder((orderId, item, queued, inTransit, requester, fulfillmentMode, committedIngredient) ->
                 LogisticsWorldData.upsertActiveOrder(
-                        minecraftWorld.level(), orderId, item, queued, inTransit, requester, fulfillmentMode));
+                        minecraftWorld.level(), orderId, item, queued, inTransit, requester, fulfillmentMode, committedIngredient));
     }
 
     public boolean contains(BlockPos pos) {
@@ -192,6 +193,11 @@ public class PipeNetwork implements ILogisticsNetwork {
     }
 
     @Override
+    public void registerSupplyNetOfDispatchQueue(BlockPos pos, Map<IItemKey, Long> items, int priority) {
+        controller.registerSupplyNetOfDispatchQueue(pos, items, priority);
+    }
+
+    @Override
     public void registerSupplyCapabilities(
             BlockPos pos, Map<IItemKey, SupplyCapability> items, int priority) {
         controller.registerSupplyCapabilities(pos, items, priority);
@@ -224,6 +230,11 @@ public class PipeNetwork implements ILogisticsNetwork {
     @Override
     public UUID placeOrder(IItemKey item, long amount, BlockPos requester, FulfillmentMode fulfillmentMode) {
         return controller.placeOrder(item, amount, requester, fulfillmentMode);
+    }
+
+    @Override
+    public UUID placeIngredientOrder(IItemKey item, long amount, BlockPos requester) {
+        return controller.placeIngredientOrder(item, amount, requester);
     }
 
     @Override
@@ -264,6 +275,16 @@ public class PipeNetwork implements ILogisticsNetwork {
     /** Side-effect-free recursive craft preview over the live supply view. */
     public CraftPreviewPlanner.Result previewCraft(IItemKey item, long amount) {
         return controller.previewCraft(item, amount);
+    }
+
+    /** Conservative maximum that remains satisfiable after already queued orders. */
+    public long maxOrderAmountAfterQueuedOrders(IItemKey item, long cap) {
+        return controller.maxOrderAmountAfterQueuedOrders(item, cap);
+    }
+
+    /** Total active provider reservation for one item; used by conservation diagnostics. */
+    public long activeReservedAmount(IItemKey item) {
+        return controller.activeReservedAmount(item);
     }
 
     @Override

@@ -407,7 +407,7 @@ public class CraftingModule implements MenuModule, TickingModule, RoutingModule,
             IItemKey ingredientKey = ItemStorageLookup.of(ingredientStack);
             if (!network.getMissingIngredientsAfterQueuedOrders(ingredientKey, deficit).isEmpty()) continue;
 
-            UUID replacementOrder = network.placeOrder(ingredientKey, deficit, ctx.pos());
+            UUID replacementOrder = network.placeIngredientOrder(ingredientKey, deficit, ctx.pos());
             NetDbg.out("[Crafter @ {}] Replacing missing ingredient coverage: {}x{} (order {})",
                     ctx.pos(), deficit, ingredientId, replacementOrder.toString().substring(0, 8));
         }
@@ -680,7 +680,7 @@ public class CraftingModule implements MenuModule, TickingModule, RoutingModule,
         // independently so materials arrive in parallel rather than waiting for prior orders.
         CompoundTag ingredientOrderIds = new CompoundTag();
         for (Map.Entry<String, Long> entry : neededByItem.entrySet()) {
-            UUID ingredientOrderId = network.placeOrder(
+            UUID ingredientOrderId = network.placeIngredientOrder(
                     ItemStorageLookup.of(resolvedIngredients.get(entry.getKey())), entry.getValue(), ctx.pos());
             ingredientOrderIds.putString(entry.getKey(), ingredientOrderId.toString());
         }

@@ -1,5 +1,10 @@
 package com.logistics.pipe.requester;
 
+import com.logistics.core.lib.network.CrafterBufferState;
+import com.logistics.core.lib.network.CrafterSnapshot;
+import com.logistics.core.lib.network.IngredientChecker;
+import com.logistics.core.lib.network.ProviderCanFulfill;
+import com.logistics.core.lib.network.RecipeIngredient;
 import com.logistics.core.lib.storage.IItemKey;
 import com.logistics.pipe.network.NetworkController;
 import com.logistics.pipe.network.packet.SyncRequesterInventoryPacket;
@@ -20,6 +25,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.Collections;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -72,6 +78,7 @@ class RequesterPerformanceHarnessTest extends MinecraftTestEnvironment {
                     types, bestSearch / 1_000_000.0, bestSort / 1_000_000.0, chunks, totalBytes, encodeNanos / 1_000_000.0));
         }
         measureServerSnapshotScaling(report);
+        measureMaxAdmissionScaling(report);
         report.append("not_measured_here=initial GUI display time, scroll frame time, real integrated-server MSPT delta, client memory; see final report\n");
         Path output = Path.of("build/reports/requester-performance.txt");
         Files.createDirectories(output.getParent());
@@ -125,6 +132,76 @@ class RequesterPerformanceHarnessTest extends MinecraftTestEnvironment {
                     types, bestSupply / 1_000_000.0, bestSort / 1_000_000.0,
                     bestLightOrders / 1_000_000.0, bestMissingOrders / 1_000_000.0));
         }
+    }
+
+
+    private void measureMaxAdmissionScaling(StringBuilder report) {
+        NetworkController controller = new NetworkController();
+        IItemKey[] chain = new IItemKey[24];
+        List<RequesterItemEntry> templates = entries(chain.length);
+        for (int i = 0; i < chain.length; i++) chain[i] = TestItemKey.of(templates.get(i).item());
+        controller.registerSupply(new BlockPos(0, 0, 0), Map.of(chain[0], 1_000L), 1);
+        for (int i = 1; i < chain.length; i++) {
+            installCrafter(controller, new BlockPos(100 + i, 0, 0), chain[i], chain[i - 1]);
+        }
+        IItemKey target = chain[chain.length - 1];
+        List<Double> admissionMillis = new ArrayList<>();
+        List<Double> maxMillis = new ArrayList<>();
+        for (int iteration = 0; iteration < 25; iteration++) {
+            long start = System.nanoTime();
+            controller.getMissingIngredientsAfterQueuedOrders(target, 1_000);
+            admissionMillis.add((System.nanoTime() - start) / 1_000_000.0);
+            start = System.nanoTime();
+            controller.maxOrderAmountAfterQueuedOrders(target, 65_536);
+            maxMillis.add((System.nanoTime() - start) / 1_000_000.0);
+        }
+        report.append(String.format(
+                "max_chain_depth=%d max_cap=65536 admission_p50_ms=%.3f admission_p95_ms=%.3f max_p50_ms=%.3f max_p95_ms=%.3f%n",
+                chain.length, percentile(admissionMillis, 0.50), percentile(admissionMillis, 0.95),
+                percentile(maxMillis, 0.50), percentile(maxMillis, 0.95)));
+
+        measureMultiProviderMaxScaling(report);
+    }
+
+    private void measureMultiProviderMaxScaling(StringBuilder report) {
+        NetworkController controller = new NetworkController();
+        int depth = 12;
+        IItemKey[] chain = new IItemKey[depth];
+        List<RequesterItemEntry> templates = entries(depth);
+        for (int i = 0; i < depth; i++) chain[i] = TestItemKey.of(templates.get(i).item());
+        controller.registerSupply(new BlockPos(0, 0, 0), Map.of(chain[0], 50_000L), 1);
+        for (int i = 1; i < depth; i++) {
+            installCrafter(controller, new BlockPos(200 + i * 10, 0, 0), chain[i], chain[i - 1]);
+            installCrafter(controller, new BlockPos(200 + i * 10, 0, 5), chain[i], chain[i - 1]);
+        }
+        IItemKey target = chain[depth - 1];
+        List<Double> maxMillis = new ArrayList<>();
+        for (int iteration = 0; iteration < 15; iteration++) {
+            long start = System.nanoTime();
+            controller.maxOrderAmountAfterQueuedOrders(target, 65_536);
+            maxMillis.add((System.nanoTime() - start) / 1_000_000.0);
+        }
+        report.append(String.format(
+                "max_multi_chain_depth=%d providers_per_level=2 max_cap=65536 max_p50_ms=%.3f max_p95_ms=%.3f%n",
+                depth, percentile(maxMillis, 0.50), percentile(maxMillis, 0.95)));
+    }
+
+    private static void installCrafter(NetworkController controller, BlockPos pos, IItemKey output, IItemKey ingredient) {
+        controller.registerSupply(pos, Map.of(output, 0L), 5);
+        controller.registerCrafterSnapshot(pos, new CrafterSnapshot(
+                pos, output, 1, List.of(new RecipeIngredient(ingredient, 1)), CrafterBufferState.UNLIMITED));
+        controller.registerProviderCheck(pos, new ProviderCanFulfill() {
+            @Override
+            public List<IItemKey> getMissing(long amount, IngredientChecker checker) {
+                return new ArrayList<>(checker.check(ingredient.toStack(1), amount));
+            }
+        });
+    }
+
+    private static double percentile(List<Double> values, double fraction) {
+        Collections.sort(values);
+        int index = Math.min(values.size() - 1, (int) Math.ceil(values.size() * fraction) - 1);
+        return values.get(Math.max(0, index));
     }
 
     private List<RequesterItemEntry> entries(int count) {
