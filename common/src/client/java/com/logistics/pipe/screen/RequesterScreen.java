@@ -335,15 +335,22 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
     private void requestSelected() {
         if (selected == null || orderInputLocked() || mode != Mode.BROWSE) return;
         int requestedAmount = amount();
-        boolean retryUnknownResult = !pendingOrderItem.isEmpty()
-                && ItemStack.isSameItemSameComponents(pendingOrderItem, selectedStack)
-                && pendingOrderAmount == requestedAmount;
-        if (!retryUnknownResult) orderNonce = sessionSeed + random.nextLong();
+        var pendingIntent = RequesterPendingOrders.singleIntent(selectedStack, requestedAmount);
+        Long reusedNonce = RequesterPendingOrders.find(getMenu().getPipePos(), false, pendingIntent);
+        if (reusedNonce == null) {
+            boolean retryUnknownResult = !pendingOrderItem.isEmpty()
+                    && ItemStack.isSameItemSameComponents(pendingOrderItem, selectedStack)
+                    && pendingOrderAmount == requestedAmount;
+            orderNonce = retryUnknownResult ? orderNonce : sessionSeed + random.nextLong();
+        } else {
+            orderNonce = reusedNonce;
+        }
         orderInFlight = true;
         orderSentAt = System.currentTimeMillis();
         orderRetransmits = 0;
         pendingOrderItem = selectedStack.copy();
         pendingOrderAmount = requestedAmount;
+        RequesterPendingOrders.remember(getMenu().getPipePos(), false, orderNonce, pendingIntent);
         ClientNetworking.send(new RequestItemPacket(getMenu().getPipePos(), pendingOrderItem, pendingOrderAmount, getMenu().containerId, orderNonce));
         updateRequestButton();
     }
@@ -383,12 +390,19 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
             return;
         }
         List<RequesterClientData.CartLine> submitted = List.copyOf(cart);
-        boolean retryUnknownResult = batchOutcomeUnknown && sameCartLines(pendingBatchLines, submitted);
-        if (!retryUnknownResult) batchNonce = sessionSeed + random.nextLong();
+        var pendingIntent = RequesterPendingOrders.batchIntent(submitted);
+        Long reusedNonce = RequesterPendingOrders.find(getMenu().getPipePos(), true, pendingIntent);
+        if (reusedNonce == null) {
+            boolean retryUnknownResult = batchOutcomeUnknown && sameCartLines(pendingBatchLines, submitted);
+            batchNonce = retryUnknownResult ? batchNonce : sessionSeed + random.nextLong();
+        } else {
+            batchNonce = reusedNonce;
+        }
         batchInFlight = true;
         batchSentAt = System.currentTimeMillis();
         batchRetransmits = 0;
         pendingBatchLines = submitted;
+        RequesterPendingOrders.remember(getMenu().getPipePos(), true, batchNonce, pendingIntent);
         List<RequestBatchOrderPacket.Line> lines = new ArrayList<>();
         for (RequesterClientData.CartLine line : pendingBatchLines) lines.add(new RequestBatchOrderPacket.Line(line.item(), line.amount()));
         ClientNetworking.send(new RequestBatchOrderPacket(getMenu().containerId, getMenu().getPipePos(), batchNonce, lines));
@@ -872,10 +886,12 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         if (single) {
             orderInFlight = false;
             pendingOrderItem = ItemStack.EMPTY;
+            RequesterPendingOrders.forget(getMenu().getPipePos(), false, packet.nonce());
         }
         if (batch) {
             batchInFlight = false;
             batchOutcomeUnknown = false;
+            RequesterPendingOrders.forget(getMenu().getPipePos(), true, packet.nonce());
             cart = new ArrayList<>(RequesterOrderResults.removeAcceptedBatchLines(cart, pendingBatchLines, packet.results()));
             pendingBatchLines = List.of();
         }

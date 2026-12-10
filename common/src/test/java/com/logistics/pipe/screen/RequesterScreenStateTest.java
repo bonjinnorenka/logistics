@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.logistics.core.lib.platform.ClientNetworking;
 import com.logistics.pipe.network.packet.MaxAmountResultPacket;
+import com.logistics.pipe.network.packet.RequestBatchOrderPacket;
 import com.logistics.pipe.network.packet.RequestItemPacket;
 import com.logistics.pipe.network.packet.RequesterOrderResultPacket;
 import com.logistics.pipe.network.packet.SyncRequesterInventoryPacket;
@@ -12,6 +13,7 @@ import com.logistics.pipe.ui.RequesterScreenHandler;
 import com.logistics.test.MinecraftTestEnvironment;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import net.minecraft.client.gui.components.Button;
@@ -249,6 +251,121 @@ class RequesterScreenStateTest extends MinecraftTestEnvironment {
 
         assertThat(box.getValue()).isEqualTo("1");
         assertThat(getBoolean(screen, "maxInFlight")).isTrue();
+    }
+
+    @Test
+    @DisplayName("unknown single-order intent survives screen close and is reused after reopening")
+    void unknownSingleOrderIntentSurvivesScreenCloseAndReopen() throws Exception {
+        BlockPos pos = new BlockPos(931, 1, 0);
+        RequesterScreen first = screen(1);
+        first.getMenu().setPipePos(pos);
+        setField(first, "amountBox", amountBox("3"));
+        selectDiamond(first);
+        AtomicReference<CustomPacketPayload> firstSent = new AtomicReference<>();
+        Field senderField = ClientNetworking.class.getDeclaredField("sender");
+        senderField.setAccessible(true);
+        Object previousSender = senderField.get(null);
+        senderField.set(null, (ClientNetworking.Sender) firstSent::set);
+        try {
+            invoke(first, "requestSelected()");
+        } finally {
+            senderField.set(null, previousSender);
+        }
+        long originalNonce = ((RequestItemPacket) firstSent.get()).nonce();
+
+        // The first screen is discarded without a result, as happens when the GUI is closed while
+        // the response is missing. A new screen instance must not mint a fresh nonce for the same intent.
+        RequesterScreen reopened = screen(2);
+        reopened.getMenu().setPipePos(pos);
+        setField(reopened, "amountBox", amountBox("3"));
+        selectDiamond(reopened);
+        AtomicReference<CustomPacketPayload> reopenedSent = new AtomicReference<>();
+        senderField.set(null, (ClientNetworking.Sender) reopenedSent::set);
+        try {
+            invoke(reopened, "requestSelected()");
+        } finally {
+            senderField.set(null, previousSender);
+        }
+
+        RequestItemPacket replayed = (RequestItemPacket) reopenedSent.get();
+        assertThat(replayed.nonce()).isEqualTo(originalNonce);
+        assertThat(replayed.containerId()).isEqualTo(2);
+
+        reopened.handleOrderResult(new RequesterOrderResultPacket(2, pos, originalNonce, List.of(
+                new RequesterOrderResultPacket.LineResult(new ItemStack(Items.DIAMOND), 3, "INVALID_REQUESTER", 0, List.of()))));
+        RequesterScreen afterKnownResult = screen(3);
+        afterKnownResult.getMenu().setPipePos(pos);
+        setField(afterKnownResult, "amountBox", amountBox("3"));
+        selectDiamond(afterKnownResult);
+        AtomicReference<CustomPacketPayload> intentionalSent = new AtomicReference<>();
+        senderField.set(null, (ClientNetworking.Sender) intentionalSent::set);
+        try {
+            invoke(afterKnownResult, "requestSelected()");
+        } finally {
+            senderField.set(null, previousSender);
+        }
+        assertThat(((RequestItemPacket) intentionalSent.get()).nonce()).isNotEqualTo(originalNonce);
+        RequesterPendingOrders.clearForTests();
+    }
+
+    @Test
+    @DisplayName("unknown batch intent survives screen close and is reused after reopening")
+    void unknownBatchIntentSurvivesScreenCloseAndReopen() throws Exception {
+        BlockPos pos = new BlockPos(932, 1, 0);
+        List<RequesterClientData.CartLine> cartLines = List.of(
+                new RequesterClientData.CartLine(new ItemStack(Items.DIAMOND), 3),
+                new RequesterClientData.CartLine(new ItemStack(Items.EMERALD), 2));
+        RequesterScreen first = screen(1);
+        first.getMenu().setPipePos(pos);
+        setField(first, "cart", new ArrayList<>(cartLines));
+        AtomicReference<CustomPacketPayload> firstSent = new AtomicReference<>();
+        Field senderField = ClientNetworking.class.getDeclaredField("sender");
+        senderField.setAccessible(true);
+        Object previousSender = senderField.get(null);
+        senderField.set(null, (ClientNetworking.Sender) firstSent::set);
+        try {
+            invoke(first, "submitCart()");
+        } finally {
+            senderField.set(null, previousSender);
+        }
+        long originalNonce = ((RequestBatchOrderPacket) firstSent.get()).nonce();
+
+        RequesterScreen reopened = screen(2);
+        reopened.getMenu().setPipePos(pos);
+        setField(reopened, "cart", new ArrayList<>(cartLines));
+        AtomicReference<CustomPacketPayload> reopenedSent = new AtomicReference<>();
+        senderField.set(null, (ClientNetworking.Sender) reopenedSent::set);
+        try {
+            invoke(reopened, "submitCart()");
+        } finally {
+            senderField.set(null, previousSender);
+        }
+
+        RequestBatchOrderPacket replayed = (RequestBatchOrderPacket) reopenedSent.get();
+        assertThat(replayed.nonce()).isEqualTo(originalNonce);
+        assertThat(replayed.containerId()).isEqualTo(2);
+        RequesterPendingOrders.clearForTests();
+    }
+
+    @Test
+    @DisplayName("pending intent memory is bounded per pipe and globally")
+    void pendingIntentMemoryIsBounded() {
+        RequesterPendingOrders.clearForTests();
+        try {
+            BlockPos pos = new BlockPos(933, 1, 0);
+            for (int i = 0; i < 20; i++) {
+                RequesterPendingOrders.remember(pos, false, i + 1,
+                        RequesterPendingOrders.singleIntent(new ItemStack(Items.DIAMOND), i + 1));
+            }
+            assertThat(RequesterPendingOrders.sizeForTests()).isEqualTo(8);
+            for (int i = 0; i < 100; i++) {
+                RequesterPendingOrders.remember(new BlockPos(1_000 + i, 1, 0), false, 10_000 + i,
+                        RequesterPendingOrders.singleIntent(new ItemStack(Items.EMERALD), 1));
+            }
+            assertThat(RequesterPendingOrders.sizeForTests()).isLessThanOrEqualTo(64);
+        } finally {
+            RequesterPendingOrders.clearForTests();
+        }
     }
 
     @Test

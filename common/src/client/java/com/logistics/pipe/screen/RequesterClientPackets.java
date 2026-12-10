@@ -20,7 +20,15 @@ public final class RequesterClientPackets {
     }
 
     public static void handleOrderResult(RequesterOrderResultPacket packet) {
-        if (Minecraft.getInstance().screen instanceof RequesterScreen screen) screen.handleOrderResult(packet);
+        if (Minecraft.getInstance().screen instanceof RequesterScreen screen) {
+            screen.handleOrderResult(packet);
+            return;
+        }
+        // A server nonce is shared across single and batch admission. If the result arrives while
+        // no screen exists, the outcome is no longer unknown and must not keep blocking an
+        // intentional repeat after the GUI is reopened.
+        RequesterPendingOrders.forget(packet.pipePos(), false, packet.nonce());
+        RequesterPendingOrders.forget(packet.pipePos(), true, packet.nonce());
     }
 
     public static void handlePreviewResult(CraftPreviewResultPacket packet) {
