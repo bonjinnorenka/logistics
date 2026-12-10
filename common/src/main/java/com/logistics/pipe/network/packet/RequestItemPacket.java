@@ -49,9 +49,19 @@ public record RequestItemPacket(BlockPos pipePos, ItemStack stack, int amount, i
         if (menu == null) return;
         var intent = RequesterOrderReceipts.line(stack, amount);
         List<RequesterOrderResultPacket.LineResult> cached = menu.cachedOrderResult(nonce, intent);
-        if (cached == null) cached = RequesterOrderReceipts.find(menu, nonce, false, intent);
+        var receipt = RequesterOrderReceipts.lookup(menu, nonce, false, intent);
+        if (cached == null && receipt.status() == com.logistics.pipe.network.LogisticsWorldData.OrderReceiptStatus.MATCH) {
+            cached = receipt.results();
+        }
         if (cached != null) {
             ServerNetworking.send(player, new RequesterOrderResultPacket(containerId, pipePos, nonce, cached));
+            return;
+        }
+        if (receipt.status() == com.logistics.pipe.network.LogisticsWorldData.OrderReceiptStatus.CONFLICT) {
+            OrderRequestResult rejected = OrderRequestResult.simple(OrderRequestResult.Status.DUPLICATE_REQUEST);
+            ServerNetworking.send(player, new RequesterOrderResultPacket(
+                    containerId, pipePos, nonce,
+                    List.of(RequesterPacketMapping.toLineResult(stack, amount, rejected))));
             return;
         }
         if (!menu.allowOrderRequest(nonce, intent)) {

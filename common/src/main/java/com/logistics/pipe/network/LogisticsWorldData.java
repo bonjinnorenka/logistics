@@ -75,6 +75,24 @@ public class LogisticsWorldData extends SavedData {
             List<RequesterOrderResultPacket.LineResult> results,
             long createdAt) {}
 
+    public enum OrderReceiptStatus { NOT_FOUND, MATCH, CONFLICT }
+
+    /** Receipt lookup that distinguishes a reusable replay from a live nonce/intent conflict. */
+    public record OrderReceiptLookup(
+            OrderReceiptStatus status, List<RequesterOrderResultPacket.LineResult> results) {
+        static OrderReceiptLookup notFound() {
+            return new OrderReceiptLookup(OrderReceiptStatus.NOT_FOUND, List.of());
+        }
+
+        static OrderReceiptLookup conflict() {
+            return new OrderReceiptLookup(OrderReceiptStatus.CONFLICT, List.of());
+        }
+
+        static OrderReceiptLookup match(List<RequesterOrderResultPacket.LineResult> results) {
+            return new OrderReceiptLookup(OrderReceiptStatus.MATCH, copyResults(results));
+        }
+    }
+
     private long bootEpoch;
     private final LinkedHashMap<UUID, String> terminalOrders = new LinkedHashMap<>();
     private final LinkedHashMap<UUID, ActiveOrder> activeOrders = new LinkedHashMap<>();
@@ -326,12 +344,48 @@ public class LogisticsWorldData extends SavedData {
     /** Return a restart-surviving result only when nonce and complete intent both match. */
     public static synchronized List<RequesterOrderResultPacket.LineResult> findOrderReceipt(Level level,
             BlockPos pipePos, UUID playerId, long nonce, boolean batch, List<OrderLine> intent) {
-        if (level.isClientSide() || pipePos == null || playerId == null) return null;
+        OrderReceiptLookup lookup = lookupOrderReceipt(level, pipePos, playerId, nonce, batch, intent);
+        return lookup.status() == OrderReceiptStatus.MATCH ? copyResults(lookup.results()) : null;
+    }
+
+    /**
+     * Look up a live restart-surviving receipt. A live receipt with the same nonce but different
+     * batch flag or intent is a conflict, not an absence: callers must not treat it as a new order.
+     */
+    public static synchronized OrderReceiptLookup lookupOrderReceipt(Level level,
+            BlockPos pipePos, UUID playerId, long nonce, boolean batch, List<OrderLine> intent) {
+        if (level.isClientSide() || pipePos == null || playerId == null) return OrderReceiptLookup.notFound();
         LogisticsWorldData data = get(level);
         OrderReceipt receipt = data.orderReceipts.get(receiptKey(pipePos, level.dimension(), playerId, nonce));
-        if (receipt == null || receipt.batch() != batch || !linesEqual(receipt.intent(), intent)) return null;
-        if (System.currentTimeMillis() - receipt.createdAt() > ORDER_RECEIPT_TTL_MILLIS) return null;
-        return copyResults(receipt.results());
+        if (receipt == null) return OrderReceiptLookup.notFound();
+        if (System.currentTimeMillis() - receipt.createdAt() > ORDER_RECEIPT_TTL_MILLIS) {
+            return OrderReceiptLookup.notFound();
+        }
+        if (receipt.batch() != batch || !linesEqual(receipt.intent(), intent)) return OrderReceiptLookup.conflict();
+        return OrderReceiptLookup.match(receipt.results());
+    }
+
+    /** Live manual-order receipt count, exposed for durability diagnostics and tests. */
+    public static synchronized int activeOrderReceiptCount(Level level) {
+        if (level.isClientSide()) return 0;
+        LogisticsWorldData data = get(level);
+        data.pruneReceipts(System.currentTimeMillis());
+        return data.orderReceipts.size();
+    }
+
+    /** Live receipt count for one requester/player pair. */
+    public static synchronized int activeOrderReceiptCount(Level level, BlockPos pipePos, UUID playerId) {
+        if (level.isClientSide() || pipePos == null || playerId == null) return 0;
+        LogisticsWorldData data = get(level);
+        data.pruneReceipts(System.currentTimeMillis());
+        int count = 0;
+        for (OrderReceipt receipt : data.orderReceipts.values()) {
+            if (receipt.dimension().equals(level.dimension()) && receipt.pipePos().equals(pipePos)
+                    && receipt.playerId().equals(playerId)) {
+                count++;
+            }
+        }
+        return count;
     }
 
     private void pruneReceipts(long now) {

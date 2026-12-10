@@ -27,4 +27,10 @@ public final class PipeRestartPersistenceGameTestRegistration {
     public static void testOrderReceiptSurvivesActualServerRestart(GameTestHelper context) {
         PipeRestartPersistenceGameTestBody.testOrderReceiptSurvivesActualServerRestart(context);
     }
+
+    /** Opt-in two-process real-packet receipt conflict harness. */
+    @GameTest(template = "empty", batch = "piperestart", timeoutTicks = 500)
+    public static void testRestartedReceiptConflictRejectsRealPackets(GameTestHelper context) {
+        PipeRestartPersistenceGameTestBody.testRestartedReceiptConflictRejectsRealPackets(context);
+    }
 }

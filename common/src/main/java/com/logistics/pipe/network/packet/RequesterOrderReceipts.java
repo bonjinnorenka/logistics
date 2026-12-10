@@ -28,9 +28,18 @@ final class RequesterOrderReceipts {
     @Nullable
     static List<RequesterOrderResultPacket.LineResult> find(RequesterScreenHandler menu, long nonce,
             boolean batch, List<LogisticsWorldData.OrderLine> intent) {
+        LogisticsWorldData.OrderReceiptLookup lookup = lookup(menu, nonce, batch, intent);
+        return lookup.status() == LogisticsWorldData.OrderReceiptStatus.MATCH ? lookup.results() : null;
+    }
+
+    static LogisticsWorldData.OrderReceiptLookup lookup(RequesterScreenHandler menu, long nonce,
+            boolean batch, List<LogisticsWorldData.OrderLine> intent) {
         Level level = level(menu);
-        if (level == null) return null;
-        return LogisticsWorldData.findOrderReceipt(level, menu.getPipePos(), menu.viewerId(), nonce, batch, intent);
+        if (level == null) {
+            return new LogisticsWorldData.OrderReceiptLookup(
+                    LogisticsWorldData.OrderReceiptStatus.NOT_FOUND, List.of());
+        }
+        return LogisticsWorldData.lookupOrderReceipt(level, menu.getPipePos(), menu.viewerId(), nonce, batch, intent);
     }
 
     static void record(RequesterScreenHandler menu, long nonce, boolean batch,

@@ -1,7 +1,18 @@
 package com.logistics.gametest.pipe;
 
 import com.logistics.LogisticsPipe;
+import com.logistics.pipe.block.PipeBlock;
 import com.logistics.pipe.block.entity.PipeBlockEntity;
+import com.logistics.pipe.block.entity.PowerJunctionBlockEntity;
+import com.logistics.pipe.modules.ProviderModule;
+import com.logistics.pipe.modules.RequesterModule;
+import com.logistics.pipe.network.packet.RequestBatchOrderPacket;
+import com.logistics.pipe.network.packet.RequestItemPacket;
+import com.logistics.pipe.ui.ChassisInventory;
+import com.logistics.core.lib.energy.IEnergyStorage;
+import com.logistics.core.lib.pipe.Module;
+import com.logistics.core.lib.platform.ServerNetworking;
+import com.logistics.gametest.GameTestPlayers;
 import com.logistics.pipe.network.PipeNetwork;
 import com.logistics.pipe.network.NetworkRegistry;
 import com.logistics.pipe.network.LogisticsWorldData;
@@ -15,6 +26,9 @@ import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+import net.minecraft.world.level.GameType;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
@@ -33,6 +47,14 @@ public final class PipeRestartPersistenceGameTestBody {
     private static final int RESTART_TRANSPORT_PIPES = 6;
     private static final int RESTART_SUPPLIER_OFFSET = 6;
     private static final int RESTART_CHEST_OFFSET = 7;
+    private static final BlockPos RECEIPT_PROVIDER = LANE_ORIGIN.offset(0, 0, 24);
+    private static final BlockPos RECEIPT_REQUESTER = RECEIPT_PROVIDER.east();
+    private static final BlockPos RECEIPT_DESTINATION = RECEIPT_REQUESTER.east();
+    private static final BlockPos RECEIPT_SOURCE = RECEIPT_PROVIDER.north();
+    private static final java.util.UUID RECEIPT_PLAYER =
+            java.util.UUID.fromString("f70f6071-045f-4a39-9c55-8c3ea4f0cb83");
+    private static final long RECEIPT_SINGLE_NONCE = 776_001L;
+    private static final long RECEIPT_BATCH_NONCE = 776_002L;
 
     private PipeRestartPersistenceGameTestBody() {}
 
@@ -148,6 +170,144 @@ public final class PipeRestartPersistenceGameTestBody {
     }
 
     /**
+     * Restarted single and batch packet handlers must reject a live nonce whose persisted receipt
+     * belongs to a different intent, without spending RF, placing an order, or replacing the receipt.
+     */
+    public static void testRestartedReceiptConflictRejectsRealPackets(GameTestHelper context) {
+        String phase = System.getenv().getOrDefault("LOGISTICS_RESTART_PHASE", "off");
+        if (!"write".equals(phase) && !"verify".equals(phase)) {
+            context.succeed();
+            return;
+        }
+        ServerLevel level = context.getLevel();
+        for (int x = 0; x <= 2; x++) {
+            for (int z = -1; z <= 1; z++) {
+                BlockPos pos = RECEIPT_PROVIDER.offset(x, 0, z);
+                level.setChunkForced(pos.getX() >> 4, pos.getZ() >> 4, true);
+            }
+        }
+
+        if ("write".equals(phase)) {
+            installReceiptPacketNetwork(level);
+            java.util.List<CustomPacketPayload> sent = new java.util.ArrayList<>();
+            Object previousSender = swapServerSender((player, packet) -> sent.add(packet));
+            ServerPlayer player = GameTestPlayers.connectedPlayer(
+                    context, GameType.SURVIVAL, RECEIPT_PLAYER, "restart-receipt-player");
+            int[] tickingTicks = {0};
+            boolean[] finished = {false};
+            context.onEachTick(() -> {
+                if (finished[0] || !laneEntityTicking(level, RECEIPT_PROVIDER, 2)) return;
+                tickingTicks[0]++;
+                if (tickingTicks[0] == 5) {
+                    if (!openReceiptMenu(level, player)) {
+                        context.fail("could not open requester menu for receipt write");
+                        finished[0] = true;
+                        return;
+                    }
+                    new RequestItemPacket(RECEIPT_REQUESTER, new ItemStack(Items.DIAMOND), 5,
+                            player.containerMenu.containerId, RECEIPT_SINGLE_NONCE).handle(player);
+                    return;
+                }
+                if (tickingTicks[0] != 7) return;
+                finished[0] = true;
+                try {
+                    // Admission cooldown is wall-clock based while GameTest ticks are unthrottled.
+                    Thread.sleep(550);
+                    new RequestBatchOrderPacket(player.containerMenu.containerId, RECEIPT_REQUESTER, RECEIPT_BATCH_NONCE,
+                            java.util.List.of(
+                                    new RequestBatchOrderPacket.Line(new ItemStack(Items.DIAMOND), 7),
+                                    new RequestBatchOrderPacket.Line(new ItemStack(Items.EMERALD), 3))).handle(player);
+                    java.util.List<RequesterOrderResultPacket.LineResult> lines = orderResultLines(sent);
+                    if (lines.size() != 3 || lines.stream().anyMatch(line -> !"ACCEPTED".equals(line.status()))) {
+                        context.fail("receipt write orders were not accepted through real packets: " + describeStatuses(lines));
+                        return;
+                    }
+                    context.succeed();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    context.fail("interrupted while crossing the real admission cooldown");
+                } finally {
+                    restoreServerSender(previousSender);
+                    GameTestPlayers.disconnect(player);
+                }
+            });
+            context.runAfterDelay(450, () -> context.fail("receipt conflict write phase timed out"));
+            return;
+        }
+
+        int[] tickingTicks = {0};
+        boolean[] verified = {false};
+        context.onEachTick(() -> {
+            if (verified[0] || !laneEntityTicking(level, RECEIPT_PROVIDER, 2)) return;
+            if (++tickingTicks[0] < 20) return;
+            verified[0] = true;
+            verifyRestartedReceiptConflicts(context, level);
+        });
+    }
+
+    private static void verifyRestartedReceiptConflicts(GameTestHelper context, ServerLevel level) {
+        stockReceiptSource(level);
+        ProviderModule provider = moduleAt(level, RECEIPT_PROVIDER, ProviderModule.class);
+        PipeBlockEntity providerEntity = (PipeBlockEntity) level.getBlockEntity(RECEIPT_PROVIDER);
+        provider.refreshSupply(providerEntity.createContext());
+
+        java.util.List<CustomPacketPayload> sent = new java.util.ArrayList<>();
+        Object previousSender = swapServerSender((player, packet) -> sent.add(packet));
+        ServerPlayer player = GameTestPlayers.connectedPlayer(
+                context, GameType.SURVIVAL, RECEIPT_PLAYER, "restart-receipt-player");
+        try {
+            if (!openReceiptMenu(level, player)) {
+                context.fail("could not reopen requester menu after restart");
+                return;
+            }
+            PipeNetwork network = NetworkRegistry.getOrCreateNetwork(level, RECEIPT_REQUESTER);
+            PowerJunctionBlockEntity power = (PowerJunctionBlockEntity) level.getBlockEntity(RECEIPT_REQUESTER.above());
+            long energyBefore = power.energyStorage(null).getAmount();
+            long diamondBefore = network.getOrderedAmountFor(RECEIPT_REQUESTER, new ItemStack(Items.DIAMOND));
+            long emeraldBefore = network.getOrderedAmountFor(RECEIPT_REQUESTER, new ItemStack(Items.EMERALD));
+
+            new RequestItemPacket(RECEIPT_REQUESTER, new ItemStack(Items.DIAMOND), 6,
+                    player.containerMenu.containerId, RECEIPT_SINGLE_NONCE).handle(player);
+            new RequestBatchOrderPacket(player.containerMenu.containerId, RECEIPT_REQUESTER, RECEIPT_BATCH_NONCE,
+                    java.util.List.of(
+                            new RequestBatchOrderPacket.Line(new ItemStack(Items.DIAMOND), 8),
+                            new RequestBatchOrderPacket.Line(new ItemStack(Items.EMERALD), 3))).handle(player);
+
+            java.util.List<RequesterOrderResultPacket.LineResult> lines = orderResultLines(sent);
+            if (lines.size() != 3 || lines.stream().anyMatch(line -> !"DUPLICATE_REQUEST".equals(line.status()))) {
+                context.fail("restart receipt conflicts were not rejected as duplicates: " + describeStatuses(lines));
+                return;
+            }
+            long energyAfter = power.energyStorage(null).getAmount();
+            long diamondAfter = network.getOrderedAmountFor(RECEIPT_REQUESTER, new ItemStack(Items.DIAMOND));
+            long emeraldAfter = network.getOrderedAmountFor(RECEIPT_REQUESTER, new ItemStack(Items.EMERALD));
+            if (energyBefore != energyAfter || diamondBefore != diamondAfter || emeraldBefore != emeraldAfter) {
+                context.fail("restart receipt conflict caused side effects: energy " + energyBefore + "->" + energyAfter
+                        + ", diamond orders " + diamondBefore + "->" + diamondAfter
+                        + ", emerald orders " + emeraldBefore + "->" + emeraldAfter);
+                return;
+            }
+            var singleIntent = java.util.List.of(new LogisticsWorldData.OrderLine(new ItemStack(Items.DIAMOND), 5));
+            var batchIntent = java.util.List.of(
+                    new LogisticsWorldData.OrderLine(new ItemStack(Items.DIAMOND), 7),
+                    new LogisticsWorldData.OrderLine(new ItemStack(Items.EMERALD), 3));
+            var singleLookup = LogisticsWorldData.lookupOrderReceipt(
+                    level, RECEIPT_REQUESTER, RECEIPT_PLAYER, RECEIPT_SINGLE_NONCE, false, singleIntent);
+            var batchLookup = LogisticsWorldData.lookupOrderReceipt(
+                    level, RECEIPT_REQUESTER, RECEIPT_PLAYER, RECEIPT_BATCH_NONCE, true, batchIntent);
+            if (singleLookup.status() != LogisticsWorldData.OrderReceiptStatus.MATCH
+                    || batchLookup.status() != LogisticsWorldData.OrderReceiptStatus.MATCH) {
+                context.fail("restart receipt conflict overwrote the original receipts");
+                return;
+            }
+            context.succeed();
+        } finally {
+            restoreServerSender(previousSender);
+            GameTestPlayers.disconnect(player);
+        }
+    }
+
+    /**
      * Two-process pipe-removal harness: the write run destroys the middle pipe while ordered cargo
      * is inside it; the verify run requires the replacement order, not the destroyed physical cargo,
      * to survive the restart exactly once.
@@ -249,6 +409,89 @@ public final class PipeRestartPersistenceGameTestBody {
         });
         context.runAfterDelay(450, () -> verifyPipeRemovalRestart(
                 context, level, pipe1, pipe2, pipe3, chestPos, observedRestoredAccounting[0]));
+    }
+
+    private static void installReceiptPacketNetwork(ServerLevel level) {
+        level.setBlock(RECEIPT_SOURCE, Blocks.CHEST.defaultBlockState(), 3);
+        stockReceiptSource(level);
+        level.setBlock(RECEIPT_PROVIDER, LogisticsPipe.BLOCK.CHASSIS_LOGISTICS_PIPE_MK2.defaultBlockState(), 3);
+        PipeBlockEntity providerEntity = (PipeBlockEntity) level.getBlockEntity(RECEIPT_PROVIDER);
+        new ChassisInventory(providerEntity).setItem(0, new ItemStack(LogisticsPipe.ITEM.PROVIDER_MODULE_MKII));
+        level.setBlock(RECEIPT_REQUESTER, LogisticsPipe.BLOCK.REQUESTER_LOGISTICS_PIPE.defaultBlockState(), 3);
+        level.setBlock(RECEIPT_DESTINATION, Blocks.CHEST.defaultBlockState(), 3);
+        level.setBlock(RECEIPT_REQUESTER.above(), LogisticsPipe.BLOCK.POWER_JUNCTION.defaultBlockState(), 3);
+        PowerJunctionBlockEntity power = (PowerJunctionBlockEntity) level.getBlockEntity(RECEIPT_REQUESTER.above());
+        IEnergyStorage storage = power.energyStorage(null);
+        long remaining = PowerJunctionBlockEntity.CAPACITY;
+        while (remaining > 0) {
+            long inserted = storage.insert(remaining, false);
+            if (inserted <= 0) break;
+            remaining -= inserted;
+        }
+        moduleAt(level, RECEIPT_PROVIDER, ProviderModule.class).refreshSupply(providerEntity.createContext());
+    }
+
+    private static void stockReceiptSource(ServerLevel level) {
+        ChestBlockEntity chest = (ChestBlockEntity) level.getBlockEntity(RECEIPT_SOURCE);
+        for (int slot = 0; slot < chest.getContainerSize(); slot++) chest.setItem(slot, ItemStack.EMPTY);
+        chest.setItem(0, new ItemStack(Items.DIAMOND, 64));
+        chest.setItem(1, new ItemStack(Items.DIAMOND, 64));
+        chest.setItem(2, new ItemStack(Items.EMERALD, 64));
+    }
+
+    private static <T extends Module> T moduleAt(ServerLevel level, BlockPos pos, Class<T> type) {
+        PipeBlockEntity entity = (PipeBlockEntity) level.getBlockEntity(pos);
+        if (!(entity.getBlockState().getBlock() instanceof PipeBlock block) || block.getPipe() == null) {
+            throw new IllegalStateException("No pipe at " + pos);
+        }
+        T module = block.getPipe().getModule(type, entity);
+        if (module == null) throw new IllegalStateException(type.getSimpleName() + " missing at " + pos);
+        return module;
+    }
+
+    private static boolean openReceiptMenu(ServerLevel level, ServerPlayer player) {
+        player.setPos(RECEIPT_REQUESTER.getX() + 0.5, RECEIPT_REQUESTER.getY() + 1.0, RECEIPT_REQUESTER.getZ() + 0.5);
+        PipeBlockEntity entity = (PipeBlockEntity) level.getBlockEntity(RECEIPT_REQUESTER);
+        moduleAt(level, RECEIPT_REQUESTER, RequesterModule.class).onWrench(entity.createContext(), player);
+        return player.containerMenu instanceof com.logistics.pipe.ui.RequesterScreenHandler menu
+                && RECEIPT_REQUESTER.equals(menu.getPipePos());
+    }
+
+    private static java.util.List<RequesterOrderResultPacket.LineResult> orderResultLines(
+            java.util.List<CustomPacketPayload> sent) {
+        java.util.List<RequesterOrderResultPacket.LineResult> lines = new java.util.ArrayList<>();
+        for (CustomPacketPayload payload : sent) {
+            if (payload instanceof RequesterOrderResultPacket result) lines.addAll(result.results());
+        }
+        return lines;
+    }
+
+    private static String describeStatuses(java.util.List<RequesterOrderResultPacket.LineResult> lines) {
+        java.util.List<String> statuses = new java.util.ArrayList<>();
+        for (RequesterOrderResultPacket.LineResult line : lines) statuses.add(line.status());
+        return statuses.toString();
+    }
+
+    private static Object swapServerSender(ServerNetworking.Sender replacement) {
+        try {
+            var field = ServerNetworking.class.getDeclaredField("sender");
+            field.setAccessible(true);
+            Object previous = field.get(null);
+            field.set(null, replacement);
+            return previous;
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static void restoreServerSender(Object previous) {
+        try {
+            var field = ServerNetworking.class.getDeclaredField("sender");
+            field.setAccessible(true);
+            field.set(null, previous);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private static boolean laneEntityTicking(ServerLevel level) {

@@ -54,13 +54,19 @@ public record RequestBatchOrderPacket(int containerId, BlockPos pipePos, long no
         if (menu == null) return;
         var intent = RequesterOrderReceipts.lines(lines);
         List<RequesterOrderResultPacket.LineResult> cached = menu.cachedOrderResult(nonce, intent);
-        if (cached == null) cached = RequesterOrderReceipts.find(menu, nonce, true, intent);
+        var receipt = RequesterOrderReceipts.lookup(menu, nonce, true, intent);
+        if (cached == null && receipt.status() == com.logistics.pipe.network.LogisticsWorldData.OrderReceiptStatus.MATCH) {
+            cached = receipt.results();
+        }
         if (cached != null) {
             ServerNetworking.send(player, new RequesterOrderResultPacket(containerId, pipePos, nonce, cached));
             return;
         }
-        if (lines.isEmpty() || lines.size() > MAX_LINES || !menu.allowOrderRequest(nonce, intent)) {
-            OrderRequestResult.Status status = lines.isEmpty() || lines.size() > MAX_LINES
+        boolean receiptConflict = receipt.status() == com.logistics.pipe.network.LogisticsWorldData.OrderReceiptStatus.CONFLICT;
+        if (receiptConflict || lines.isEmpty() || lines.size() > MAX_LINES || !menu.allowOrderRequest(nonce, intent)) {
+            OrderRequestResult.Status status = receiptConflict
+                    ? OrderRequestResult.Status.DUPLICATE_REQUEST
+                    : lines.isEmpty() || lines.size() > MAX_LINES
                     ? OrderRequestResult.Status.INVALID_AMOUNT
                     : menu.hasSeenOrderNonce(nonce) ? OrderRequestResult.Status.DUPLICATE_REQUEST : OrderRequestResult.Status.RATE_LIMITED;
             List<RequesterOrderResultPacket.LineResult> rejected = new ArrayList<>();
