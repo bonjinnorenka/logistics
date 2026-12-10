@@ -25,6 +25,8 @@ def load(path: Path) -> dict[tuple[str, str, str], list[dict]]:
 
 
 def median(rows: list[dict], metric: str) -> float:
+    if not rows or any(metric not in row for row in rows):
+        return float("nan")
     return statistics.median(float(row[metric]) for row in rows)
 
 
