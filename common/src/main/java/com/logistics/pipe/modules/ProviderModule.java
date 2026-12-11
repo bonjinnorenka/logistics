@@ -428,7 +428,7 @@ public class ProviderModule implements MenuModule, TickingModule, DispatchableMo
             long requested = toExtract;
             if (supplierOrder && (stockMaintenanceOrder || targetPos.equals(supplierDestination))) {
                 long extractable = extractItems(storage, item, Long.MAX_VALUE, mode, true);
-                long physical = physicalAmount(storage, item);
+                long physical = mode == ProviderMode.SUPPLY ? extractable : physicalAmount(storage, item);
                 requested = network.getMaintenanceExtractionLimit(
                         deliveryId, targetPos, item, toExtract, extractable, physical);
                 if (requested <= 0) continue;
