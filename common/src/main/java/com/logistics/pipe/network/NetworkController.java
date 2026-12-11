@@ -135,6 +135,7 @@ public class NetworkController implements PlanningView {
     private final Set<BlockPos> providerBackedInventories = new HashSet<>();
     // Gross per-inventory item scans, retained even when queue netting hides the aggregate supply entry.
     private final Map<BlockPos, Set<MaintenanceKey>> providerInventoryItemScans = new HashMap<>();
+    private final Map<MaintenanceKey, BlockPos> canonicalInventoryScanProviders = new HashMap<>();
 
     private record MaintenanceKey(BlockPos inventory, IItemKey item) {}
     private record MaintenanceOwner(BlockPos supplier, String moduleKey) {}
@@ -220,7 +221,7 @@ public class NetworkController implements PlanningView {
             int priority,
             Map<IItemKey, Set<BlockPos>> sourceInventories) {
         clearSupplyEntries(pos);
-        providerInventoryItemScans.remove(pos);
+        if (providerInventoryItemScans.remove(pos) != null) rebuildCanonicalInventoryScanProviders();
 
         // Add fresh entries, keeping the list in the priority-then-position base order
         for (Map.Entry<IItemKey, Long> entry : items.entrySet()) {
@@ -249,8 +250,13 @@ public class NetworkController implements PlanningView {
                 }
             }
         }
-        if (scanned.isEmpty()) providerInventoryItemScans.remove(pos);
-        else providerInventoryItemScans.put(pos, Set.copyOf(scanned));
+        if (scanned.isEmpty()) {
+            if (providerInventoryItemScans.remove(pos) != null) rebuildCanonicalInventoryScanProviders();
+        } else {
+            Set<MaintenanceKey> immutableScan = Set.copyOf(scanned);
+            Set<MaintenanceKey> previous = providerInventoryItemScans.put(pos, immutableScan);
+            if (!immutableScan.equals(previous)) rebuildCanonicalInventoryScanProviders();
+        }
         for (Map.Entry<IItemKey, Long> entry : items.entrySet()) {
             if (entry.getValue() < 0) continue;
             addSupplyEntry(entry.getKey(), pos, entry.getValue(), priority,
@@ -362,7 +368,7 @@ public class NetworkController implements PlanningView {
     public void registerSupplyCapabilities(
             BlockPos pos, Map<IItemKey, SupplyCapability> items, int priority) {
         clearSupplyEntries(pos);
-        providerInventoryItemScans.remove(pos);
+        if (providerInventoryItemScans.remove(pos) != null) rebuildCanonicalInventoryScanProviders();
         for (Map.Entry<IItemKey, SupplyCapability> entry : items.entrySet()) {
             SupplyCapability capability = entry.getValue();
             if (capability.stock() > 0) {
@@ -403,7 +409,7 @@ public class NetworkController implements PlanningView {
             entries.removeIf(e -> e.pos.equals(pos));
         }
         supplyTable.entrySet().removeIf(e -> e.getValue().isEmpty());
-        providerInventoryItemScans.remove(pos);
+        if (providerInventoryItemScans.remove(pos) != null) rebuildCanonicalInventoryScanProviders();
         if (providerInventoryCoverage.remove(pos) != null) rebuildProviderBackedInventoryIndex();
     }
 
@@ -659,13 +665,18 @@ public class NetworkController implements PlanningView {
      * scan entries cannot duplicate one physical surplus. Ordinary requester behavior is unchanged.
      */
     private boolean isCanonicalProviderForInventory(IItemKey item, SupplyEntry supply, BlockPos inventory) {
-        MaintenanceKey scannedKey = new MaintenanceKey(inventory, item);
-        for (Map.Entry<BlockPos, Set<MaintenanceKey>> other : providerInventoryItemScans.entrySet()) {
-            if (other.getKey().equals(supply.pos)) continue;
-            if (!other.getValue().contains(scannedKey)) continue;
-            if (comparePositions(other.getKey(), supply.pos) < 0) return false;
+        BlockPos canonical = canonicalInventoryScanProviders.get(new MaintenanceKey(inventory, item));
+        return canonical == null || canonical.equals(supply.pos);
+    }
+
+    private void rebuildCanonicalInventoryScanProviders() {
+        canonicalInventoryScanProviders.clear();
+        for (Map.Entry<BlockPos, Set<MaintenanceKey>> provider : providerInventoryItemScans.entrySet()) {
+            for (MaintenanceKey scanned : provider.getValue()) {
+                canonicalInventoryScanProviders.merge(scanned, provider.getKey(), (existing, candidate) ->
+                        comparePositions(candidate, existing) < 0 ? candidate : existing);
+            }
         }
-        return true;
     }
 
     private static int comparePositions(BlockPos left, BlockPos right) {
@@ -1927,6 +1938,8 @@ public class NetworkController implements PlanningView {
         target.rebuildMaintenanceTargetCache();
         rebuildProviderBackedInventoryIndex();
         target.rebuildProviderBackedInventoryIndex();
+        rebuildCanonicalInventoryScanProviders();
+        target.rebuildCanonicalInventoryScanProviders();
     }
 
     private static <T> void transferKey(Map<UUID, T> source, Map<UUID, T> target, UUID key) {
@@ -2005,6 +2018,7 @@ public class NetworkController implements PlanningView {
         supplierMaintenanceTargets.putAll(other.supplierMaintenanceTargets);
         rebuildMaintenanceTargetCache();
         rebuildProviderBackedInventoryIndex();
+        rebuildCanonicalInventoryScanProviders();
 
         // Merge provider checks
         providerChecks.putAll(other.providerChecks);
