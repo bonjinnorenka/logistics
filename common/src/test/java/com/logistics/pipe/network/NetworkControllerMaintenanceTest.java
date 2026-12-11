@@ -24,6 +24,7 @@ class NetworkControllerMaintenanceTest extends MinecraftTestEnvironment {
     private static final BlockPos NORMAL_PROVIDER = new BlockPos(20, 0, 0);
     private static final BlockPos CRAFTER = new BlockPos(30, 0, 0);
     private static final BlockPos MIXED_PROVIDER = new BlockPos(60, 0, 0);
+    private static final BlockPos PROVIDER_B2 = new BlockPos(70, 0, 0);
     private static final BlockPos SUPPLIER_A = new BlockPos(0, 1, 0);
     private static final BlockPos SUPPLIER_B = new BlockPos(10, 1, 0);
     private static final BlockPos SUPPLIER_C = new BlockPos(50, 1, 0);
@@ -139,6 +140,29 @@ class NetworkControllerMaintenanceTest extends MinecraftTestEnvironment {
         assertNotNull(command);
         assertEquals(208, command.amount(),
                 "two inventories with 104 surplus each must not be collapsed into one shared floor subtraction");
+    }
+
+    @Test
+    void duplicateProvidersForOneInventoryExposeOnePhysicalSurplus() {
+        controller.registerProviderInventoryCoverage(PROVIDER_B, Set.of(INVENTORY_B));
+        controller.registerProviderInventoryCoverage(PROVIDER_B2, Set.of(INVENTORY_B));
+        controller.registerSupplierMaintenance(SUPPLIER_B, INVENTORY_B, Map.of(iron(), 4096L));
+        controller.registerSupplyNetOfDispatchQueueWithInventoryAmounts(
+                PROVIDER_B, Map.of(iron(), 4200L), 1, Map.of(iron(), Map.of(INVENTORY_B, 4200L)));
+        controller.registerSupplyNetOfDispatchQueueWithInventoryAmounts(
+                PROVIDER_B2, Map.of(iron(), 4200L), 1, Map.of(iron(), Map.of(INVENTORY_B, 4200L)));
+        controller.registerSupplierMaintenance(SUPPLIER_A, INVENTORY_A, Map.of(iron(), 4096L));
+        controller.registerProviderInventoryCoverage(PROVIDER_A, Set.of(INVENTORY_A));
+
+        supplierOrder(SUPPLIER_A, INVENTORY_A, 500);
+
+        NetworkController.DispatchCommand first = controller.nextDispatchable();
+        assertNotNull(first);
+        controller.recordDispatched(first.orderId(), first.amount());
+        NetworkController.DispatchCommand second = controller.nextDispatchable();
+        long dispatched = first.amount() + (second == null ? 0 : second.amount());
+        assertEquals(104, dispatched,
+                "two provider pipes scanning the same inventory must not duplicate its physical surplus");
     }
 
     @Test

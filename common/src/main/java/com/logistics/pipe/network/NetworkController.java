@@ -581,10 +581,15 @@ public class NetworkController implements PlanningView {
         long physical = 0;
         long rawEligible = 0;
         long destinationAmount = 0;
+        long canonicallyOwnedElsewhere = 0;
         for (Map.Entry<BlockPos, Long> source : supply.sourceInventoryAmounts.entrySet()) {
             long amount = Math.max(0, source.getValue());
             if (includesDestination && source.getKey().equals(destination)) {
                 destinationAmount = amount;
+                continue;
+            }
+            if (!isCanonicalProviderForInventory(item, supply, source.getKey())) {
+                canonicallyOwnedElsewhere = saturatingAdd(canonicallyOwnedElsewhere, amount);
                 continue;
             }
             physical = saturatingAdd(physical, amount);
@@ -592,8 +597,9 @@ public class NetworkController implements PlanningView {
             rawEligible = saturatingAdd(rawEligible, floor <= 0 ? amount : Math.max(0, amount - floor));
         }
         long attributedPhysical = saturatingAdd(physical, destinationAmount);
-        if (supply.available > attributedPhysical) {
-            long unattributed = supply.available - attributedPhysical;
+        long ownedAvailable = Math.max(0, supply.available - canonicallyOwnedElsewhere);
+        if (ownedAvailable > attributedPhysical) {
+            long unattributed = ownedAvailable - attributedPhysical;
             physical = saturatingAdd(physical, unattributed);
             rawEligible = saturatingAdd(rawEligible, unattributed);
         }
@@ -602,12 +608,37 @@ public class NetworkController implements PlanningView {
         // physical stock first is the conservative lower bound for what other inventories can still
         // contribute; if committed stock actually came from the destination, this merely underuses
         // eligible stock for one scan cycle rather than risking the maintenance floor.
+        long effectiveAfterSharedSources = Math.max(0, effective - canonicallyOwnedElsewhere);
         long effectiveWithoutDestination = includesDestination
-                ? Math.max(0, effective - destinationAmount)
-                : effective;
+                ? Math.max(0, effectiveAfterSharedSources - destinationAmount)
+                : effectiveAfterSharedSources;
         long committed = Math.max(0, physical - effectiveWithoutDestination);
         long eligible = Math.max(0, rawEligible - committed);
         return Math.min(effectiveWithoutDestination, eligible);
+    }
+
+    /**
+     * Two provider pipes can scan the same physical inventory. For maintenance planning only the
+     * deterministically lowest provider position owns that inventory's contribution, so parallel
+     * scan entries cannot duplicate one physical surplus. Ordinary requester behavior is unchanged.
+     */
+    private boolean isCanonicalProviderForInventory(IItemKey item, SupplyEntry supply, BlockPos inventory) {
+        List<SupplyEntry> entries = supplyTable.get(item);
+        if (entries == null) return true;
+        for (SupplyEntry other : entries) {
+            if (other == supply) continue;
+            if (other.sourceInventoryAmounts.getOrDefault(inventory, 0L) <= 0) continue;
+            if (comparePositions(other.pos, supply.pos) < 0) return false;
+        }
+        return true;
+    }
+
+    private static int comparePositions(BlockPos left, BlockPos right) {
+        int x = Integer.compare(left.getX(), right.getX());
+        if (x != 0) return x;
+        int y = Integer.compare(left.getY(), right.getY());
+        if (y != 0) return y;
+        return Integer.compare(left.getZ(), right.getZ());
     }
 
     private static long saturatingAdd(long left, long right) {
