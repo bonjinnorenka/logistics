@@ -597,4 +597,24 @@ class NetworkControllerMaintenanceTest extends MinecraftTestEnvironment {
         assertTrue(controller.isOrderActive(order), "the uncraftable remainder stays queued for later restocking");
     }
 
+    @Test
+    void fullMaintenanceOrderDoesNotShipPartialCraftWhenFloorStockIsOrderInvisible() {
+        maintenanceWarehouse(PROVIDER_B, SUPPLIER_B, INVENTORY_B, 4096, 4096);
+        controller.registerSupply(NORMAL_PROVIDER, Map.of(copper(), 5L), 1);
+        controller.registerSupply(CRAFTER, Map.of(iron(), 0L), 5);
+        controller.registerProviderCheck(CRAFTER,
+                (amount, checker) -> checker.check(new net.minecraft.world.item.ItemStack(Items.COPPER_INGOT), amount));
+        controller.registerSupplierMaintenance(SUPPLIER_A, INVENTORY_A, Map.of(iron(), 4096L));
+        controller.registerProviderInventoryCoverage(PROVIDER_A, Set.of(INVENTORY_A));
+        java.util.List<UUID> failed = new java.util.ArrayList<>();
+        controller.setOrderFailureListener((orderId, requester, item, amount, missing) -> failed.add(orderId));
+
+        UUID order = controller.placeOrder(iron(), 10, SUPPLIER_A, FulfillmentMode.FULL,
+                OrderPurpose.SUPPLIER, INVENTORY_A);
+
+        assertNull(controller.nextDispatchable(),
+                "floor stock invisible to this maintenance order must not make an uncraftable FULL order look satisfiable");
+        assertTrue(failed.contains(order), "the unsatisfiable FULL order keeps existing failure semantics");
+    }
+
 }

@@ -929,9 +929,9 @@ public class NetworkController implements PlanningView {
             Probe probe = probeProvider(check, order.item(), order.amount(), dispatchClaims, Set.of());
             long dispatchAmount = order.amount();
             if (!probe.missing().isEmpty()) {
-                List<IItemKey> globallyMissing = getMissingIngredients(order.item(), order.amount());
-                if (!globallyMissing.isEmpty()) {
-                    cancelAndNotify(orderIt, order, globallyMissing);
+                List<IItemKey> orderMissing = getMissingIngredientsForOrder(order);
+                if (!orderMissing.isEmpty()) {
+                    cancelAndNotify(orderIt, order, orderMissing);
                     return null;
                 }
                 dispatchAmount = maxProviderAmount(check, order.item(), order.amount(), dispatchClaims, Set.of());
