@@ -1,0 +1,38 @@
+# Stock-maintenance replenishment may move only maintenance surplus
+
+Suppliers that keep one inventory stocked can otherwise form a cycle when several such inventories also sit behind Providers: warehouse A orders its shortfall from warehouse B, B then orders its own shortfall back, and stock oscillates or circulates without any consumer. The network therefore treats stock-maintenance replenishment differently from player requests and machine supply.
+
+## Decision
+
+Orders carry a purpose (`REQUEST`, `INGREDIENT`, or `SUPPLIER`) and Supplier orders carry their destination inventory. A Supplier order is stock-maintenance only when that destination is an inventory covered by a Provider on the same network and the ordered item has a Supplier maintenance target there.
+
+Stock maintenance must not create or enlarge another maintenance deficit. For each physical inventory and item, only this surplus can leave through another maintenance order:
+
+```text
+max(0, physically available stock - maintenance target)
+```
+
+Reservations and Provider dispatch-queue commitments are deducted once when calculating what remains allocatable; items already inbound are not physical stock and never count as surplus. A maintenance order can never use its destination inventory as a source. Player requests, machine/consumer supply, and production ingredient orders keep their normal semantics and may draw through a maintenance floor.
+
+For maintenance replenishment the network tries sources in this order: ordinary unmanaged Provider stock, maintenance surplus, then Crafting/Process production. Equal-rank sources retain priority and distance ordering. Multiple Suppliers targeting the same inventory and item raise the floor to the maximum configured target rather than summing targets. Numeric Supplier modes protect their configured target; INFINITE has no finite surplus and therefore contributes no stock to maintenance replenishment. Production is still allowed as a fallback so raw-material and recursive crafting chains are not blocked by the floor rules.
+
+The limit is enforced at order admission/allocation and checked again immediately before physical extraction, so manual withdrawal or external inventory mutation after reservation cannot turn floor stock into maintenance supply.
+
+## Inventory identity and compatibility limits
+
+Maintenance ownership and per-inventory provenance are keyed by the inventory's world `BlockPos`. This handles separate pipes attached to the same single-block inventory. It cannot prove that two positions are the same logical external inventory, because common storage lookups do not expose a stable cross-mod logical inventory identity. Multi-block or external storages visible through several positions may therefore be represented as several positions; surplus calculation remains conservative where exact provenance cannot be established, but exact logical identity across such storages is outside the current abstraction.
+
+Orders saved before purpose metadata existed cannot be reclassified reliably and restore as ordinary requests. New in-flight Supplier orders persist their purpose and destination across restart.
+
+## Considered options
+
+- **Priority changes, cooldowns, or retry limits.** Rejected: they slow a cycle but do not prove that maintenance replenishment cannot create another shortage.
+- **Never moving stock from any maintained inventory.** Rejected: it prevents useful redistribution of genuine surplus and can force unnecessary crafting.
+- **Per-network or per-item cycle detection only.** Rejected: topology cycles are dynamic and legitimate machine supply can look similar; the item-level floor invariant is narrower and more predictable.
+
+## Consequences
+
+- Cyclic replenishment is prevented structurally rather than by timing.
+- Genuine surplus redistribution remains available, including through one Provider aggregating several inventories.
+- Managed floor stock is less available to other maintenance orders than to normal consumers; this asymmetry is intentional because maintenance orders are speculative replenishment rather than consumption.
+- Exact accounting depends on Providers being able to scan the inventories they aggregate. Storages that hide or misreport their contents retain their pre-existing Provider limitations.

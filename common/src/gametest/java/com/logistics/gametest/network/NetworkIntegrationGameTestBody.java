@@ -712,12 +712,15 @@ public class NetworkIntegrationGameTestBody {
      * replenishment back from A and the pair circulated stock indefinitely.
      */
     public static void testMaintenanceWarehousesTransferOnlySurplusAcrossSeparatePipes(GameTestHelper context) {
-        BlockPos chestA = new BlockPos(1, 1, 2);
-        BlockPos providerA = new BlockPos(0, 1, 2);
-        BlockPos supplierA = new BlockPos(2, 1, 2);
-        BlockPos chestB = new BlockPos(5, 1, 2);
-        BlockPos providerB = new BlockPos(4, 1, 2);
-        BlockPos supplierB = new BlockPos(6, 1, 2);
+        BlockPos chestA = new BlockPos(1, 1, 1);
+        BlockPos providerA = new BlockPos(0, 1, 1);
+        BlockPos supplierA = new BlockPos(1, 1, 0);
+        BlockPos connectorA = new BlockPos(0, 1, 0);
+        BlockPos chestB = new BlockPos(3, 1, 1);
+        BlockPos providerB = new BlockPos(4, 1, 1);
+        BlockPos supplierB = new BlockPos(3, 1, 0);
+        BlockPos connectorB = new BlockPos(4, 1, 0);
+        BlockPos bridge = new BlockPos(2, 1, 0);
 
         // Configure the suppliers while their pipe segments are still isolated. This mirrors normal
         // gameplay (configuration of existing pipes) and lets the later pipe-line merge carry both
@@ -741,10 +744,10 @@ public class NetworkIntegrationGameTestBody {
 
         context.setBlock(providerA, LogisticsPipe.BLOCK.CHASSIS_LOGISTICS_PIPE_MK1);
         context.setBlock(providerB, LogisticsPipe.BLOCK.CHASSIS_LOGISTICS_PIPE_MK1);
-        for (int x = 0; x <= 6; x++) {
-            context.setBlock(new BlockPos(x, 1, 3), LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
-        }
-        placeChargedPowerJunction(context, new BlockPos(3, 2, 3));
+        context.setBlock(connectorA, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        context.setBlock(connectorB, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        context.setBlock(bridge, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        placeChargedPowerJunction(context, new BlockPos(2, 2, 0));
         PipeBlockEntity providerEntityA = (PipeBlockEntity) context.getBlockEntity(providerA);
         PipeBlockEntity providerEntityB = (PipeBlockEntity) context.getBlockEntity(providerB);
         if (providerEntityA == null || providerEntityB == null) {
@@ -776,7 +779,10 @@ public class NetworkIntegrationGameTestBody {
             if (!succeeded[0]) {
                 context.fail("maintenance transfer did not settle at exactly warehouse A=4, warehouse B=64: A="
                         + inventoryA.countItem(Items.IRON_INGOT) + ", B="
-                        + inventoryB.countItem(Items.IRON_INGOT));
+                        + inventoryB.countItem(Items.IRON_INGOT) + ", inTransit="
+                        + travelingCount(context, Items.IRON_INGOT,
+                                providerA, providerB, supplierA, supplierB, connectorA, connectorB, bridge)
+                        + ", loose=" + looseCount(context, Items.IRON_INGOT, bridge, 5.0));
             }
         });
     }
