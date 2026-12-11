@@ -63,6 +63,71 @@ class LogisticsWorldDataOrderReceiptTest extends MinecraftTestEnvironment {
 
     @Test
     @SuppressWarnings("unchecked")
+    void supplierPurposeAndDestinationSurviveSavedDataRoundTrip() throws Exception {
+        LogisticsWorldData data = new LogisticsWorldData();
+        UUID orderId = UUID.randomUUID();
+        BlockPos destination = new BlockPos(7, 8, 9);
+        LogisticsWorldData.ActiveOrder active = new LogisticsWorldData.ActiveOrder(
+                orderId,
+                new ItemStack(Items.IRON_INGOT),
+                3,
+                4,
+                new BlockPos(4, 5, 6),
+                Level.OVERWORLD,
+                com.logistics.core.lib.network.FulfillmentMode.PARTIAL,
+                false,
+                com.logistics.core.lib.network.OrderPurpose.SUPPLIER,
+                destination);
+
+        Field ordersField = LogisticsWorldData.class.getDeclaredField("activeOrders");
+        ordersField.setAccessible(true);
+        ((LinkedHashMap<UUID, LogisticsWorldData.ActiveOrder>) ordersField.get(data)).put(orderId, active);
+
+        CompoundTag saved = data.save(new CompoundTag(), registries());
+        Method load = LogisticsWorldData.class.getDeclaredMethod(
+                "load", CompoundTag.class, net.minecraft.core.HolderLookup.Provider.class);
+        load.setAccessible(true);
+        LogisticsWorldData loaded = (LogisticsWorldData) load.invoke(null, saved, registries());
+        var loadedOrders = (LinkedHashMap<UUID, LogisticsWorldData.ActiveOrder>) ordersField.get(loaded);
+
+        assertEquals(com.logistics.core.lib.network.OrderPurpose.SUPPLIER, loadedOrders.get(orderId).purpose());
+        assertEquals(destination, loadedOrders.get(orderId).destinationInventory());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void missingPurposeFallsBackForLegacySavedOrders() throws Exception {
+        LogisticsWorldData data = new LogisticsWorldData();
+        UUID orderId = UUID.randomUUID();
+        LogisticsWorldData.ActiveOrder active = new LogisticsWorldData.ActiveOrder(
+                orderId,
+                new ItemStack(Items.IRON_INGOT),
+                3,
+                0,
+                new BlockPos(4, 5, 6),
+                Level.OVERWORLD,
+                com.logistics.core.lib.network.FulfillmentMode.PARTIAL,
+                false);
+
+        Field ordersField = LogisticsWorldData.class.getDeclaredField("activeOrders");
+        ordersField.setAccessible(true);
+        ((LinkedHashMap<UUID, LogisticsWorldData.ActiveOrder>) ordersField.get(data)).put(orderId, active);
+
+        CompoundTag saved = data.save(new CompoundTag(), registries());
+        var activeList = saved.getList("active_orders", net.minecraft.nbt.Tag.TAG_COMPOUND);
+        activeList.getCompound(0).remove("order_purpose");
+        Method load = LogisticsWorldData.class.getDeclaredMethod(
+                "load", CompoundTag.class, net.minecraft.core.HolderLookup.Provider.class);
+        load.setAccessible(true);
+        LogisticsWorldData loaded = (LogisticsWorldData) load.invoke(null, saved, registries());
+        var loadedOrders = (LinkedHashMap<UUID, LogisticsWorldData.ActiveOrder>) ordersField.get(loaded);
+
+        assertEquals(com.logistics.core.lib.network.OrderPurpose.REQUEST, loadedOrders.get(orderId).purpose());
+        assertNull(loadedOrders.get(orderId).destinationInventory());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
     void committedIngredientFlagSurvivesSavedDataRoundTrip() throws Exception {
         LogisticsWorldData data = new LogisticsWorldData();
         UUID orderId = UUID.randomUUID();
