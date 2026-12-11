@@ -930,7 +930,8 @@ public class NetworkController implements PlanningView {
             long dispatchAmount = order.amount();
             if (!probe.missing().isEmpty()) {
                 List<IItemKey> orderMissing = getMissingIngredientsForOrder(order);
-                if (!orderMissing.isEmpty()) {
+                if (!orderMissing.isEmpty()
+                        && (order.fulfillmentMode() == FulfillmentMode.FULL || !isStockMaintenanceOrder(order))) {
                     cancelAndNotify(orderIt, order, orderMissing);
                     return null;
                 }

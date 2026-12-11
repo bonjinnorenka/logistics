@@ -617,4 +617,26 @@ class NetworkControllerMaintenanceTest extends MinecraftTestEnvironment {
         assertTrue(failed.contains(order), "the unsatisfiable FULL order keeps existing failure semantics");
     }
 
+    @Test
+    void partialMaintenanceOrderCraftsTheFeasibleSliceWhenIngredientsAreShort() {
+        maintenanceWarehouse(PROVIDER_B, SUPPLIER_B, INVENTORY_B, 4096, 4096);
+        controller.registerSupply(NORMAL_PROVIDER, Map.of(copper(), 5L), 1);
+        controller.registerSupply(CRAFTER, Map.of(iron(), 0L), 5);
+        controller.registerProviderCheck(CRAFTER,
+                (amount, checker) -> checker.check(new net.minecraft.world.item.ItemStack(Items.COPPER_INGOT), amount));
+        controller.registerSupplierMaintenance(SUPPLIER_A, INVENTORY_A, Map.of(iron(), 4096L));
+        controller.registerProviderInventoryCoverage(PROVIDER_A, Set.of(INVENTORY_A));
+        java.util.List<UUID> failed = new java.util.ArrayList<>();
+        controller.setOrderFailureListener((orderId, requester, item, amount, missing) -> failed.add(orderId));
+
+        UUID order = supplierOrder(SUPPLIER_A, INVENTORY_A, 10);
+
+        NetworkController.DispatchCommand command = controller.nextDispatchable();
+        assertNotNull(command, "PARTIAL maintenance may craft the slice current ingredients can support");
+        assertEquals(CRAFTER, command.provider());
+        assertEquals(5, command.amount());
+        assertTrue(failed.isEmpty(), "a standing maintenance order must wait for the remaining ingredients");
+        assertTrue(controller.isOrderActive(order));
+    }
+
 }
