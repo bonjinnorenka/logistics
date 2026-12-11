@@ -37,16 +37,27 @@ public class NetworkController implements PlanningView {
         long available;
         final int priority;
         final Set<BlockPos> sourceInventories;
+        final Map<BlockPos, Long> sourceInventoryAmounts;
 
         SupplyEntry(BlockPos pos, long available, int priority, Set<BlockPos> sourceInventories) {
+            this(pos, available, priority, sourceInventories, Map.of());
+        }
+
+        SupplyEntry(BlockPos pos, long available, int priority, Map<BlockPos, Long> sourceInventoryAmounts) {
+            this(pos, available, priority, sourceInventoryAmounts.keySet(), sourceInventoryAmounts);
+        }
+
+        private SupplyEntry(BlockPos pos, long available, int priority, Set<BlockPos> sourceInventories,
+                Map<BlockPos, Long> sourceInventoryAmounts) {
             this.pos = pos;
             this.available = available;
             this.priority = priority;
             this.sourceInventories = Set.copyOf(sourceInventories);
+            this.sourceInventoryAmounts = Map.copyOf(sourceInventoryAmounts);
         }
 
         SupplyEntry copy() {
-            return new SupplyEntry(pos, available, priority, sourceInventories);
+            return new SupplyEntry(pos, available, priority, sourceInventories, sourceInventoryAmounts);
         }
     }
 
@@ -215,6 +226,24 @@ public class NetworkController implements PlanningView {
         }
     }
 
+    /**
+     * Register supply with the exact amount each inventory contributed. The per-inventory amounts
+     * are physical scan amounts before dispatch-queue netting; the aggregate {@code items} amount is
+     * net of that queue, and the difference is treated as committed stock when calculating surplus.
+     */
+    public void registerSupplyWithInventoryAmounts(
+            BlockPos pos,
+            Map<IItemKey, Long> items,
+            int priority,
+            Map<IItemKey, Map<BlockPos, Long>> sourceInventoryAmounts) {
+        clearSupplyEntries(pos);
+        for (Map.Entry<IItemKey, Long> entry : items.entrySet()) {
+            if (entry.getValue() < 0) continue;
+            addSupplyEntry(entry.getKey(), pos, entry.getValue(), priority,
+                    sourceInventoryAmounts.getOrDefault(entry.getKey(), Map.of()));
+        }
+    }
+
     /** Register a physical-provider scan that is already net of its unextracted dispatch queue. */
     public void registerSupplyNetOfDispatchQueue(BlockPos pos, Map<IItemKey, Long> items, int priority) {
         registerSupplyNetOfDispatchQueue(pos, items, priority, Map.of());
@@ -228,6 +257,16 @@ public class NetworkController implements PlanningView {
             Map<IItemKey, Set<BlockPos>> sourceInventories) {
         reservationManager.markSupersededByNetScan(pos);
         registerSupply(pos, items, priority, sourceInventories);
+    }
+
+    /** Register an amount-provenanced physical-provider scan already net of its dispatch queue. */
+    public void registerSupplyNetOfDispatchQueueWithInventoryAmounts(
+            BlockPos pos,
+            Map<IItemKey, Long> items,
+            int priority,
+            Map<IItemKey, Map<BlockPos, Long>> sourceInventoryAmounts) {
+        reservationManager.markSupersededByNetScan(pos);
+        registerSupplyWithInventoryAmounts(pos, items, priority, sourceInventoryAmounts);
     }
 
     /** Record the inventories a provider can expose even when they contain none of a given item. */
@@ -311,6 +350,13 @@ public class NetworkController implements PlanningView {
             IItemKey item, BlockPos pos, long amount, int priority, Set<BlockPos> sourceInventories) {
         List<SupplyEntry> list = supplyTable.computeIfAbsent(item, k -> new ArrayList<>());
         list.add(new SupplyEntry(pos, amount, priority, sourceInventories));
+        list.sort(BASE_ORDER);
+    }
+
+    private void addSupplyEntry(
+            IItemKey item, BlockPos pos, long amount, int priority, Map<BlockPos, Long> sourceInventoryAmounts) {
+        List<SupplyEntry> list = supplyTable.computeIfAbsent(item, k -> new ArrayList<>());
+        list.add(new SupplyEntry(pos, amount, priority, sourceInventoryAmounts));
         list.sort(BASE_ORDER);
     }
 
@@ -504,27 +550,63 @@ public class NetworkController implements PlanningView {
     }
 
     /**
-     * Conservative stock visible to a maintenance order from one supply entry. Inventory positions are
-     * item-specific; unknown provenance is treated as ordinary stock except for the legacy same-pipe
-     * self-loop fallback. When one provider aggregates several inventories, subtracting the strongest
-     * matching floor from the aggregate is intentionally conservative: physical extraction revalidates
-     * the actual inventory before anything leaves it.
+     * Stock visible to a maintenance order from one supply entry. Exact per-inventory scan amounts
+     * are floor-adjusted independently. Queue-netted or newly reserved stock is then deducted from
+     * the eligible portion once, conservatively assuming committed stock came from that portion.
+     * Position-only legacy provenance cannot prove any surplus when a managed inventory is present,
+     * so it is closed rather than allowing a possible floor violation.
      */
     private long maintenanceEligible(Order order, IItemKey item, SupplyEntry supply, long effective) {
-        if (order.purpose() == OrderPurpose.SUPPLIER && order.destinationInventory() != null) {
-            if (supply.sourceInventories.contains(order.destinationInventory())) return 0;
-            if (supply.sourceInventories.isEmpty() && supply.pos.equals(order.requester())) return 0;
+        BlockPos destination = order.purpose() == OrderPurpose.SUPPLIER ? order.destinationInventory() : null;
+        boolean includesDestination = destination != null && supply.sourceInventories.contains(destination);
+        if (destination != null && supply.sourceInventories.isEmpty() && supply.pos.equals(order.requester())) return 0;
+        boolean stockMaintenance = isStockMaintenanceOrder(order);
+        if (!stockMaintenance) {
+            if (!includesDestination || effective <= 0) return effective;
+            if (supply.sourceInventoryAmounts.isEmpty()) return 0;
+            long destinationAmount = Math.max(0, supply.sourceInventoryAmounts.getOrDefault(destination, 0L));
+            return Math.max(0, effective - destinationAmount);
         }
-        if (!isStockMaintenanceOrder(order) || effective <= 0) return effective;
+        if (effective <= 0) return effective;
         if (supply.sourceInventories.isEmpty()) return effective;
 
-        long floor = 0;
-        for (BlockPos source : supply.sourceInventories) {
-            floor = Math.max(floor, maintenanceTarget(source, item));
+        if (supply.sourceInventoryAmounts.isEmpty()) {
+            if (includesDestination) return 0;
+            for (BlockPos source : supply.sourceInventories) {
+                if (maintenanceTarget(source, item) > 0) return 0;
+            }
+            return effective;
         }
-        if (floor <= 0) return effective;
-        if (floor >= effective) return 0;
-        return effective - floor;
+
+        long physical = 0;
+        long rawEligible = 0;
+        long destinationAmount = 0;
+        for (Map.Entry<BlockPos, Long> source : supply.sourceInventoryAmounts.entrySet()) {
+            long amount = Math.max(0, source.getValue());
+            if (includesDestination && source.getKey().equals(destination)) {
+                destinationAmount = amount;
+                continue;
+            }
+            physical += amount;
+            long floor = maintenanceTarget(source.getKey(), item);
+            rawEligible += floor <= 0 ? amount : Math.max(0, amount - floor);
+        }
+        if (supply.available > physical + destinationAmount) {
+            long unattributed = supply.available - physical - destinationAmount;
+            physical += unattributed;
+            rawEligible += unattributed;
+        }
+
+        // Reservations do not identify their source inventory. Subtracting the destination's
+        // physical stock first is the conservative lower bound for what other inventories can still
+        // contribute; if committed stock actually came from the destination, this merely underuses
+        // eligible stock for one scan cycle rather than risking the maintenance floor.
+        long effectiveWithoutDestination = includesDestination
+                ? Math.max(0, effective - destinationAmount)
+                : effective;
+        long committed = Math.max(0, physical - effectiveWithoutDestination);
+        long eligible = Math.max(0, rawEligible - committed);
+        return Math.min(effectiveWithoutDestination, eligible);
     }
 
     private boolean usesManagedMaintenanceStock(IItemKey item, SupplyEntry supply) {

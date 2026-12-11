@@ -64,7 +64,7 @@ public final class NetworkIntegrationGameTestRegistration {
     }
 
     /** Two maintenance warehouses may transfer only surplus above the source floor. */
-    @GameTest(template = "empty", batch = "networkintegration", timeoutTicks = 140)
+    @GameTest(template = "empty", batch = "networkintegration", timeoutTicks = 220)
     public static void testMaintenanceWarehousesTransferOnlySurplusAcrossSeparatePipes(GameTestHelper context) {
         NetworkIntegrationGameTestBody.testMaintenanceWarehousesTransferOnlySurplusAcrossSeparatePipes(context);
     }

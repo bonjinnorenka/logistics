@@ -212,6 +212,16 @@ public class PipeNetwork implements ILogisticsNetwork {
     }
 
     @Override
+    public void registerSupplyNetOfDispatchQueueWithInventoryAmounts(
+            BlockPos pos,
+            Map<IItemKey, Long> items,
+            int priority,
+            Map<IItemKey, Map<BlockPos, Long>> sourceInventoryAmounts) {
+        controller.registerSupplyNetOfDispatchQueueWithInventoryAmounts(
+                pos, items, priority, sourceInventoryAmounts);
+    }
+
+    @Override
     public void registerProviderInventoryCoverage(BlockPos pos, Set<BlockPos> inventoryPositions) {
         controller.registerProviderInventoryCoverage(pos, inventoryPositions);
     }

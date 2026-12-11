@@ -25,8 +25,10 @@ class NetworkControllerMaintenanceTest extends MinecraftTestEnvironment {
     private static final BlockPos CRAFTER = new BlockPos(30, 0, 0);
     private static final BlockPos SUPPLIER_A = new BlockPos(0, 1, 0);
     private static final BlockPos SUPPLIER_B = new BlockPos(10, 1, 0);
+    private static final BlockPos SUPPLIER_C = new BlockPos(50, 1, 0);
     private static final BlockPos INVENTORY_A = new BlockPos(0, 2, 0);
     private static final BlockPos INVENTORY_B = new BlockPos(10, 2, 0);
+    private static final BlockPos INVENTORY_C = new BlockPos(50, 2, 0);
     private static final BlockPos MACHINE_INVENTORY = new BlockPos(40, 2, 0);
 
     private NetworkController controller;
@@ -48,8 +50,8 @@ class NetworkControllerMaintenanceTest extends MinecraftTestEnvironment {
             BlockPos provider, BlockPos supplier, BlockPos inventory, long target, long stock) {
         controller.registerProviderInventoryCoverage(provider, Set.of(inventory));
         controller.registerSupplierMaintenance(supplier, inventory, Map.of(iron(), target));
-        controller.registerSupplyNetOfDispatchQueue(
-                provider, Map.of(iron(), stock), 1, Map.of(iron(), Set.of(inventory)));
+        controller.registerSupplyNetOfDispatchQueueWithInventoryAmounts(
+                provider, Map.of(iron(), stock), 1, Map.of(iron(), Map.of(inventory, stock)));
     }
 
     private UUID supplierOrder(BlockPos supplier, BlockPos inventory, long amount) {
@@ -105,8 +107,8 @@ class NetworkControllerMaintenanceTest extends MinecraftTestEnvironment {
         controller.registerProviderInventoryCoverage(PROVIDER_B, Set.of(INVENTORY_B));
         controller.registerSupplierMaintenance(SUPPLIER_A, INVENTORY_B, Map.of(iron(), 4096L));
         controller.registerSupplierMaintenance(SUPPLIER_B, INVENTORY_B, Map.of(iron(), 4096L));
-        controller.registerSupplyNetOfDispatchQueue(
-                PROVIDER_B, Map.of(iron(), 4200L), 1, Map.of(iron(), Set.of(INVENTORY_B)));
+        controller.registerSupplyNetOfDispatchQueueWithInventoryAmounts(
+                PROVIDER_B, Map.of(iron(), 4200L), 1, Map.of(iron(), Map.of(INVENTORY_B, 4200L)));
 
         supplierOrder(SUPPLIER_A, INVENTORY_A, 500);
         controller.registerSupplierMaintenance(SUPPLIER_A, INVENTORY_A, Map.of(iron(), 4096L));
@@ -115,6 +117,47 @@ class NetworkControllerMaintenanceTest extends MinecraftTestEnvironment {
         NetworkController.DispatchCommand command = controller.nextDispatchable();
         assertNotNull(command);
         assertEquals(104, command.amount(), "two suppliers maintaining the same inventory share one 4096 floor");
+    }
+
+    @Test
+    void surplusIsCalculatedPerInventoryBehindASharedProvider() {
+        controller.registerProviderInventoryCoverage(PROVIDER_B, Set.of(INVENTORY_B, INVENTORY_C));
+        controller.registerSupplierMaintenance(SUPPLIER_B, INVENTORY_B, Map.of(iron(), 4096L));
+        controller.registerSupplierMaintenance(SUPPLIER_C, INVENTORY_C, Map.of(iron(), 4096L));
+        controller.registerSupplyNetOfDispatchQueueWithInventoryAmounts(
+                PROVIDER_B,
+                Map.of(iron(), 8400L),
+                1,
+                Map.of(iron(), Map.of(INVENTORY_B, 4200L, INVENTORY_C, 4200L)));
+        controller.registerSupplierMaintenance(SUPPLIER_A, INVENTORY_A, Map.of(iron(), 4096L));
+        controller.registerProviderInventoryCoverage(PROVIDER_A, Set.of(INVENTORY_A));
+
+        supplierOrder(SUPPLIER_A, INVENTORY_A, 500);
+
+        NetworkController.DispatchCommand command = controller.nextDispatchable();
+        assertNotNull(command);
+        assertEquals(208, command.amount(),
+                "two inventories with 104 surplus each must not be collapsed into one shared floor subtraction");
+    }
+
+    @Test
+    void queueNettedStockIsSubtractedFromSurplusOnlyOnce() {
+        controller.registerProviderInventoryCoverage(PROVIDER_B, Set.of(INVENTORY_B));
+        controller.registerSupplierMaintenance(SUPPLIER_B, INVENTORY_B, Map.of(iron(), 4096L));
+        controller.registerSupplyNetOfDispatchQueueWithInventoryAmounts(
+                PROVIDER_B,
+                Map.of(iron(), 4100L),
+                1,
+                Map.of(iron(), Map.of(INVENTORY_B, 4200L)));
+        controller.registerSupplierMaintenance(SUPPLIER_A, INVENTORY_A, Map.of(iron(), 4096L));
+        controller.registerProviderInventoryCoverage(PROVIDER_A, Set.of(INVENTORY_A));
+
+        supplierOrder(SUPPLIER_A, INVENTORY_A, 500);
+
+        NetworkController.DispatchCommand command = controller.nextDispatchable();
+        assertNotNull(command);
+        assertEquals(4, command.amount(),
+                "100 queue-netted items consume part of the 104 physical surplus without a second deduction");
     }
 
     @Test
@@ -142,13 +185,47 @@ class NetworkControllerMaintenanceTest extends MinecraftTestEnvironment {
 
     @Test
     void consumptionSupplierCannotComeFromItsOwnInventory() {
-        controller.registerSupplyNetOfDispatchQueue(
-                PROVIDER_A, Map.of(iron(), 64L), 1, Map.of(iron(), Set.of(MACHINE_INVENTORY)));
+        controller.registerSupplyNetOfDispatchQueueWithInventoryAmounts(
+                PROVIDER_A, Map.of(iron(), 64L), 1, Map.of(iron(), Map.of(MACHINE_INVENTORY, 64L)));
 
         supplierOrder(SUPPLIER_A, MACHINE_INVENTORY, 64);
 
         assertNull(controller.nextDispatchable(),
                 "machine replenishment may draw through other floors but never out of its own input inventory");
+    }
+
+    @Test
+    void consumptionSupplierCanUseOtherInventoryBehindSameProvider() {
+        controller.registerSupplyNetOfDispatchQueueWithInventoryAmounts(
+                PROVIDER_A,
+                Map.of(iron(), 128L),
+                1,
+                Map.of(iron(), Map.of(MACHINE_INVENTORY, 64L, INVENTORY_C, 64L)));
+
+        supplierOrder(SUPPLIER_A, MACHINE_INVENTORY, 64);
+
+        NetworkController.DispatchCommand command = controller.nextDispatchable();
+        assertNotNull(command);
+        assertEquals(64, command.amount(),
+                "the destination inventory is excluded without blocking unrelated stock behind the same provider");
+    }
+
+    @Test
+    void maintenanceSupplierCanUseOtherInventoryBehindSameProvider() {
+        controller.registerProviderInventoryCoverage(PROVIDER_A, Set.of(INVENTORY_A, INVENTORY_C));
+        controller.registerSupplierMaintenance(SUPPLIER_A, INVENTORY_A, Map.of(iron(), 4096L));
+        controller.registerSupplyNetOfDispatchQueueWithInventoryAmounts(
+                PROVIDER_A,
+                Map.of(iron(), 5064L),
+                1,
+                Map.of(iron(), Map.of(INVENTORY_A, 5000L, INVENTORY_C, 64L)));
+
+        supplierOrder(SUPPLIER_A, INVENTORY_A, 64);
+
+        NetworkController.DispatchCommand command = controller.nextDispatchable();
+        assertNotNull(command);
+        assertEquals(64, command.amount(),
+                "self-replenishment prevention must not hide unrelated stock behind the same provider");
     }
 
     @Test
@@ -276,8 +353,8 @@ class NetworkControllerMaintenanceTest extends MinecraftTestEnvironment {
 
         split.registerSupplierMaintenance(SUPPLIER_A, INVENTORY_A, Map.of(iron(), 64L));
         split.registerProviderInventoryCoverage(PROVIDER_A, Set.of(INVENTORY_A));
-        split.registerSupplyNetOfDispatchQueue(
-                PROVIDER_B, Map.of(iron(), 68L), 1, Map.of(iron(), Set.of(INVENTORY_B)));
+        split.registerSupplyNetOfDispatchQueueWithInventoryAmounts(
+                PROVIDER_B, Map.of(iron(), 68L), 1, Map.of(iron(), Map.of(INVENTORY_B, 68L)));
         split.placeOrder(iron(), 64, SUPPLIER_A, FulfillmentMode.PARTIAL,
                 OrderPurpose.SUPPLIER, INVENTORY_A);
 
@@ -295,8 +372,8 @@ class NetworkControllerMaintenanceTest extends MinecraftTestEnvironment {
         controller.merge(isolated);
         controller.registerSupplierMaintenance(SUPPLIER_A, INVENTORY_A, Map.of(iron(), 64L));
         controller.registerProviderInventoryCoverage(PROVIDER_A, Set.of(INVENTORY_A));
-        controller.registerSupplyNetOfDispatchQueue(
-                PROVIDER_B, Map.of(iron(), 68L), 1, Map.of(iron(), Set.of(INVENTORY_B)));
+        controller.registerSupplyNetOfDispatchQueueWithInventoryAmounts(
+                PROVIDER_B, Map.of(iron(), 68L), 1, Map.of(iron(), Map.of(INVENTORY_B, 68L)));
         supplierOrder(SUPPLIER_A, INVENTORY_A, 64);
 
         NetworkController.DispatchCommand command = controller.nextDispatchable();
@@ -323,11 +400,13 @@ class NetworkControllerMaintenanceTest extends MinecraftTestEnvironment {
     void maintenanceFloorIsItemSpecific() {
         controller.registerProviderInventoryCoverage(PROVIDER_B, Set.of(INVENTORY_B));
         controller.registerSupplierMaintenance(SUPPLIER_B, INVENTORY_B, Map.of(iron(), 4096L));
-        controller.registerSupplyNetOfDispatchQueue(
+        controller.registerSupplyNetOfDispatchQueueWithInventoryAmounts(
                 PROVIDER_B,
                 Map.of(iron(), 4096L, copper(), 500L),
                 1,
-                Map.of(iron(), Set.of(INVENTORY_B), copper(), Set.of(INVENTORY_B)));
+                Map.of(
+                        iron(), Map.of(INVENTORY_B, 4096L),
+                        copper(), Map.of(INVENTORY_B, 500L)));
         controller.registerSupplierMaintenance(SUPPLIER_A, INVENTORY_A, Map.of(copper(), 64L));
         controller.registerProviderInventoryCoverage(PROVIDER_A, Set.of(INVENTORY_A));
 

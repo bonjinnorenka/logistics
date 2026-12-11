@@ -718,8 +718,8 @@ public class ProviderModule implements MenuModule, TickingModule, DispatchableMo
         ProviderMode mode = getMode(ctx);
         InventoryScan scan = aggregateInventoryItems(ctx, inventoryFaces, mode);
         network.registerProviderInventoryCoverage(ctx.pos(), scan.inventoryPositions());
-        network.registerSupplyNetOfDispatchQueue(
-                ctx.pos(), toKeyMap(scan.availableItems()), SUPPLY_PRIORITY, scan.sourceInventories());
+        network.registerSupplyNetOfDispatchQueueWithInventoryAmounts(
+                ctx.pos(), toKeyMap(scan.availableItems()), SUPPLY_PRIORITY, scan.sourceInventoryAmounts());
 
         if (!scan.availableItems().isEmpty() && NetDbg.isEnabled()) {
             long totalItems = scan.availableItems().values().stream().mapToLong(Long::longValue).sum();
@@ -730,18 +730,18 @@ public class ProviderModule implements MenuModule, TickingModule, DispatchableMo
 
     private record InventoryScan(
             Map<ItemStack, Long> availableItems,
-            Map<IItemKey, Set<BlockPos>> sourceInventories,
+            Map<IItemKey, Map<BlockPos, Long>> sourceInventoryAmounts,
             Set<BlockPos> inventoryPositions) {}
 
     private InventoryScan aggregateInventoryItems(PipeContext ctx, List<Direction> inventoryFaces, ProviderMode mode) {
         Map<IItemKey, ItemStack> keyToStack = new HashMap<>();
         Map<IItemKey, Long> keyAmounts = new HashMap<>();
-        Map<IItemKey, Set<BlockPos>> sourceInventories = new HashMap<>();
+        Map<IItemKey, Map<BlockPos, Long>> sourceInventoryAmounts = new HashMap<>();
         Set<BlockPos> inventoryPositions = new HashSet<>();
 
         for (Direction direction : inventoryFaces) {
             scanInventoryAtDirection(ctx, direction, mode, keyToStack, keyAmounts,
-                    sourceInventories, inventoryPositions);
+                    sourceInventoryAmounts, inventoryPositions);
         }
 
         // Subtract items already committed to queued dispatch entries so the supply table
@@ -772,14 +772,14 @@ public class ProviderModule implements MenuModule, TickingModule, DispatchableMo
         for (Map.Entry<IItemKey, Long> entry : keyAmounts.entrySet()) {
             result.put(keyToStack.get(entry.getKey()), entry.getValue());
         }
-        return new InventoryScan(result, sourceInventories, inventoryPositions);
+        return new InventoryScan(result, sourceInventoryAmounts, inventoryPositions);
     }
 
     private void scanInventoryAtDirection(
             PipeContext ctx, Direction direction, ProviderMode mode,
             Map<IItemKey, ItemStack> keyToStack,
             Map<IItemKey, Long> keyAmounts,
-            Map<IItemKey, Set<BlockPos>> sourceInventories,
+            Map<IItemKey, Map<BlockPos, Long>> sourceInventoryAmounts,
             Set<BlockPos> inventoryPositions) {
 
         BlockPos targetPos = ctx.pos().relative(direction);
@@ -790,8 +790,10 @@ public class ProviderModule implements MenuModule, TickingModule, DispatchableMo
         Map<IItemKey, Long> before = new HashMap<>(keyAmounts);
         scanStorage(ctx, storage, mode, keyToStack, keyAmounts);
         for (Map.Entry<IItemKey, Long> entry : keyAmounts.entrySet()) {
-            if (entry.getValue() > before.getOrDefault(entry.getKey(), 0L)) {
-                sourceInventories.computeIfAbsent(entry.getKey(), key -> new HashSet<>()).add(targetPos);
+            long contributed = entry.getValue() - before.getOrDefault(entry.getKey(), 0L);
+            if (contributed > 0) {
+                sourceInventoryAmounts.computeIfAbsent(entry.getKey(), key -> new HashMap<>())
+                        .merge(targetPos, contributed, Long::sum);
             }
         }
     }

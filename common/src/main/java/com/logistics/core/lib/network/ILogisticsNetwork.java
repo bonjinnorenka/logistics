@@ -61,6 +61,18 @@ public interface ILogisticsNetwork {
     }
 
     /**
+     * Register physical supply with exact per-inventory scan amounts. Amounts are gross physical
+     * scan contributions while {@code items} is already net of the provider's unextracted queue.
+     */
+    default void registerSupplyNetOfDispatchQueueWithInventoryAmounts(
+            BlockPos pos,
+            Map<IItemKey, Long> items,
+            int priority,
+            Map<IItemKey, Map<BlockPos, Long>> sourceInventoryAmounts) {
+        registerSupplyNetOfDispatchQueue(pos, items, priority);
+    }
+
+    /**
      * Register every inventory position a provider is attached to, including empty inventories.
      * Supply entries disappear at zero stock, but this topology fact must not disappear with them.
      */

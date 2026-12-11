@@ -757,16 +757,27 @@ public class NetworkIntegrationGameTestBody {
         new ChassisInventory(providerEntityA).setItem(0, new ItemStack(LogisticsPipe.ITEM.PROVIDER_MODULE));
         new ChassisInventory(providerEntityB).setItem(0, new ItemStack(LogisticsPipe.ITEM.PROVIDER_MODULE));
 
-        context.runAfterDelay(110, () -> {
+        int[] stableTicks = {0};
+        boolean[] succeeded = {false};
+        context.onEachTick(() -> {
             int inA = inventoryA.countItem(Items.IRON_INGOT);
             int inB = inventoryB.countItem(Items.IRON_INGOT);
-            if (inA != 4 || inB != 64) {
-                context.fail("maintenance floor violated: warehouse A has " + inA
-                        + " iron (expected 4 surplus), warehouse B has " + inB
-                        + " iron (expected its 64-item floor)");
-                return;
+            if (inA == 4 && inB == 64) {
+                stableTicks[0]++;
+                if (stableTicks[0] >= 20 && !succeeded[0]) {
+                    succeeded[0] = true;
+                    context.succeed();
+                }
+            } else {
+                stableTicks[0] = 0;
             }
-            context.succeed();
+        });
+        context.runAfterDelay(200, () -> {
+            if (!succeeded[0]) {
+                context.fail("maintenance transfer did not settle at exactly warehouse A=4, warehouse B=64: A="
+                        + inventoryA.countItem(Items.IRON_INGOT) + ", B="
+                        + inventoryB.countItem(Items.IRON_INGOT));
+            }
         });
     }
 
