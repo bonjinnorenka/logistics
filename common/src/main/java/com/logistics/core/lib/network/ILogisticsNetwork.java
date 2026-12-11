@@ -61,14 +61,28 @@ public interface ILogisticsNetwork {
     }
 
     /**
-     * Register physical supply with exact per-inventory scan amounts. Amounts are gross physical
-     * scan contributions while {@code items} is already net of the provider's unextracted queue.
+     * Register physical supply with exact per-inventory extractable amounts. Amounts are gross
+     * extractable scan contributions while {@code items} is already net of the provider's queue.
      */
     default void registerSupplyNetOfDispatchQueueWithInventoryAmounts(
             BlockPos pos,
             Map<IItemKey, Long> items,
             int priority,
             Map<IItemKey, Map<BlockPos, Long>> sourceInventoryAmounts) {
+        registerSupplyNetOfDispatchQueueWithInventoryAmounts(
+                pos, items, priority, sourceInventoryAmounts, sourceInventoryAmounts);
+    }
+
+    /**
+     * Register exact per-inventory extractable and physical scan amounts. Physical totals include
+     * provider-mode-protected stock, which still counts toward a warehouse maintenance target.
+     */
+    default void registerSupplyNetOfDispatchQueueWithInventoryAmounts(
+            BlockPos pos,
+            Map<IItemKey, Long> items,
+            int priority,
+            Map<IItemKey, Map<BlockPos, Long>> sourceInventoryAmounts,
+            Map<IItemKey, Map<BlockPos, Long>> sourceInventoryPhysicalAmounts) {
         registerSupplyNetOfDispatchQueue(pos, items, priority);
     }
 
@@ -640,6 +654,15 @@ public interface ILogisticsNetwork {
     default long getMaintenanceExtractionLimit(
             UUID orderId, BlockPos inventory, IItemKey item, long requested, long extractable) {
         return requested;
+    }
+
+    /**
+     * Cap extraction using both mode-extractable stock and total physical stock. Mode-protected
+     * stock counts toward the maintenance floor but cannot itself be extracted.
+     */
+    default long getMaintenanceExtractionLimit(
+            UUID orderId, BlockPos inventory, IItemKey item, long requested, long extractable, long physical) {
+        return getMaintenanceExtractionLimit(orderId, inventory, item, requested, extractable);
     }
 
     // ===== Stray Recovery =====

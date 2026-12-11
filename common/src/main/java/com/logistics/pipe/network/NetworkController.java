@@ -37,27 +37,45 @@ public class NetworkController implements PlanningView {
         long available;
         final int priority;
         final Set<BlockPos> sourceInventories;
+        /** Amount each inventory can yield under the provider's mode, before queue netting. */
         final Map<BlockPos, Long> sourceInventoryAmounts;
+        /** Total physical amount in each inventory, including slots the provider mode protects. */
+        final Map<BlockPos, Long> sourceInventoryPhysicalAmounts;
 
         SupplyEntry(BlockPos pos, long available, int priority, Set<BlockPos> sourceInventories) {
-            this(pos, available, priority, sourceInventories, Map.of());
+            this(pos, available, priority, sourceInventories, Map.of(), Map.of());
         }
 
         SupplyEntry(BlockPos pos, long available, int priority, Map<BlockPos, Long> sourceInventoryAmounts) {
-            this(pos, available, priority, sourceInventoryAmounts.keySet(), sourceInventoryAmounts);
+            this(pos, available, priority, sourceInventoryAmounts, sourceInventoryAmounts);
+        }
+
+        SupplyEntry(BlockPos pos, long available, int priority, Map<BlockPos, Long> sourceInventoryAmounts,
+                Map<BlockPos, Long> sourceInventoryPhysicalAmounts) {
+            this(pos, available, priority,
+                    unionKeys(sourceInventoryAmounts, sourceInventoryPhysicalAmounts),
+                    sourceInventoryAmounts, sourceInventoryPhysicalAmounts);
         }
 
         private SupplyEntry(BlockPos pos, long available, int priority, Set<BlockPos> sourceInventories,
-                Map<BlockPos, Long> sourceInventoryAmounts) {
+                Map<BlockPos, Long> sourceInventoryAmounts, Map<BlockPos, Long> sourceInventoryPhysicalAmounts) {
             this.pos = pos;
             this.available = available;
             this.priority = priority;
             this.sourceInventories = Set.copyOf(sourceInventories);
             this.sourceInventoryAmounts = Map.copyOf(sourceInventoryAmounts);
+            this.sourceInventoryPhysicalAmounts = Map.copyOf(sourceInventoryPhysicalAmounts);
+        }
+
+        private static Set<BlockPos> unionKeys(Map<BlockPos, Long> left, Map<BlockPos, Long> right) {
+            Set<BlockPos> union = new HashSet<>(left.keySet());
+            union.addAll(right.keySet());
+            return union;
         }
 
         SupplyEntry copy() {
-            return new SupplyEntry(pos, available, priority, sourceInventories, sourceInventoryAmounts);
+            return new SupplyEntry(pos, available, priority, sourceInventories,
+                    sourceInventoryAmounts, sourceInventoryPhysicalAmounts);
         }
     }
 
@@ -232,15 +250,27 @@ public class NetworkController implements PlanningView {
     }
 
     /**
-     * Register supply with the exact amount each inventory contributed. The per-inventory amounts
-     * are physical scan amounts before dispatch-queue netting; the aggregate {@code items} amount is
-     * net of that queue, and the difference is treated as committed stock when calculating surplus.
+     * Register supply with exact per-inventory amounts. {@code sourceInventoryAmounts} is what the
+     * provider can extract under its mode before dispatch-queue netting; the aggregate {@code items}
+     * amount is net of that queue. Physical totals include mode-protected stock and are used only
+     * to decide how much of that physical stock already satisfies a maintenance target.
      */
     public void registerSupplyWithInventoryAmounts(
             BlockPos pos,
             Map<IItemKey, Long> items,
             int priority,
             Map<IItemKey, Map<BlockPos, Long>> sourceInventoryAmounts) {
+        registerSupplyWithInventoryAmounts(
+                pos, items, priority, sourceInventoryAmounts, sourceInventoryAmounts);
+    }
+
+    /** Register exact extractable and physical per-inventory scan amounts. */
+    public void registerSupplyWithInventoryAmounts(
+            BlockPos pos,
+            Map<IItemKey, Long> items,
+            int priority,
+            Map<IItemKey, Map<BlockPos, Long>> sourceInventoryAmounts,
+            Map<IItemKey, Map<BlockPos, Long>> sourceInventoryPhysicalAmounts) {
         clearSupplyEntries(pos);
         Set<MaintenanceKey> scanned = new HashSet<>();
         for (Map.Entry<IItemKey, Map<BlockPos, Long>> itemSources : sourceInventoryAmounts.entrySet()) {
@@ -260,7 +290,8 @@ public class NetworkController implements PlanningView {
         for (Map.Entry<IItemKey, Long> entry : items.entrySet()) {
             if (entry.getValue() < 0) continue;
             addSupplyEntry(entry.getKey(), pos, entry.getValue(), priority,
-                    sourceInventoryAmounts.getOrDefault(entry.getKey(), Map.of()));
+                    sourceInventoryAmounts.getOrDefault(entry.getKey(), Map.of()),
+                    sourceInventoryPhysicalAmounts.getOrDefault(entry.getKey(), Map.of()));
         }
     }
 
@@ -285,8 +316,20 @@ public class NetworkController implements PlanningView {
             Map<IItemKey, Long> items,
             int priority,
             Map<IItemKey, Map<BlockPos, Long>> sourceInventoryAmounts) {
+        registerSupplyNetOfDispatchQueueWithInventoryAmounts(
+                pos, items, priority, sourceInventoryAmounts, sourceInventoryAmounts);
+    }
+
+    /** Register an amount-provenanced scan with separate physical totals, net of its dispatch queue. */
+    public void registerSupplyNetOfDispatchQueueWithInventoryAmounts(
+            BlockPos pos,
+            Map<IItemKey, Long> items,
+            int priority,
+            Map<IItemKey, Map<BlockPos, Long>> sourceInventoryAmounts,
+            Map<IItemKey, Map<BlockPos, Long>> sourceInventoryPhysicalAmounts) {
         reservationManager.markSupersededByNetScan(pos);
-        registerSupplyWithInventoryAmounts(pos, items, priority, sourceInventoryAmounts);
+        registerSupplyWithInventoryAmounts(
+                pos, items, priority, sourceInventoryAmounts, sourceInventoryPhysicalAmounts);
     }
 
     /** Record the inventories a provider can expose even when they contain none of a given item. */
@@ -395,9 +438,10 @@ public class NetworkController implements PlanningView {
     }
 
     private void addSupplyEntry(
-            IItemKey item, BlockPos pos, long amount, int priority, Map<BlockPos, Long> sourceInventoryAmounts) {
+            IItemKey item, BlockPos pos, long amount, int priority, Map<BlockPos, Long> sourceInventoryAmounts,
+            Map<BlockPos, Long> sourceInventoryPhysicalAmounts) {
         List<SupplyEntry> list = supplyTable.computeIfAbsent(item, k -> new ArrayList<>());
-        list.add(new SupplyEntry(pos, amount, priority, sourceInventoryAmounts));
+        list.add(new SupplyEntry(pos, amount, priority, sourceInventoryAmounts, sourceInventoryPhysicalAmounts));
         list.sort(BASE_ORDER);
     }
 
@@ -625,41 +669,46 @@ public class NetworkController implements PlanningView {
             return effective;
         }
 
-        long physical = 0;
+        long extractable = 0;
         long rawEligible = 0;
         long destinationAmount = 0;
         long canonicallyOwnedElsewhere = 0;
-        for (Map.Entry<BlockPos, Long> source : supply.sourceInventoryAmounts.entrySet()) {
-            long amount = Math.max(0, source.getValue());
-            if (includesDestination && source.getKey().equals(destination)) {
-                destinationAmount = amount;
+        Set<BlockPos> sources = new HashSet<>(supply.sourceInventoryAmounts.keySet());
+        sources.addAll(supply.sourceInventoryPhysicalAmounts.keySet());
+        for (BlockPos source : sources) {
+            long amount = Math.max(0, supply.sourceInventoryAmounts.getOrDefault(source, 0L));
+            long physical = Math.max(amount,
+                    Math.max(0, supply.sourceInventoryPhysicalAmounts.getOrDefault(source, 0L)));
+            if (includesDestination && source.equals(destination)) {
+                destinationAmount = saturatingAdd(destinationAmount, amount);
                 continue;
             }
-            if (!isCanonicalProviderForInventory(item, supply, source.getKey())) {
+            if (!isCanonicalProviderForInventory(item, supply, source)) {
                 canonicallyOwnedElsewhere = saturatingAdd(canonicallyOwnedElsewhere, amount);
                 continue;
             }
-            physical = saturatingAdd(physical, amount);
-            long floor = maintenanceTarget(source.getKey(), item);
-            rawEligible = saturatingAdd(rawEligible, floor <= 0 ? amount : Math.max(0, amount - floor));
+            extractable = saturatingAdd(extractable, amount);
+            long floor = maintenanceTarget(source, item);
+            long visibleSurplus = floor <= 0 ? amount : Math.min(amount, Math.max(0, physical - floor));
+            rawEligible = saturatingAdd(rawEligible, visibleSurplus);
         }
-        long attributedPhysical = saturatingAdd(physical, destinationAmount);
+        long attributedExtractable = saturatingAdd(extractable, destinationAmount);
         long ownedAvailable = Math.max(0, supply.available - canonicallyOwnedElsewhere);
-        if (ownedAvailable > attributedPhysical) {
-            long unattributed = ownedAvailable - attributedPhysical;
-            physical = saturatingAdd(physical, unattributed);
+        if (ownedAvailable > attributedExtractable) {
+            long unattributed = ownedAvailable - attributedExtractable;
+            extractable = saturatingAdd(extractable, unattributed);
             rawEligible = saturatingAdd(rawEligible, unattributed);
         }
 
         // Reservations do not identify their source inventory. Subtracting the destination's
-        // physical stock first is the conservative lower bound for what other inventories can still
+        // extractable stock first is the conservative lower bound for what other inventories can still
         // contribute; if committed stock actually came from the destination, this merely underuses
         // eligible stock for one scan cycle rather than risking the maintenance floor.
         long effectiveAfterSharedSources = Math.max(0, effective - canonicallyOwnedElsewhere);
         long effectiveWithoutDestination = includesDestination
                 ? Math.max(0, effectiveAfterSharedSources - destinationAmount)
                 : effectiveAfterSharedSources;
-        long committed = Math.max(0, physical - effectiveWithoutDestination);
+        long committed = Math.max(0, extractable - effectiveWithoutDestination);
         long eligible = Math.max(0, rawEligible - committed);
         return Math.min(effectiveWithoutDestination, eligible);
     }
@@ -719,6 +768,15 @@ public class NetworkController implements PlanningView {
     /** Amount currently extractable for one maintenance order after applying source inventory floors. */
     public long getMaintenanceExtractionLimit(
             UUID orderId, BlockPos inventory, IItemKey item, long requested, long extractable) {
+        return getMaintenanceExtractionLimit(orderId, inventory, item, requested, extractable, extractable);
+    }
+
+    /**
+     * Amount currently extractable for one maintenance order. Mode-protected stock still counts
+     * toward the floor because it is physically present, but only {@code extractable} stock can leave.
+     */
+    public long getMaintenanceExtractionLimit(
+            UUID orderId, BlockPos inventory, IItemKey item, long requested, long extractable, long physical) {
         Order order = inTransitOrders.get(orderId);
         if (order == null) order = orderQueue.get(orderId);
         if (order == null || order.purpose() != OrderPurpose.SUPPLIER) return requested;
@@ -727,8 +785,8 @@ public class NetworkController implements PlanningView {
 
         long floor = maintenanceTarget(inventory, item);
         if (floor <= 0) return requested;
-        long surplus = floor >= extractable ? 0 : extractable - floor;
-        return Math.min(requested, surplus);
+        long surplus = floor >= physical ? 0 : physical - floor;
+        return Math.min(requested, Math.min(extractable, surplus));
     }
 
     // ===== Dispatch =====

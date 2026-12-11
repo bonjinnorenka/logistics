@@ -539,6 +539,45 @@ class NetworkControllerMaintenanceTest extends MinecraftTestEnvironment {
     }
 
     @Test
+    void providerProtectedStockCountsTowardTheMaintenanceFloor() {
+        controller.registerProviderInventoryCoverage(PROVIDER_B, Set.of(INVENTORY_B));
+        controller.registerSupplierMaintenance(SUPPLIER_B, INVENTORY_B, Map.of(iron(), 64L));
+        controller.registerSupplyNetOfDispatchQueueWithInventoryAmounts(
+                PROVIDER_B,
+                Map.of(iron(), 10L),
+                1,
+                Map.of(iron(), Map.of(INVENTORY_B, 10L)),
+                Map.of(iron(), Map.of(INVENTORY_B, 74L)));
+        controller.registerSupplierMaintenance(SUPPLIER_A, INVENTORY_A, Map.of(iron(), 64L));
+        controller.registerProviderInventoryCoverage(PROVIDER_A, Set.of(INVENTORY_A));
+
+        supplierOrder(SUPPLIER_A, INVENTORY_A, 10);
+
+        NetworkController.DispatchCommand command = controller.nextDispatchable();
+        assertNotNull(command);
+        assertEquals(10, command.amount(),
+                "64 mode-protected items already satisfy the floor, so 10 unprotected items are surplus");
+    }
+
+    @Test
+    void extractionCapUsesPhysicalStockForFloorAndExtractableStockForMovement() {
+        controller.registerSupplierMaintenance(SUPPLIER_B, INVENTORY_B, Map.of(iron(), 64L));
+        controller.registerSupplierMaintenance(SUPPLIER_A, INVENTORY_A, Map.of(iron(), 64L));
+        controller.registerProviderInventoryCoverage(PROVIDER_A, Set.of(INVENTORY_A));
+        UUID order = supplierOrder(SUPPLIER_A, INVENTORY_A, 10);
+
+        assertEquals(10, controller.getMaintenanceExtractionLimit(
+                order, INVENTORY_B, iron(), 10, 10, 74),
+                "protected stock may satisfy the floor while unprotected stock moves");
+        assertEquals(4, controller.getMaintenanceExtractionLimit(
+                order, INVENTORY_B, iron(), 10, 10, 68),
+                "physical surplus caps movement even when more stock is extractable");
+        assertEquals(4, controller.getMaintenanceExtractionLimit(
+                order, INVENTORY_B, iron(), 10, 4, 74),
+                "provider extraction modes still cap how much can physically leave");
+    }
+
+    @Test
     void partialMaintenanceOrderShipsSurplusEvenWhenCraftingRemainderIsMissing() {
         maintenanceWarehouse(PROVIDER_B, SUPPLIER_B, INVENTORY_B, 4096, 4101);
         controller.registerSupply(CRAFTER, Map.of(iron(), 0L), 5);

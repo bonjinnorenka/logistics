@@ -222,6 +222,17 @@ public class PipeNetwork implements ILogisticsNetwork {
     }
 
     @Override
+    public void registerSupplyNetOfDispatchQueueWithInventoryAmounts(
+            BlockPos pos,
+            Map<IItemKey, Long> items,
+            int priority,
+            Map<IItemKey, Map<BlockPos, Long>> sourceInventoryAmounts,
+            Map<IItemKey, Map<BlockPos, Long>> sourceInventoryPhysicalAmounts) {
+        controller.registerSupplyNetOfDispatchQueueWithInventoryAmounts(
+                pos, items, priority, sourceInventoryAmounts, sourceInventoryPhysicalAmounts);
+    }
+
+    @Override
     public void registerProviderInventoryCoverage(BlockPos pos, Set<BlockPos> inventoryPositions) {
         controller.registerProviderInventoryCoverage(pos, inventoryPositions);
     }
@@ -704,6 +715,12 @@ public class PipeNetwork implements ILogisticsNetwork {
     public long getMaintenanceExtractionLimit(
             UUID orderId, BlockPos inventory, IItemKey item, long requested, long extractable) {
         return controller.getMaintenanceExtractionLimit(orderId, inventory, item, requested, extractable);
+    }
+
+    @Override
+    public long getMaintenanceExtractionLimit(
+            UUID orderId, BlockPos inventory, IItemKey item, long requested, long extractable, long physical) {
+        return controller.getMaintenanceExtractionLimit(orderId, inventory, item, requested, extractable, physical);
     }
 
     @Override
