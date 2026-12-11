@@ -25,6 +25,7 @@ class NetworkControllerMaintenanceTest extends MinecraftTestEnvironment {
     private static final BlockPos CRAFTER = new BlockPos(30, 0, 0);
     private static final BlockPos MIXED_PROVIDER = new BlockPos(60, 0, 0);
     private static final BlockPos PROVIDER_B2 = new BlockPos(70, 0, 0);
+    private static final BlockPos BLOCK_CRAFTER = new BlockPos(80, 0, 0);
     private static final BlockPos SUPPLIER_A = new BlockPos(0, 1, 0);
     private static final BlockPos SUPPLIER_B = new BlockPos(10, 1, 0);
     private static final BlockPos SUPPLIER_C = new BlockPos(50, 1, 0);
@@ -46,6 +47,10 @@ class NetworkControllerMaintenanceTest extends MinecraftTestEnvironment {
 
     private IItemKey copper() {
         return new TestItemKey(Items.COPPER_INGOT);
+    }
+
+    private IItemKey ironBlock() {
+        return new TestItemKey(Items.IRON_BLOCK);
     }
 
     private void maintenanceWarehouse(
@@ -637,6 +642,24 @@ class NetworkControllerMaintenanceTest extends MinecraftTestEnvironment {
         assertEquals(5, command.amount());
         assertTrue(failed.isEmpty(), "a standing maintenance order must wait for the remaining ingredients");
         assertTrue(controller.isOrderActive(order));
+    }
+
+    @Test
+    void maintenanceCraftingDoesNotRecycleTheReplenishedItemThroughARecipeCycle() {
+        maintenanceWarehouse(PROVIDER_B, SUPPLIER_B, INVENTORY_B, 9, 9);
+        controller.registerSupply(CRAFTER, Map.of(iron(), 0L), 5);
+        controller.registerProviderCheck(CRAFTER,
+                (amount, checker) -> checker.check(new net.minecraft.world.item.ItemStack(Items.IRON_BLOCK), (amount + 8) / 9));
+        controller.registerSupply(BLOCK_CRAFTER, Map.of(ironBlock(), 0L), 5);
+        controller.registerProviderCheck(BLOCK_CRAFTER,
+                (amount, checker) -> checker.check(new net.minecraft.world.item.ItemStack(Items.IRON_INGOT), amount * 9));
+        controller.registerSupplierMaintenance(SUPPLIER_A, INVENTORY_A, Map.of(iron(), 9L));
+        controller.registerProviderInventoryCoverage(PROVIDER_A, Set.of(INVENTORY_A));
+
+        supplierOrder(SUPPLIER_A, INVENTORY_A, 9);
+
+        assertNull(controller.nextDispatchable(),
+                "nine ingots compressed to a block and decompressed back must not count as new production");
     }
 
     @Test

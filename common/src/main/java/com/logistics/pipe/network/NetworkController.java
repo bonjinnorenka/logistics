@@ -1307,6 +1307,7 @@ public class NetworkController implements PlanningView {
             Map<IItemKey, Long> baseClaims, Set<IItemKey> visited) {
         Map<IItemKey, Long> probeClaims = new HashMap<>(baseClaims);
         Set<IItemKey> probeVisited = new HashSet<>(visited);
+        probeVisited.add(item); // the output cannot be raw material for its own production proof
         int[] probeNodes = new int[] {0};
         IngredientChecker checker = (ingredient, ingredientAmount) ->
                 collectMissing(ItemStorageLookup.of(ingredient), ingredientAmount,
