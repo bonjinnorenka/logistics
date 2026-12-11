@@ -241,6 +241,20 @@ class NetworkControllerMaintenanceTest extends MinecraftTestEnvironment {
     }
 
     @Test
+    void removingDestinationProviderCoverageReclassifiesOrderAsConsumptionSupply() {
+        maintenanceWarehouse(PROVIDER_B, SUPPLIER_B, INVENTORY_B, 4096, 4200);
+        controller.registerSupplierMaintenance(SUPPLIER_A, INVENTORY_A, Map.of(iron(), 4096L));
+        controller.registerProviderInventoryCoverage(PROVIDER_A, Set.of(INVENTORY_A));
+        supplierOrder(SUPPLIER_A, INVENTORY_A, 500);
+
+        controller.registerProviderInventoryCoverage(PROVIDER_A, Set.of());
+
+        NetworkController.DispatchCommand command = controller.nextDispatchable();
+        assertNotNull(command);
+        assertEquals(500, command.amount(), "a detached provider must not leave stale warehouse classification");
+    }
+
+    @Test
     void infiniteModeHasNoTransferableSurplusBetweenMaintenanceWarehouses() {
         maintenanceWarehouse(PROVIDER_B, SUPPLIER_B, INVENTORY_B, Long.MAX_VALUE, 4200);
         controller.registerSupplierMaintenance(SUPPLIER_A, INVENTORY_A, Map.of(iron(), 4096L));

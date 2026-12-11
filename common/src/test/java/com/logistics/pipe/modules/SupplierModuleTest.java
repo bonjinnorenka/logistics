@@ -73,6 +73,25 @@ class SupplierModuleTest {
         assertThat(SupplierModule.MAX_SUPPLY_SLOTS).isEqualTo(9);
     }
 
+    @Test
+    @DisplayName("maintenance target is the configured amount for numeric modes")
+    void maintenanceTarget_numericModesUseConfiguredAmount() {
+        for (SupplierModule.SupplyMode mode : List.of(
+                SupplierModule.SupplyMode.PARTIAL,
+                SupplierModule.SupplyMode.FULL,
+                SupplierModule.SupplyMode.BULK50,
+                SupplierModule.SupplyMode.BULK100)) {
+            assertThat(SupplierModule.maintenanceTarget(mode, 4096)).isEqualTo(4096);
+        }
+    }
+
+    @Test
+    @DisplayName("INFINITE maintenance target has no transferable surplus")
+    void maintenanceTarget_infiniteProtectsEverything() {
+        assertThat(SupplierModule.maintenanceTarget(SupplierModule.SupplyMode.INFINITE, 4096))
+                .isEqualTo(Long.MAX_VALUE);
+    }
+
     // ==================== Mode read/write ====================
 
     @Test

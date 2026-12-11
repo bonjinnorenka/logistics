@@ -121,6 +121,7 @@ public class NetworkController implements PlanningView {
 
     // Inventory topology independent of whether a provider currently has positive stock for an item.
     private final Map<BlockPos, Set<BlockPos>> providerInventoryCoverage = new HashMap<>();
+    private final Set<BlockPos> providerBackedInventories = new HashSet<>();
 
     private record MaintenanceKey(BlockPos inventory, IItemKey item) {}
 
@@ -231,10 +232,21 @@ public class NetworkController implements PlanningView {
 
     /** Record the inventories a provider can expose even when they contain none of a given item. */
     public void registerProviderInventoryCoverage(BlockPos pos, Set<BlockPos> inventoryPositions) {
-        if (inventoryPositions == null || inventoryPositions.isEmpty()) {
+        Set<BlockPos> updated = inventoryPositions == null ? Set.of() : Set.copyOf(inventoryPositions);
+        Set<BlockPos> previous = providerInventoryCoverage.get(pos);
+        if (java.util.Objects.equals(previous, updated) || previous == null && updated.isEmpty()) return;
+        if (updated.isEmpty()) {
             providerInventoryCoverage.remove(pos);
         } else {
-            providerInventoryCoverage.put(pos, Set.copyOf(inventoryPositions));
+            providerInventoryCoverage.put(pos, updated);
+        }
+        rebuildProviderBackedInventoryIndex();
+    }
+
+    private void rebuildProviderBackedInventoryIndex() {
+        providerBackedInventories.clear();
+        for (Set<BlockPos> inventories : providerInventoryCoverage.values()) {
+            providerBackedInventories.addAll(inventories);
         }
     }
 
@@ -310,7 +322,7 @@ public class NetworkController implements PlanningView {
             entries.removeIf(e -> e.pos.equals(pos));
         }
         supplyTable.entrySet().removeIf(e -> e.getValue().isEmpty());
-        providerInventoryCoverage.remove(pos);
+        if (providerInventoryCoverage.remove(pos) != null) rebuildProviderBackedInventoryIndex();
     }
 
     // ===== Order Management =====
@@ -454,10 +466,7 @@ public class NetworkController implements PlanningView {
     }
 
     private boolean isProviderBackedInventory(BlockPos inventory) {
-        for (Set<BlockPos> inventories : providerInventoryCoverage.values()) {
-            if (inventories.contains(inventory)) return true;
-        }
-        return false;
+        return providerBackedInventories.contains(inventory);
     }
 
     /**
@@ -1000,7 +1009,8 @@ public class NetworkController implements PlanningView {
             // This distinguishes stock fulfillment from craft fulfillment and also claims the
             // ingredients that the earlier order will consume, so a shared raw material cannot be
             // sold twice to two independent manual orders.
-            collectMissing(order.item(), order.amount(), claimed, new HashSet<>());
+            collectMissing(order.item(), order.amount(), claimed, new HashSet<>(),
+                    0, new int[] {0}, true, order, true);
         }
         return claimed;
     }
@@ -1019,7 +1029,8 @@ public class NetworkController implements PlanningView {
                 continue;
             }
             if (beforeCurrent || committedIngredientOrders.contains(order.id())) {
-                collectMissing(order.item(), order.amount(), claimed, new HashSet<>());
+                collectMissing(order.item(), order.amount(), claimed, new HashSet<>(),
+                    0, new int[] {0}, true, order, true);
             }
         }
         return claimed;
@@ -1743,6 +1754,8 @@ public class NetworkController implements PlanningView {
         }
         rebuildMaintenanceTargetCache();
         target.rebuildMaintenanceTargetCache();
+        rebuildProviderBackedInventoryIndex();
+        target.rebuildProviderBackedInventoryIndex();
     }
 
     private static <T> void transferKey(Map<UUID, T> source, Map<UUID, T> target, UUID key) {
@@ -1818,6 +1831,7 @@ public class NetworkController implements PlanningView {
         providerInventoryCoverage.putAll(other.providerInventoryCoverage);
         supplierMaintenanceTargets.putAll(other.supplierMaintenanceTargets);
         rebuildMaintenanceTargetCache();
+        rebuildProviderBackedInventoryIndex();
 
         // Merge provider checks
         providerChecks.putAll(other.providerChecks);

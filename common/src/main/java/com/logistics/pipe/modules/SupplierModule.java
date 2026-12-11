@@ -94,6 +94,7 @@ public class SupplierModule implements MenuModule, TickingModule, RoutingModule 
         List<Direction> inventoryFaces = ctx.getInventoryConnections();
         if (inventoryFaces.isEmpty()) {
             setSupplierDirection(ctx, null);
+            republishMaintenanceTargets(ctx);
             return;
         }
 
@@ -269,7 +270,7 @@ public class SupplierModule implements MenuModule, TickingModule, RoutingModule 
             if (itemId == null) continue;
             var item = BuiltInRegistries.ITEM.get(itemId.toIdentifier());
             if (item == null) continue;
-            long target = mode == SupplyMode.INFINITE ? Long.MAX_VALUE : config.amount();
+            long target = maintenanceTarget(mode, config.amount());
             targets.merge(ItemStorageLookup.of(new ItemStack(item)), target, Math::max);
         }
         if (targets.isEmpty()) {
@@ -277,6 +278,11 @@ public class SupplierModule implements MenuModule, TickingModule, RoutingModule 
         } else {
             network.registerSupplierMaintenance(ctx.pos(), suppliedInventory, targets);
         }
+    }
+
+    /** Numeric supplier modes protect their configured target; INFINITE protects everything. */
+    static long maintenanceTarget(SupplyMode mode, long configuredTarget) {
+        return mode == SupplyMode.INFINITE ? Long.MAX_VALUE : configuredTarget;
     }
 
     /**
