@@ -433,7 +433,7 @@ public class SupplierModule implements MenuModule, TickingModule, RoutingModule 
     @Override
     public void onDetach(PipeContext ctx) {
         if (!ctx.world().isClientSide()) {
-            ILogisticsNetwork network = NetworkRegistry.getOrCreateNetwork(ctx.world(), ctx.pos());
+            ILogisticsNetwork network = NetworkRegistry.getNetwork(ctx.world(), ctx.pos());
             if (network != null) network.unregisterSupplierMaintenance(ctx.pos());
         }
     }

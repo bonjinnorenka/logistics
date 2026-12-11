@@ -664,7 +664,7 @@ public class ProviderModule implements MenuModule, TickingModule, DispatchableMo
         requeueUnextracted(ctx, loadQueue(ctx));
         ctx.moduleState(this).remove(DISPATCH_QUEUE);
         ctx.saveInt(this, TICKS_SINCE_SCAN, 0);
-        ILogisticsNetwork network = NetworkRegistry.getOrCreateNetwork(ctx.world(), ctx.pos());
+        ILogisticsNetwork network = NetworkRegistry.getNetwork(ctx.world(), ctx.pos());
         if (network != null) {
             network.registerProviderInventoryCoverage(ctx.pos(), java.util.Set.of());
             network.registerSupplyNetOfDispatchQueue(ctx.pos(), new HashMap<>(), SUPPLY_PRIORITY);
