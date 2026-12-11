@@ -629,6 +629,9 @@ public interface ILogisticsNetwork {
     /** Whether {@code orderId} is supplier replenishment for a provider-backed maintenance inventory. */
     default boolean isStockMaintenanceOrder(UUID orderId) { return false; }
 
+    /** Whether one inventory/item pair has a registered supplier maintenance target. */
+    default boolean isMaintenanceInventoryItem(BlockPos inventory, IItemKey item) { return false; }
+
     /**
      * Cap a physical extraction for a stock-maintenance order. {@code extractable} is the amount
      * the source inventory can currently yield for {@code item} under the provider's extraction mode.

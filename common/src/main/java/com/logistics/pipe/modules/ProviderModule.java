@@ -45,6 +45,7 @@ import net.minecraft.world.level.Level;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -412,7 +413,14 @@ public class ProviderModule implements MenuModule, TickingModule, DispatchableMo
         boolean stockMaintenanceOrder = supplierOrder && network.isStockMaintenanceOrder(deliveryId);
         BlockPos supplierDestination = supplierOrder ? network.getOrderDestinationInventory(deliveryId) : null;
 
-        for (Direction direction : ctx.getInventoryConnections()) {
+        List<Direction> inventoryFaces = ctx.getInventoryConnections();
+        if (stockMaintenanceOrder) {
+            inventoryFaces = new ArrayList<>(inventoryFaces);
+            inventoryFaces.sort(Comparator.comparing(direction ->
+                    network.isMaintenanceInventoryItem(ctx.pos().relative(direction), item)));
+        }
+
+        for (Direction direction : inventoryFaces) {
             BlockPos targetPos = ctx.pos().relative(direction);
             IItemStorage storage = ItemStorageLookup.find(ctx.world(), targetPos, direction.getOpposite());
             if (storage == null) continue;

@@ -553,6 +553,11 @@ public class NetworkController implements PlanningView {
         return maintenanceTargetCache.getOrDefault(new MaintenanceKey(inventory, item), 0L);
     }
 
+    /** Whether one inventory/item pair has a registered supplier maintenance target. */
+    public boolean isMaintenanceInventoryItem(BlockPos inventory, IItemKey item) {
+        return maintenanceTarget(inventory, item) > 0;
+    }
+
     private boolean isProviderBackedInventory(BlockPos inventory) {
         return providerBackedInventories.contains(inventory);
     }

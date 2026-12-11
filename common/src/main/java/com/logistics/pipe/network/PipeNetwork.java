@@ -696,6 +696,11 @@ public class PipeNetwork implements ILogisticsNetwork {
     }
 
     @Override
+    public boolean isMaintenanceInventoryItem(BlockPos inventory, IItemKey item) {
+        return controller.isMaintenanceInventoryItem(inventory, item);
+    }
+
+    @Override
     public long getMaintenanceExtractionLimit(
             UUID orderId, BlockPos inventory, IItemKey item, long requested, long extractable) {
         return controller.getMaintenanceExtractionLimit(orderId, inventory, item, requested, extractable);
