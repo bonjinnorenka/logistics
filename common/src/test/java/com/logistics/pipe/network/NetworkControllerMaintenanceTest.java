@@ -594,7 +594,7 @@ class NetworkControllerMaintenanceTest extends MinecraftTestEnvironment {
         assertNotNull(command, "PARTIAL maintenance may use the surplus that exists now");
         assertEquals(5, command.amount());
         assertTrue(failed.isEmpty(), "opportunistic maintenance replenishment must not be cancelled");
-        assertTrue(controller.isOrderActive(order), "the uncraftable remainder stays queued for later restocking");
+        assertTrue(controller.isOrderActive(order), "the order is not cancelled before available surplus ships");
     }
 
     @Test

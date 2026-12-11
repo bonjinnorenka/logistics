@@ -972,9 +972,9 @@ public class NetworkController implements PlanningView {
         if (crafterExists) {
             List<IItemKey> missing = getMissingIngredientsForOrder(order);
             if (!missing.isEmpty()) {
-                // Standing maintenance replenishment is opportunistic in PARTIAL modes: ship the
-                // surplus that exists now and leave the remainder queued for later restocking.
-                // Ordinary orders keep the established missing-ingredient cancellation semantics.
+                // Standing maintenance replenishment is opportunistic in PARTIAL modes: do not
+                // cancel the order before the surplus that exists now can ship. Ordinary orders
+                // keep the established missing-ingredient cancellation semantics.
                 if (order.fulfillmentMode() == FulfillmentMode.FULL || !isStockMaintenanceOrder(order)) {
                     cancelAndNotify(orderIt, order, missing);
                     return null;
