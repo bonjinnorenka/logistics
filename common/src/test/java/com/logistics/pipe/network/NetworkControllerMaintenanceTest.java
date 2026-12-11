@@ -538,4 +538,24 @@ class NetworkControllerMaintenanceTest extends MinecraftTestEnvironment {
                 "the supplier's own inventory is never a valid source");
     }
 
+    @Test
+    void partialMaintenanceOrderShipsSurplusEvenWhenCraftingRemainderIsMissing() {
+        maintenanceWarehouse(PROVIDER_B, SUPPLIER_B, INVENTORY_B, 4096, 4101);
+        controller.registerSupply(CRAFTER, Map.of(iron(), 0L), 5);
+        controller.registerProviderCheck(CRAFTER,
+                (amount, checker) -> checker.check(new net.minecraft.world.item.ItemStack(Items.COPPER_INGOT), amount));
+        controller.registerSupplierMaintenance(SUPPLIER_A, INVENTORY_A, Map.of(iron(), 4096L));
+        controller.registerProviderInventoryCoverage(PROVIDER_A, Set.of(INVENTORY_A));
+        java.util.List<UUID> failed = new java.util.ArrayList<>();
+        controller.setOrderFailureListener((orderId, requester, item, amount, missing) -> failed.add(orderId));
+
+        UUID order = supplierOrder(SUPPLIER_A, INVENTORY_A, 10);
+
+        NetworkController.DispatchCommand command = controller.nextDispatchable();
+        assertNotNull(command, "PARTIAL maintenance may use the surplus that exists now");
+        assertEquals(5, command.amount());
+        assertTrue(failed.isEmpty(), "opportunistic maintenance replenishment must not be cancelled");
+        assertTrue(controller.isOrderActive(order), "the uncraftable remainder stays queued for later restocking");
+    }
+
 }
