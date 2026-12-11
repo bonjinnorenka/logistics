@@ -1078,7 +1078,7 @@ public class NetworkController implements PlanningView {
      * provider's stock is free again when the order is retried.
      */
     public void releaseReservations(UUID orderId) {
-        reservationManager.releaseByOrder(orderId);
+        reservationManager.releaseReservedByOrder(orderId);
     }
 
     /**
@@ -2115,13 +2115,24 @@ public class NetworkController implements PlanningView {
 
     private void cancelAndNotify(
             Iterator<Map.Entry<UUID, Order>> orderIt, Order order, List<IItemKey> missing) {
-        archiveTerminal(order.id(), "failed", missing);
+        boolean hasInFlight = inTransitOrders.containsKey(order.id());
+        if (hasInFlight) {
+            // Only the queued remainder is unfulfillable. Cargo already accepted by a provider,
+            // whether physically moving or still waiting in that provider's extraction queue, must
+            // remain active so restart persistence and delivery accounting can settle it.
+            failedForOrder.merge(order.id(), order.amount(), Long::sum);
+            orderUpdatedAt.put(order.id(), System.currentTimeMillis());
+        } else {
+            archiveTerminal(order.id(), "failed", missing);
+        }
         orderIt.remove();
         decrementOrdered(order.requester(), order.item(), order.amount());
-        reservationManager.releaseByOrder(order.id());
-        deliveredForOrder.remove(order.id());
-        failedForOrder.remove(order.id());
-        interruptedForOrder.remove(order.id());
+        releaseReservations(order.id());
+        if (!hasInFlight) {
+            deliveredForOrder.remove(order.id());
+            failedForOrder.remove(order.id());
+            interruptedForOrder.remove(order.id());
+        }
         NetDbg.out("Order failed (missing ingredients): {} | {}x {} → {} | missing: {}",
                 order.id().toString().substring(0, 8), order.amount(),
                 order.item().toStack(1).getItem(), order.requester(), missing);

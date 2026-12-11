@@ -639,4 +639,33 @@ class NetworkControllerMaintenanceTest extends MinecraftTestEnvironment {
         assertTrue(controller.isOrderActive(order));
     }
 
+    @Test
+    void cancellingQueuedMaintenanceRemainderDoesNotTerminalizeInFlightSurplus() {
+        maintenanceWarehouse(PROVIDER_B, SUPPLIER_B, INVENTORY_B, 4096, 4101);
+        controller.registerSupply(CRAFTER, Map.of(iron(), 0L), 5); // intentionally no provider check
+        controller.registerSupplierMaintenance(SUPPLIER_A, INVENTORY_A, Map.of(iron(), 4096L));
+        controller.registerProviderInventoryCoverage(PROVIDER_A, Set.of(INVENTORY_A));
+        java.util.List<UUID> terminal = new java.util.ArrayList<>();
+        controller.setTerminalOrderListener((orderId, state) -> terminal.add(orderId));
+
+        UUID order = supplierOrder(SUPPLIER_A, INVENTORY_A, 10);
+        NetworkController.DispatchCommand first = controller.nextDispatchable();
+        assertNotNull(first);
+        assertEquals(5, first.amount());
+        controller.recordDispatched(order, first.amount());
+
+        assertNull(controller.nextDispatchable(),
+                "the malformed dynamic provider still fails the queued remainder");
+        assertEquals(5, controller.getInTransitAmount(order),
+                "the already accepted dispatch remains logically in flight");
+        assertEquals(5, controller.activeReservedAmount(iron()),
+                "cancellation of the queued remainder must not release the in-flight reservation");
+        assertTrue(terminal.isEmpty(),
+                "an order with cargo still in flight is not terminal and must stay in the restart ledger");
+
+        controller.notifyDelivery(order, SUPPLIER_A, iron(), 5);
+        assertEquals(List.of(order), terminal,
+                "once the in-flight cargo is delivered the partially failed order can become terminal");
+    }
+
 }

@@ -98,6 +98,11 @@ public class ReservationManager {
         byId.values().removeIf(r -> r.orderId.equals(orderId));
     }
 
+    /** Release only not-yet-shipped reservations; in-flight cargo remains accounted for. */
+    public void releaseReservedByOrder(UUID orderId) {
+        byId.values().removeIf(r -> r.orderId.equals(orderId) && r.state == AllocationState.RESERVED);
+    }
+
     /**
      * Invalidate a reservation that can no longer be fulfilled.
      * {@link AllocationState#INVALIDATED} is terminal, so the reservation is dropped rather
