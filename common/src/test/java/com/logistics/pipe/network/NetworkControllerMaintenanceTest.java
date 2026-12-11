@@ -23,6 +23,7 @@ class NetworkControllerMaintenanceTest extends MinecraftTestEnvironment {
     private static final BlockPos PROVIDER_B = new BlockPos(10, 0, 0);
     private static final BlockPos NORMAL_PROVIDER = new BlockPos(20, 0, 0);
     private static final BlockPos CRAFTER = new BlockPos(30, 0, 0);
+    private static final BlockPos MIXED_PROVIDER = new BlockPos(60, 0, 0);
     private static final BlockPos SUPPLIER_A = new BlockPos(0, 1, 0);
     private static final BlockPos SUPPLIER_B = new BlockPos(10, 1, 0);
     private static final BlockPos SUPPLIER_C = new BlockPos(50, 1, 0);
@@ -242,6 +243,27 @@ class NetworkControllerMaintenanceTest extends MinecraftTestEnvironment {
         NetworkController.DispatchCommand first = controller.nextDispatchable();
         assertNotNull(first);
         assertEquals(NORMAL_PROVIDER, first.provider(), "unmanaged stock precedes managed surplus");
+    }
+
+    @Test
+    void mixedProviderIsRankedByItsUnmanagedStock() {
+        controller.registerProviderInventoryCoverage(MIXED_PROVIDER, Set.of(INVENTORY_B, INVENTORY_C));
+        controller.registerSupplierMaintenance(SUPPLIER_B, INVENTORY_B, Map.of(iron(), 4096L));
+        controller.registerSupplyNetOfDispatchQueueWithInventoryAmounts(
+                MIXED_PROVIDER,
+                Map.of(iron(), 4232L),
+                1,
+                Map.of(iron(), Map.of(INVENTORY_B, 4200L, INVENTORY_C, 32L)));
+        controller.registerSupply(NORMAL_PROVIDER, Map.of(iron(), 64L), 1);
+        controller.registerSupplierMaintenance(SUPPLIER_A, INVENTORY_A, Map.of(iron(), 4096L));
+        controller.registerProviderInventoryCoverage(PROVIDER_A, Set.of(INVENTORY_A));
+
+        supplierOrder(SUPPLIER_A, INVENTORY_A, 32);
+
+        NetworkController.DispatchCommand command = controller.nextDispatchable();
+        assertNotNull(command);
+        assertEquals(MIXED_PROVIDER, command.provider(),
+                "unmanaged stock behind a mixed provider keeps normal-provider priority");
     }
 
     @Test

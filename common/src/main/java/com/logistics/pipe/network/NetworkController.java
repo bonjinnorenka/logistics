@@ -587,14 +587,15 @@ public class NetworkController implements PlanningView {
                 destinationAmount = amount;
                 continue;
             }
-            physical += amount;
+            physical = saturatingAdd(physical, amount);
             long floor = maintenanceTarget(source.getKey(), item);
-            rawEligible += floor <= 0 ? amount : Math.max(0, amount - floor);
+            rawEligible = saturatingAdd(rawEligible, floor <= 0 ? amount : Math.max(0, amount - floor));
         }
-        if (supply.available > physical + destinationAmount) {
-            long unattributed = supply.available - physical - destinationAmount;
-            physical += unattributed;
-            rawEligible += unattributed;
+        long attributedPhysical = saturatingAdd(physical, destinationAmount);
+        if (supply.available > attributedPhysical) {
+            long unattributed = supply.available - attributedPhysical;
+            physical = saturatingAdd(physical, unattributed);
+            rawEligible = saturatingAdd(rawEligible, unattributed);
         }
 
         // Reservations do not identify their source inventory. Subtracting the destination's
@@ -609,12 +610,28 @@ public class NetworkController implements PlanningView {
         return Math.min(effectiveWithoutDestination, eligible);
     }
 
+    private static long saturatingAdd(long left, long right) {
+        if (right <= 0) return left;
+        return Long.MAX_VALUE - left < right ? Long.MAX_VALUE : left + right;
+    }
+
     private boolean usesManagedMaintenanceStock(IItemKey item, SupplyEntry supply) {
         if (supply.available == 0) return false;
-        for (BlockPos source : supply.sourceInventories) {
-            if (maintenanceTarget(source, item) > 0) return true;
+        if (!supply.sourceInventoryAmounts.isEmpty()) {
+            boolean managed = false;
+            for (Map.Entry<BlockPos, Long> source : supply.sourceInventoryAmounts.entrySet()) {
+                if (source.getValue() <= 0) continue;
+                if (maintenanceTarget(source.getKey(), item) <= 0) return false;
+                managed = true;
+            }
+            return managed;
         }
-        return false;
+        boolean managed = false;
+        for (BlockPos source : supply.sourceInventories) {
+            if (maintenanceTarget(source, item) <= 0) return false;
+            managed = true;
+        }
+        return managed;
     }
 
     /** Amount currently extractable for one maintenance order after applying source inventory floors. */
