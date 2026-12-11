@@ -647,6 +647,18 @@ public class ProviderModule implements MenuModule, TickingModule, DispatchableMo
     }
 
     @Override
+    public void onConnectionsChanged(PipeContext ctx, List<Direction> options) {
+        if (ctx.world().isClientSide()) return;
+        ILogisticsNetwork network = NetworkRegistry.getOrCreateNetwork(ctx.world(), ctx.pos());
+        if (network == null) return;
+        Set<BlockPos> inventoryPositions = new HashSet<>();
+        for (Direction direction : ctx.getInventoryConnections()) {
+            inventoryPositions.add(ctx.pos().relative(direction));
+        }
+        network.registerProviderInventoryCoverage(ctx.pos(), inventoryPositions);
+    }
+
+    @Override
     public void onDetach(PipeContext ctx) {
         if (ctx.world().isClientSide()) return;
         requeueUnextracted(ctx, loadQueue(ctx));

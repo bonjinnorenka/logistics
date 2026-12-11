@@ -242,14 +242,15 @@ public class NetworkController implements PlanningView {
     public void registerSupplierMaintenance(
             BlockPos supplier, BlockPos inventory, Map<IItemKey, Long> targets) {
         supplierMaintenanceTargets.remove(supplier);
-        if (supplier == null || inventory == null || targets == null || targets.isEmpty()) return;
-        Map<MaintenanceKey, Long> owned = new HashMap<>();
-        for (Map.Entry<IItemKey, Long> target : targets.entrySet()) {
-            if (target.getKey() != null && target.getValue() != null && target.getValue() > 0) {
-                owned.put(new MaintenanceKey(inventory, target.getKey()), target.getValue());
+        if (supplier != null && inventory != null && targets != null && !targets.isEmpty()) {
+            Map<MaintenanceKey, Long> owned = new HashMap<>();
+            for (Map.Entry<IItemKey, Long> target : targets.entrySet()) {
+                if (target.getKey() != null && target.getValue() != null && target.getValue() > 0) {
+                    owned.put(new MaintenanceKey(inventory, target.getKey()), target.getValue());
+                }
             }
+            if (!owned.isEmpty()) supplierMaintenanceTargets.put(supplier, owned);
         }
-        if (!owned.isEmpty()) supplierMaintenanceTargets.put(supplier, owned);
         rebuildMaintenanceTargetCache();
     }
 
