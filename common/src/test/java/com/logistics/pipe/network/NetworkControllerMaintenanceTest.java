@@ -1,0 +1,333 @@
+package com.logistics.pipe.network;
+
+import com.logistics.core.lib.network.FulfillmentMode;
+import com.logistics.core.lib.network.OrderPurpose;
+import com.logistics.core.lib.storage.IItemKey;
+import com.logistics.test.MinecraftTestEnvironment;
+import com.logistics.test.TestItemKey;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.item.Items;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/** Stock-maintenance cycle prevention rules for provider/supplier warehouses. */
+class NetworkControllerMaintenanceTest extends MinecraftTestEnvironment {
+    private static final BlockPos PROVIDER_A = new BlockPos(0, 0, 0);
+    private static final BlockPos PROVIDER_B = new BlockPos(10, 0, 0);
+    private static final BlockPos NORMAL_PROVIDER = new BlockPos(20, 0, 0);
+    private static final BlockPos CRAFTER = new BlockPos(30, 0, 0);
+    private static final BlockPos SUPPLIER_A = new BlockPos(0, 1, 0);
+    private static final BlockPos SUPPLIER_B = new BlockPos(10, 1, 0);
+    private static final BlockPos INVENTORY_A = new BlockPos(0, 2, 0);
+    private static final BlockPos INVENTORY_B = new BlockPos(10, 2, 0);
+    private static final BlockPos MACHINE_INVENTORY = new BlockPos(40, 2, 0);
+
+    private NetworkController controller;
+
+    @BeforeEach
+    void setUp() {
+        controller = new NetworkController();
+    }
+
+    private IItemKey iron() {
+        return new TestItemKey(Items.IRON_INGOT);
+    }
+
+    private IItemKey copper() {
+        return new TestItemKey(Items.COPPER_INGOT);
+    }
+
+    private void maintenanceWarehouse(
+            BlockPos provider, BlockPos supplier, BlockPos inventory, long target, long stock) {
+        controller.registerProviderInventoryCoverage(provider, Set.of(inventory));
+        controller.registerSupplierMaintenance(supplier, inventory, Map.of(iron(), target));
+        controller.registerSupplyNetOfDispatchQueue(
+                provider, Map.of(iron(), stock), 1, Map.of(iron(), Set.of(inventory)));
+    }
+
+    private UUID supplierOrder(BlockPos supplier, BlockPos inventory, long amount) {
+        return controller.placeOrder(iron(), amount, supplier, FulfillmentMode.PARTIAL,
+                OrderPurpose.SUPPLIER, inventory);
+    }
+
+    @Test
+    void maintenanceOrderCannotDrawFloorStockFromAnotherMaintenanceWarehouse() {
+        maintenanceWarehouse(PROVIDER_A, SUPPLIER_A, INVENTORY_A, 4096, 4096);
+        maintenanceWarehouse(PROVIDER_B, SUPPLIER_B, INVENTORY_B, 4096, 4096);
+
+        supplierOrder(SUPPLIER_A, INVENTORY_A, 128);
+
+        assertNull(controller.nextDispatchable(),
+                "maintenance replenishment must not move target-floor stock between warehouses");
+    }
+
+    @Test
+    void maintenanceOrderCanDrawOnlySurplusFromAnotherMaintenanceWarehouse() {
+        maintenanceWarehouse(PROVIDER_A, SUPPLIER_A, INVENTORY_A, 4096, 4096);
+        maintenanceWarehouse(PROVIDER_B, SUPPLIER_B, INVENTORY_B, 4096, 4200);
+
+        UUID order = supplierOrder(SUPPLIER_A, INVENTORY_A, 500);
+
+        NetworkController.DispatchCommand command = controller.nextDispatchable();
+        assertNotNull(command);
+        assertEquals(PROVIDER_B, command.provider());
+        assertEquals(104, command.amount(), "only stock above the source maintenance target is eligible");
+        controller.recordDispatched(order, 104);
+    }
+
+    @Test
+    void competingMaintenanceOrdersShareOneSurplus() {
+        maintenanceWarehouse(PROVIDER_A, SUPPLIER_A, INVENTORY_A, 4096, 4096);
+        maintenanceWarehouse(PROVIDER_B, SUPPLIER_B, INVENTORY_B, 4096, 4200);
+
+        supplierOrder(SUPPLIER_A, INVENTORY_A, 100);
+        supplierOrder(SUPPLIER_A, INVENTORY_A, 100);
+
+        NetworkController.DispatchCommand first = controller.nextDispatchable();
+        assertNotNull(first);
+        assertEquals(100, first.amount());
+        controller.recordDispatched(first.orderId(), first.amount());
+
+        NetworkController.DispatchCommand second = controller.nextDispatchable();
+        assertNotNull(second);
+        assertEquals(4, second.amount(), "the first reservation must consume the shared surplus");
+    }
+
+    @Test
+    void duplicateSuppliersForOneInventoryDoNotAddTheirTargets() {
+        controller.registerProviderInventoryCoverage(PROVIDER_B, Set.of(INVENTORY_B));
+        controller.registerSupplierMaintenance(SUPPLIER_A, INVENTORY_B, Map.of(iron(), 4096L));
+        controller.registerSupplierMaintenance(SUPPLIER_B, INVENTORY_B, Map.of(iron(), 4096L));
+        controller.registerSupplyNetOfDispatchQueue(
+                PROVIDER_B, Map.of(iron(), 4200L), 1, Map.of(iron(), Set.of(INVENTORY_B)));
+
+        supplierOrder(SUPPLIER_A, INVENTORY_A, 500);
+        controller.registerSupplierMaintenance(SUPPLIER_A, INVENTORY_A, Map.of(iron(), 4096L));
+        controller.registerProviderInventoryCoverage(PROVIDER_A, Set.of(INVENTORY_A));
+
+        NetworkController.DispatchCommand command = controller.nextDispatchable();
+        assertNotNull(command);
+        assertEquals(104, command.amount(), "two suppliers maintaining the same inventory share one 4096 floor");
+    }
+
+    @Test
+    void normalRequesterMayStillDrawThroughMaintenanceFloor() {
+        maintenanceWarehouse(PROVIDER_B, SUPPLIER_B, INVENTORY_B, 4096, 4200);
+
+        controller.placeOrder(iron(), 500, SUPPLIER_A, FulfillmentMode.PARTIAL);
+
+        NetworkController.DispatchCommand command = controller.nextDispatchable();
+        assertNotNull(command);
+        assertEquals(500, command.amount(), "ordinary requests keep the existing unrestricted stock semantics");
+    }
+
+    @Test
+    void consumptionSupplierMayStillDrawThroughMaintenanceFloor() {
+        maintenanceWarehouse(PROVIDER_B, SUPPLIER_B, INVENTORY_B, 4096, 4200);
+
+        supplierOrder(SUPPLIER_A, MACHINE_INVENTORY, 500);
+
+        NetworkController.DispatchCommand command = controller.nextDispatchable();
+        assertNotNull(command);
+        assertEquals(500, command.amount(), "machine supply is consumption, not warehouse stock maintenance");
+    }
+
+
+    @Test
+    void consumptionSupplierCannotComeFromItsOwnInventory() {
+        controller.registerSupplyNetOfDispatchQueue(
+                PROVIDER_A, Map.of(iron(), 64L), 1, Map.of(iron(), Set.of(MACHINE_INVENTORY)));
+
+        supplierOrder(SUPPLIER_A, MACHINE_INVENTORY, 64);
+
+        assertNull(controller.nextDispatchable(),
+                "machine replenishment may draw through other floors but never out of its own input inventory");
+    }
+
+    @Test
+    void normalProviderIsPreferredToMaintenanceSurplusAndCraftingRemainsLast() {
+        maintenanceWarehouse(PROVIDER_B, SUPPLIER_B, INVENTORY_B, 4096, 4200);
+        controller.registerSupply(NORMAL_PROVIDER, Map.of(iron(), 64L), 1);
+        controller.registerSupply(CRAFTER, Map.of(iron(), 0L), 5);
+        controller.registerProviderCheck(CRAFTER, (amount, checker) -> List.of());
+        controller.registerSupplierMaintenance(SUPPLIER_A, INVENTORY_A, Map.of(iron(), 4096L));
+        controller.registerProviderInventoryCoverage(PROVIDER_A, Set.of(INVENTORY_A));
+
+        supplierOrder(SUPPLIER_A, INVENTORY_A, 64);
+
+        NetworkController.DispatchCommand first = controller.nextDispatchable();
+        assertNotNull(first);
+        assertEquals(NORMAL_PROVIDER, first.provider(), "unmanaged stock precedes managed surplus");
+    }
+
+    @Test
+    void maintenanceOrderFallsBackToCraftingWhenManagedStockHasNoSurplus() {
+        maintenanceWarehouse(PROVIDER_B, SUPPLIER_B, INVENTORY_B, 4096, 4096);
+        controller.registerSupply(CRAFTER, Map.of(iron(), 0L), 5);
+        controller.registerProviderCheck(CRAFTER, (amount, checker) -> List.of());
+        controller.registerSupplierMaintenance(SUPPLIER_A, INVENTORY_A, Map.of(iron(), 4096L));
+        controller.registerProviderInventoryCoverage(PROVIDER_A, Set.of(INVENTORY_A));
+
+        supplierOrder(SUPPLIER_A, INVENTORY_A, 64);
+
+        NetworkController.DispatchCommand command = controller.nextDispatchable();
+        assertNotNull(command);
+        assertEquals(CRAFTER, command.provider(), "floor stock must not masquerade as satisfiable supply");
+    }
+
+
+    @Test
+    void productionIngredientsMayDrawThroughMaintenanceFloor() {
+        maintenanceWarehouse(PROVIDER_B, SUPPLIER_B, INVENTORY_B, 4096, 4096);
+        controller.registerSupply(CRAFTER, Map.of(copper(), 0L), 5);
+        controller.registerProviderCheck(CRAFTER,
+                (amount, checker) -> checker.check(new net.minecraft.world.item.ItemStack(Items.IRON_INGOT), amount));
+        controller.registerSupplierMaintenance(SUPPLIER_A, INVENTORY_A, Map.of(copper(), 64L));
+        controller.registerProviderInventoryCoverage(PROVIDER_A, Set.of(INVENTORY_A));
+
+        controller.placeOrder(copper(), 64, SUPPLIER_A, FulfillmentMode.PARTIAL,
+                OrderPurpose.SUPPLIER, INVENTORY_A);
+
+        NetworkController.DispatchCommand command = controller.nextDispatchable();
+        assertNotNull(command);
+        assertEquals(CRAFTER, command.provider(),
+                "production consumption is not maintenance-to-maintenance stock movement");
+    }
+
+    @Test
+    void supplierOrderCannotComeFromItsOwnInventoryEvenWhenItHasSurplus() {
+        maintenanceWarehouse(PROVIDER_A, SUPPLIER_A, INVENTORY_A, 4096, 5000);
+        maintenanceWarehouse(PROVIDER_B, SUPPLIER_B, INVENTORY_B, 4096, 4096);
+
+        supplierOrder(SUPPLIER_A, INVENTORY_A, 64);
+
+        NetworkController.DispatchCommand command = controller.nextDispatchable();
+        assertNull(command, "self-replenishment remains forbidden even above the maintenance target");
+    }
+
+    @Test
+    void changedMaintenanceTargetImmediatelyChangesEligibleSurplus() {
+        maintenanceWarehouse(PROVIDER_B, SUPPLIER_B, INVENTORY_B, 4096, 4200);
+        controller.registerSupplierMaintenance(SUPPLIER_A, INVENTORY_A, Map.of(iron(), 4096L));
+        controller.registerProviderInventoryCoverage(PROVIDER_A, Set.of(INVENTORY_A));
+        supplierOrder(SUPPLIER_A, INVENTORY_A, 500);
+
+        controller.registerSupplierMaintenance(SUPPLIER_B, INVENTORY_B, Map.of(iron(), 4199L));
+
+        NetworkController.DispatchCommand command = controller.nextDispatchable();
+        assertNotNull(command);
+        assertEquals(1, command.amount(), "target updates are dynamic rather than pinned at order time");
+    }
+
+    @Test
+    void infiniteModeHasNoTransferableSurplusBetweenMaintenanceWarehouses() {
+        maintenanceWarehouse(PROVIDER_B, SUPPLIER_B, INVENTORY_B, Long.MAX_VALUE, 4200);
+        controller.registerSupplierMaintenance(SUPPLIER_A, INVENTORY_A, Map.of(iron(), 4096L));
+        controller.registerProviderInventoryCoverage(PROVIDER_A, Set.of(INVENTORY_A));
+
+        supplierOrder(SUPPLIER_A, INVENTORY_A, 64);
+
+        assertNull(controller.nextDispatchable(),
+                "INFINITE has no quantity-defined surplus, so maintenance stock is not transferable");
+    }
+
+    @Test
+    void maintenanceMetadataMovesAcrossNetworkSplit() {
+        controller.registerSupplierMaintenance(SUPPLIER_B, INVENTORY_B, Map.of(iron(), 64L));
+        controller.registerProviderInventoryCoverage(PROVIDER_B, Set.of(INVENTORY_B));
+
+        NetworkController split = new NetworkController();
+        controller.transferOrdersForRequesters(Set.of(SUPPLIER_B, PROVIDER_B), split);
+
+        split.registerSupplierMaintenance(SUPPLIER_A, INVENTORY_A, Map.of(iron(), 64L));
+        split.registerProviderInventoryCoverage(PROVIDER_A, Set.of(INVENTORY_A));
+        split.registerSupplyNetOfDispatchQueue(
+                PROVIDER_B, Map.of(iron(), 68L), 1, Map.of(iron(), Set.of(INVENTORY_B)));
+        split.placeOrder(iron(), 64, SUPPLIER_A, FulfillmentMode.PARTIAL,
+                OrderPurpose.SUPPLIER, INVENTORY_A);
+
+        NetworkController.DispatchCommand command = split.nextDispatchable();
+        assertNotNull(command);
+        assertEquals(4, command.amount(), "split-off controller keeps the source inventory floor");
+    }
+
+    @Test
+    void maintenanceMetadataSurvivesNetworkMerge() {
+        NetworkController isolated = new NetworkController();
+        isolated.registerSupplierMaintenance(SUPPLIER_B, INVENTORY_B, Map.of(iron(), 64L));
+        isolated.registerProviderInventoryCoverage(PROVIDER_B, Set.of(INVENTORY_B));
+
+        controller.merge(isolated);
+        controller.registerSupplierMaintenance(SUPPLIER_A, INVENTORY_A, Map.of(iron(), 64L));
+        controller.registerProviderInventoryCoverage(PROVIDER_A, Set.of(INVENTORY_A));
+        controller.registerSupplyNetOfDispatchQueue(
+                PROVIDER_B, Map.of(iron(), 68L), 1, Map.of(iron(), Set.of(INVENTORY_B)));
+        supplierOrder(SUPPLIER_A, INVENTORY_A, 64);
+
+        NetworkController.DispatchCommand command = controller.nextDispatchable();
+        assertNotNull(command);
+        assertEquals(4, command.amount(), "merged controller combines isolated maintenance registries");
+    }
+
+
+    @Test
+    void restoredOrderKeepsSupplierMaintenanceMetadata() {
+        controller.registerSupplierMaintenance(SUPPLIER_A, INVENTORY_A, Map.of(iron(), 64L));
+        controller.registerProviderInventoryCoverage(PROVIDER_A, Set.of(INVENTORY_A));
+        UUID orderId = UUID.randomUUID();
+
+        controller.restoreOrderState(orderId, iron(), 8, 4, SUPPLIER_A,
+                FulfillmentMode.PARTIAL, OrderPurpose.SUPPLIER, INVENTORY_A);
+
+        assertTrue(controller.isSupplierOrder(orderId));
+        assertTrue(controller.isStockMaintenanceOrder(orderId));
+        assertEquals(INVENTORY_A, controller.getOrderDestinationInventory(orderId));
+    }
+
+    @Test
+    void maintenanceFloorIsItemSpecific() {
+        controller.registerProviderInventoryCoverage(PROVIDER_B, Set.of(INVENTORY_B));
+        controller.registerSupplierMaintenance(SUPPLIER_B, INVENTORY_B, Map.of(iron(), 4096L));
+        controller.registerSupplyNetOfDispatchQueue(
+                PROVIDER_B,
+                Map.of(iron(), 4096L, copper(), 500L),
+                1,
+                Map.of(iron(), Set.of(INVENTORY_B), copper(), Set.of(INVENTORY_B)));
+        controller.registerSupplierMaintenance(SUPPLIER_A, INVENTORY_A, Map.of(copper(), 64L));
+        controller.registerProviderInventoryCoverage(PROVIDER_A, Set.of(INVENTORY_A));
+
+        UUID order = controller.placeOrder(copper(), 500, SUPPLIER_A, FulfillmentMode.PARTIAL,
+                OrderPurpose.SUPPLIER, INVENTORY_A);
+
+        NetworkController.DispatchCommand command = controller.nextDispatchable();
+        assertNotNull(command);
+        assertEquals(500, command.amount(), "an item with no maintenance target is not floor-restricted");
+        controller.recordDispatched(order, 500);
+    }
+
+    @Test
+    void extractionRevalidatesThePhysicalFloorAfterManualWithdrawal() {
+        controller.registerSupplierMaintenance(SUPPLIER_B, INVENTORY_B, Map.of(iron(), 4096L));
+        controller.registerSupplierMaintenance(SUPPLIER_A, INVENTORY_A, Map.of(iron(), 4096L));
+        controller.registerProviderInventoryCoverage(PROVIDER_A, Set.of(INVENTORY_A));
+        UUID order = supplierOrder(SUPPLIER_A, INVENTORY_A, 500);
+
+        assertEquals(104, controller.getMaintenanceExtractionLimit(
+                order, INVENTORY_B, iron(), 500, 4200),
+                "the physical source may export only the amount above its floor");
+        assertEquals(0, controller.getMaintenanceExtractionLimit(
+                order, INVENTORY_B, iron(), 500, 4090),
+                "stock removed manually after admission must not let extraction erode the floor");
+        assertEquals(0, controller.getMaintenanceExtractionLimit(
+                order, INVENTORY_A, iron(), 500, 5000),
+                "the supplier's own inventory is never a valid source");
+    }
+
+}

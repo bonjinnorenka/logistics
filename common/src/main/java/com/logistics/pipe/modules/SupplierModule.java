@@ -101,6 +101,7 @@ public class SupplierModule implements MenuModule, TickingModule, RoutingModule 
         if (current == null || !inventoryFaces.contains(current)) {
             setSupplierDirection(ctx, inventoryFaces.getFirst());
         }
+        republishMaintenanceTargets(ctx);
     }
 
     @Override
@@ -173,9 +174,14 @@ public class SupplierModule implements MenuModule, TickingModule, RoutingModule 
         if (network == null) return;
 
         Direction supplierDir = getSupplierDirection(ctx);
-        if (supplierDir == null) return;
+        if (supplierDir == null) {
+            network.unregisterSupplierMaintenance(ctx.pos());
+            return;
+        }
+        BlockPos suppliedInventory = ctx.pos().relative(supplierDir);
 
         List<SupplyConfig> configs = getSupplyConfigs(ctx);
+        publishMaintenanceTargets(ctx, network, suppliedInventory, configs);
         if (configs.isEmpty()) return;
 
         if (!network.consumeEnergy(RF_PER_DISPATCH_CYCLE)) return;
@@ -222,12 +228,54 @@ public class SupplierModule implements MenuModule, TickingModule, RoutingModule 
             long reserved = reservedThisCycle;
             long toRequest = requestAmount(modeConfig, config.amount(), currentAmount, pendingAmount,
                     () -> Math.max(0, getAvailableSpace(ctx, supplierDir, stack) - reserved),
-                    () -> network.getAvailableAmount(stack));
+                    () -> network.getAvailableAmountForSupplier(stack, suppliedInventory));
 
             if (toRequest > 0) {
-                network.placeOrder(ItemStorageLookup.of(stack), toRequest, ctx.pos(), modeConfig.fulfillmentMode());
+                network.placeSupplierOrder(ItemStorageLookup.of(stack), toRequest, ctx.pos(),
+                        modeConfig.fulfillmentMode(), suppliedInventory);
                 reservedThisCycle += toRequest;
             }
+        }
+    }
+
+    /** Re-publish maintenance state after topology, configuration, or mode changes. */
+    private void republishMaintenanceTargets(PipeContext ctx) {
+        if (ctx.world() == null || ctx.world().isClientSide()) return;
+        ILogisticsNetwork network = NetworkRegistry.getOrCreateNetwork(ctx.world(), ctx.pos());
+        if (network == null) return;
+        Direction direction = getSupplierDirection(ctx);
+        if (direction == null) {
+            network.unregisterSupplierMaintenance(ctx.pos());
+            return;
+        }
+        publishMaintenanceTargets(ctx, network, ctx.pos().relative(direction), getSupplyConfigs(ctx));
+    }
+
+    /**
+     * Publish this supplier's per-item maintenance floor. INFINITE has no quantity-defined target:
+     * for maintenance-to-maintenance transfer it is deliberately treated as having no surplus,
+     * while ordinary requester and machine-consumption orders remain unrestricted.
+     */
+    private void publishMaintenanceTargets(
+            PipeContext ctx, ILogisticsNetwork network, BlockPos suppliedInventory, List<SupplyConfig> configs) {
+        if (configs.isEmpty()) {
+            network.unregisterSupplierMaintenance(ctx.pos());
+            return;
+        }
+        Map<com.logistics.core.lib.storage.IItemKey, Long> targets = new HashMap<>();
+        SupplyMode mode = getMode(ctx);
+        for (SupplyConfig config : configs) {
+            ResourceId itemId = ResourceId.tryParse(config.itemId());
+            if (itemId == null) continue;
+            var item = BuiltInRegistries.ITEM.get(itemId.toIdentifier());
+            if (item == null) continue;
+            long target = mode == SupplyMode.INFINITE ? Long.MAX_VALUE : config.amount();
+            targets.merge(ItemStorageLookup.of(new ItemStack(item)), target, Math::max);
+        }
+        if (targets.isEmpty()) {
+            network.unregisterSupplierMaintenance(ctx.pos());
+        } else {
+            network.registerSupplierMaintenance(ctx.pos(), suppliedInventory, targets);
         }
     }
 
@@ -376,6 +424,14 @@ public class SupplierModule implements MenuModule, TickingModule, RoutingModule 
         return itemId.isEmpty() || amount <= 0 ? null : new SupplyConfig(itemId, amount);
     }
 
+    @Override
+    public void onDetach(PipeContext ctx) {
+        if (!ctx.world().isClientSide()) {
+            ILogisticsNetwork network = NetworkRegistry.getOrCreateNetwork(ctx.world(), ctx.pos());
+            if (network != null) network.unregisterSupplierMaintenance(ctx.pos());
+        }
+    }
+
     /**
      * Set a supply configuration for a specific slot.
      */
@@ -405,6 +461,7 @@ public class SupplierModule implements MenuModule, TickingModule, RoutingModule 
         }
 
         ctx.markDirtyAndSync();
+        republishMaintenanceTargets(ctx);
     }
 
     @Nullable
@@ -454,6 +511,7 @@ public class SupplierModule implements MenuModule, TickingModule, RoutingModule 
     public void setMode(PipeContext ctx, SupplyMode mode) {
         ctx.saveInt(this, MODE, mode.ordinal());
         ctx.markDirtyAndSync();
+        republishMaintenanceTargets(ctx);
     }
 
     /**

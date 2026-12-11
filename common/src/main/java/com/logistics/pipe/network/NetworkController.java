@@ -36,15 +36,17 @@ public class NetworkController implements PlanningView {
         final BlockPos pos;
         long available;
         final int priority;
+        final Set<BlockPos> sourceInventories;
 
-        SupplyEntry(BlockPos pos, long available, int priority) {
+        SupplyEntry(BlockPos pos, long available, int priority, Set<BlockPos> sourceInventories) {
             this.pos = pos;
             this.available = available;
             this.priority = priority;
+            this.sourceInventories = Set.copyOf(sourceInventories);
         }
 
         SupplyEntry copy() {
-            return new SupplyEntry(pos, available, priority);
+            return new SupplyEntry(pos, available, priority, sourceInventories);
         }
     }
 
@@ -117,6 +119,16 @@ public class NetworkController implements PlanningView {
     // Explicit reservation tracking: replaces implicit SupplyEntry.available mutation
     private final ReservationManager reservationManager = new ReservationManager();
 
+    // Inventory topology independent of whether a provider currently has positive stock for an item.
+    private final Map<BlockPos, Set<BlockPos>> providerInventoryCoverage = new HashMap<>();
+
+    private record MaintenanceKey(BlockPos inventory, IItemKey item) {}
+
+    // Supplier pipe → item targets at its single supplied inventory. Several suppliers targeting the
+    // same inventory are merged by maximum target, never summed.
+    private final Map<BlockPos, Map<MaintenanceKey, Long>> supplierMaintenanceTargets = new HashMap<>();
+    private final Map<MaintenanceKey, Long> maintenanceTargetCache = new HashMap<>();
+
     // Crafter buffer snapshots registered by CraftingModule each scan cycle
     private final Map<BlockPos, CrafterSnapshot> crafterSnapshots = new HashMap<>();
 
@@ -180,19 +192,78 @@ public class NetworkController implements PlanningView {
      * @param priority dispatch priority (lower = preferred; 1 = real stock, 5 = crafter)
      */
     public void registerSupply(BlockPos pos, Map<IItemKey, Long> items, int priority) {
+        registerSupply(pos, items, priority, Map.of());
+    }
+
+    /**
+     * Register supply with the inventory positions each item was scanned from. Provenance is
+     * item-specific so another item or another inventory behind the same provider is not restricted.
+     */
+    public void registerSupply(
+            BlockPos pos,
+            Map<IItemKey, Long> items,
+            int priority,
+            Map<IItemKey, Set<BlockPos>> sourceInventories) {
         clearSupplyEntries(pos);
 
         // Add fresh entries, keeping the list in the priority-then-position base order
         for (Map.Entry<IItemKey, Long> entry : items.entrySet()) {
             if (entry.getValue() < 0) continue;
-            addSupplyEntry(entry.getKey(), pos, entry.getValue(), priority);
+            addSupplyEntry(entry.getKey(), pos, entry.getValue(), priority,
+                    sourceInventories.getOrDefault(entry.getKey(), Set.of()));
         }
     }
 
     /** Register a physical-provider scan that is already net of its unextracted dispatch queue. */
     public void registerSupplyNetOfDispatchQueue(BlockPos pos, Map<IItemKey, Long> items, int priority) {
+        registerSupplyNetOfDispatchQueue(pos, items, priority, Map.of());
+    }
+
+    /** Register a provenance-aware physical-provider scan already net of its dispatch queue. */
+    public void registerSupplyNetOfDispatchQueue(
+            BlockPos pos,
+            Map<IItemKey, Long> items,
+            int priority,
+            Map<IItemKey, Set<BlockPos>> sourceInventories) {
         reservationManager.markSupersededByNetScan(pos);
-        registerSupply(pos, items, priority);
+        registerSupply(pos, items, priority, sourceInventories);
+    }
+
+    /** Record the inventories a provider can expose even when they contain none of a given item. */
+    public void registerProviderInventoryCoverage(BlockPos pos, Set<BlockPos> inventoryPositions) {
+        if (inventoryPositions == null || inventoryPositions.isEmpty()) {
+            providerInventoryCoverage.remove(pos);
+        } else {
+            providerInventoryCoverage.put(pos, Set.copyOf(inventoryPositions));
+        }
+    }
+
+    /** Replace all maintenance targets owned by one supplier pipe. */
+    public void registerSupplierMaintenance(
+            BlockPos supplier, BlockPos inventory, Map<IItemKey, Long> targets) {
+        supplierMaintenanceTargets.remove(supplier);
+        if (supplier == null || inventory == null || targets == null || targets.isEmpty()) return;
+        Map<MaintenanceKey, Long> owned = new HashMap<>();
+        for (Map.Entry<IItemKey, Long> target : targets.entrySet()) {
+            if (target.getKey() != null && target.getValue() != null && target.getValue() > 0) {
+                owned.put(new MaintenanceKey(inventory, target.getKey()), target.getValue());
+            }
+        }
+        if (!owned.isEmpty()) supplierMaintenanceTargets.put(supplier, owned);
+        rebuildMaintenanceTargetCache();
+    }
+
+    /** Remove all maintenance targets owned by one supplier pipe. */
+    public void unregisterSupplierMaintenance(BlockPos supplier) {
+        supplierMaintenanceTargets.remove(supplier);
+        rebuildMaintenanceTargetCache();
+    }
+
+    private void rebuildMaintenanceTargetCache() {
+        maintenanceTargetCache.clear();
+        for (Map<MaintenanceKey, Long> owned : supplierMaintenanceTargets.values()) {
+            owned.forEach((key, target) -> maintenanceTargetCache.merge(key, target, Math::max));
+        }
     }
 
     /**
@@ -208,10 +279,10 @@ public class NetworkController implements PlanningView {
         for (Map.Entry<IItemKey, SupplyCapability> entry : items.entrySet()) {
             SupplyCapability capability = entry.getValue();
             if (capability.stock() > 0) {
-                addSupplyEntry(entry.getKey(), pos, capability.stock(), priority);
+                addSupplyEntry(entry.getKey(), pos, capability.stock(), priority, Set.of());
             }
             if (capability.craftable()) {
-                addSupplyEntry(entry.getKey(), pos, 0L, priority);
+                addSupplyEntry(entry.getKey(), pos, 0L, priority, Set.of());
             }
         }
     }
@@ -223,9 +294,10 @@ public class NetworkController implements PlanningView {
         supplyTable.entrySet().removeIf(e -> e.getValue().isEmpty());
     }
 
-    private void addSupplyEntry(IItemKey item, BlockPos pos, long amount, int priority) {
+    private void addSupplyEntry(
+            IItemKey item, BlockPos pos, long amount, int priority, Set<BlockPos> sourceInventories) {
         List<SupplyEntry> list = supplyTable.computeIfAbsent(item, k -> new ArrayList<>());
-        list.add(new SupplyEntry(pos, amount, priority));
+        list.add(new SupplyEntry(pos, amount, priority, sourceInventories));
         list.sort(BASE_ORDER);
     }
 
@@ -237,6 +309,7 @@ public class NetworkController implements PlanningView {
             entries.removeIf(e -> e.pos.equals(pos));
         }
         supplyTable.entrySet().removeIf(e -> e.getValue().isEmpty());
+        providerInventoryCoverage.remove(pos);
     }
 
     // ===== Order Management =====
@@ -247,9 +320,21 @@ public class NetworkController implements PlanningView {
      * @return UUID of the new order (store for later cancellation)
      */
     public UUID placeOrder(IItemKey item, long amount, BlockPos requester, FulfillmentMode fulfillmentMode) {
+        return placeOrder(item, amount, requester, fulfillmentMode, OrderPurpose.REQUEST, null);
+    }
+
+    /** Place a standing order with explicit purpose and supplier destination metadata. */
+    public UUID placeOrder(
+            IItemKey item,
+            long amount,
+            BlockPos requester,
+            FulfillmentMode fulfillmentMode,
+            OrderPurpose purpose,
+            @Nullable BlockPos destinationInventory) {
         if (amount <= 0) throw new IllegalArgumentException("Order amount must be positive, got: " + amount);
         UUID id = UUID.randomUUID();
-        orderQueue.put(id, new Order(id, item, amount, requester, fulfillmentMode));
+        orderQueue.put(id, new Order(id, item, amount, requester, fulfillmentMode,
+                purpose, destinationInventory));
         originalOrderAmounts.put(id, amount);
         terminalItems.put(id, item);
         terminalRequesters.put(id, requester);
@@ -271,7 +356,8 @@ public class NetworkController implements PlanningView {
 
     /** Place a production input order whose materials are already committed to a queued job. */
     public UUID placeIngredientOrder(IItemKey item, long amount, BlockPos requester) {
-        UUID id = placeOrder(item, amount, requester);
+        UUID id = placeOrder(item, amount, requester, FulfillmentMode.PARTIAL,
+                OrderPurpose.INGREDIENT, null);
         committedIngredientOrders.add(id);
         return id;
     }
@@ -350,9 +436,7 @@ public class NetworkController implements PlanningView {
         if (queued == null) {
             orderQueue.put(orderId, released);
         } else {
-            orderQueue.put(orderId, new Order(
-                    queued.id(), queued.item(), queued.amount() + released.amount(),
-                    queued.requester(), queued.fulfillmentMode()));
+            orderQueue.put(orderId, copyWithAmount(queued, queued.amount() + released.amount()));
         }
         reservationManager.releaseInFlight(orderId, tracked.item(), requeued);
         orderUpdatedAt.put(orderId, System.currentTimeMillis());
@@ -360,6 +444,100 @@ public class NetworkController implements PlanningView {
                 orderId.toString().substring(0, 8), requeued,
                 tracked.item().toStack(1).getItem(), tracked.requester());
         return requeued;
+    }
+
+    // ===== Stock Maintenance =====
+
+    private long maintenanceTarget(BlockPos inventory, IItemKey item) {
+        return maintenanceTargetCache.getOrDefault(new MaintenanceKey(inventory, item), 0L);
+    }
+
+    private boolean isProviderBackedInventory(BlockPos inventory) {
+        for (Set<BlockPos> inventories : providerInventoryCoverage.values()) {
+            if (inventories.contains(inventory)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * A supplier order is warehouse maintenance only while its target inventory is both configured
+     * for that item and exposed by a provider. A supplier pointed at an ordinary machine inventory
+     * remains consumption traffic even though it uses the same module type.
+     */
+    private boolean isStockMaintenanceOrder(Order order) {
+        return order.purpose() == OrderPurpose.SUPPLIER
+                && order.destinationInventory() != null
+                && maintenanceTarget(order.destinationInventory(), order.item()) > 0
+                && isProviderBackedInventory(order.destinationInventory());
+    }
+
+    /** Whether a live order came from an active supplier module. */
+    public boolean isSupplierOrder(UUID orderId) {
+        Order order = inTransitOrders.get(orderId);
+        if (order == null) order = orderQueue.get(orderId);
+        return order != null && order.purpose() == OrderPurpose.SUPPLIER;
+    }
+
+    /** Supplier destination metadata for a live order, or null for ordinary orders. */
+    @Nullable
+    public BlockPos getOrderDestinationInventory(UUID orderId) {
+        Order order = inTransitOrders.get(orderId);
+        if (order == null) order = orderQueue.get(orderId);
+        return order == null ? null : order.destinationInventory();
+    }
+
+    /** Whether a live order is warehouse stock maintenance. */
+    public boolean isStockMaintenanceOrder(UUID orderId) {
+        Order order = inTransitOrders.get(orderId);
+        if (order == null) order = orderQueue.get(orderId);
+        return order != null && isStockMaintenanceOrder(order);
+    }
+
+    /**
+     * Conservative stock visible to a maintenance order from one supply entry. Inventory positions are
+     * item-specific; unknown provenance is treated as ordinary stock except for the legacy same-pipe
+     * self-loop fallback. When one provider aggregates several inventories, subtracting the strongest
+     * matching floor from the aggregate is intentionally conservative: physical extraction revalidates
+     * the actual inventory before anything leaves it.
+     */
+    private long maintenanceEligible(Order order, IItemKey item, SupplyEntry supply, long effective) {
+        if (order.purpose() == OrderPurpose.SUPPLIER && order.destinationInventory() != null) {
+            if (supply.sourceInventories.contains(order.destinationInventory())) return 0;
+            if (supply.sourceInventories.isEmpty() && supply.pos.equals(order.requester())) return 0;
+        }
+        if (!isStockMaintenanceOrder(order) || effective <= 0) return effective;
+        if (supply.sourceInventories.isEmpty()) return effective;
+
+        long floor = 0;
+        for (BlockPos source : supply.sourceInventories) {
+            floor = Math.max(floor, maintenanceTarget(source, item));
+        }
+        if (floor <= 0) return effective;
+        if (floor >= effective) return 0;
+        return effective - floor;
+    }
+
+    private boolean usesManagedMaintenanceStock(IItemKey item, SupplyEntry supply) {
+        if (supply.available == 0) return false;
+        for (BlockPos source : supply.sourceInventories) {
+            if (maintenanceTarget(source, item) > 0) return true;
+        }
+        return false;
+    }
+
+    /** Amount currently extractable for one maintenance order after applying source inventory floors. */
+    public long getMaintenanceExtractionLimit(
+            UUID orderId, BlockPos inventory, IItemKey item, long requested, long extractable) {
+        Order order = inTransitOrders.get(orderId);
+        if (order == null) order = orderQueue.get(orderId);
+        if (order == null || order.purpose() != OrderPurpose.SUPPLIER) return requested;
+        if (inventory.equals(order.destinationInventory())) return 0;
+        if (!isStockMaintenanceOrder(order)) return requested;
+
+        long floor = maintenanceTarget(inventory, item);
+        if (floor <= 0) return requested;
+        long surplus = floor >= extractable ? 0 : extractable - floor;
+        return Math.min(requested, surplus);
     }
 
     // ===== Dispatch =====
@@ -430,7 +608,7 @@ public class NetworkController implements PlanningView {
         // Walk every entry rather than committing to the first: a provider that is deferred this
         // tick, or whose stock is entirely reserved by earlier orders, must not hide the ones
         // behind it — including the crafter, which always sorts last.
-        for (SupplyEntry supply : orderedFor(order.requester(), entries)) {
+        for (SupplyEntry supply : orderedFor(order, entries)) {
             if (deferredProviders.contains(supply.pos)) continue;
 
             DispatchCommand cmd = tryDispatchFrom(orderIt, order, entries, supply);
@@ -451,20 +629,30 @@ public class NetworkController implements PlanningView {
      *
      * <p>Returns a copy — the caller may remove from the live {@code entries} list while iterating.
      */
-    private List<SupplyEntry> orderedFor(BlockPos requester, List<SupplyEntry> entries) {
+    private List<SupplyEntry> orderedFor(Order order, List<SupplyEntry> entries) {
         if (entries.size() < 2) return List.copyOf(entries);
         List<SupplyEntry> ordered = new ArrayList<>(entries);
-        ordered.sort(Comparator.comparingInt((SupplyEntry e) -> e.priority)
-                .thenComparing((a, b) -> {
-                    // Dynamic-provider order must match the admission dry-run's base table order.
-                    // Distance is still used for physical stock, where allocation order cannot
-                    // change which ingredients a craft consumes.
-                    if (a.available == 0 && b.available == 0) {
-                        return RoutingPreference.mostPositiveFirst(a.pos, b.pos);
-                    }
-                    return RoutingPreference.among(requester, hopDistance).compare(a.pos, b.pos);
-                }));
+        boolean maintenanceOrder = isStockMaintenanceOrder(order);
+        Comparator<SupplyEntry> comparator = maintenanceOrder
+                ? Comparator.comparingInt((SupplyEntry e) -> maintenanceRank(order.item(), e))
+                        .thenComparingInt(e -> e.priority)
+                : Comparator.comparingInt((SupplyEntry e) -> e.priority);
+        ordered.sort(comparator.thenComparing((a, b) -> {
+            // Dynamic-provider order must match the admission dry-run's base table order.
+            // Distance is still used for physical stock, where allocation order cannot
+            // change which ingredients a craft consumes.
+            if (a.available == 0 && b.available == 0) {
+                return RoutingPreference.mostPositiveFirst(a.pos, b.pos);
+            }
+            return RoutingPreference.among(order.requester(), hopDistance).compare(a.pos, b.pos);
+        }));
         return ordered;
+    }
+
+    /** Maintenance replenishment order: unmanaged stock, then managed surplus, then production. */
+    private int maintenanceRank(IItemKey item, SupplyEntry entry) {
+        if (entry.available == 0) return 2;
+        return usesManagedMaintenanceStock(item, entry) ? 1 : 0;
     }
 
     /**
@@ -504,17 +692,19 @@ public class NetworkController implements PlanningView {
                     order.id(), supply.pos, order.requester(), order.item(), dispatchAmount);
         }
 
-        // Real stock: compute effective availability (raw minus active reservations)
+        // Real stock: compute effective availability (raw minus active reservations), then apply
+        // the additional source-inventory floor visible to stock-maintenance orders.
         long effective = reservationManager.effectiveAvailable(supply.pos, order.item(), supply.available);
+        long eligible = maintenanceEligible(order, order.item(), supply, effective);
 
-        // Fully reserved by other in-flight orders; the caller moves on to the next entry.
-        if (effective == 0) return null;
+        // Fully reserved, or reserved down to a maintenance floor; the caller moves on to the next entry.
+        if (eligible == 0) return null;
 
-        if (effective >= order.amount()) {
+        if (eligible >= order.amount()) {
             // Full fill from real stock: create a hard reservation
             reservationManager.reserve(order.id(), supply.pos, order.requester(),
                     order.item(), order.amount(), true);
-            if (effective - order.amount() == 0) {
+            if (eligible == effective && effective - order.amount() == 0) {
                 entries.remove(supply);
                 if (entries.isEmpty()) supplyTable.remove(order.item());
             }
@@ -526,28 +716,27 @@ public class NetworkController implements PlanningView {
         // (the crafter will be needed to fill the remainder on a subsequent tick)
         boolean crafterExists = entries.stream().anyMatch(e -> e.available == 0);
 
-        // FULL mode: block partial dispatch only when total available supply is insufficient.
-        // getAvailableAmount sums real stock across all providers (returns Long.MAX_VALUE when
-        // a crafter covers the item), so combined providers or a crafter can together satisfy
-        // the order. !crafterExists alone was too narrow: it would stall when stock is split
-        // across multiple providers even though their combined total is sufficient.
+        // FULL mode: block partial dispatch only when total order-visible supply is insufficient.
+        // For maintenance replenishment that view excludes other warehouses' target-floor stock.
         if (order.fulfillmentMode() == FulfillmentMode.FULL
-                && getAvailableAmount(order.item()) < order.amount()) return null;
+                && getAvailableAmountForOrder(order) < order.amount()) return null;
         if (crafterExists) {
-            List<IItemKey> missing = getMissingIngredients(order.item(), order.amount());
+            List<IItemKey> missing = getMissingIngredientsForOrder(order);
             if (!missing.isEmpty()) {
                 cancelAndNotify(orderIt, order, missing);
                 return null;
             }
         }
 
-        // Pre-check passed (or no crafter covers this item): dispatch partial stock now
+        // Pre-check passed (or no crafter covers this item): dispatch eligible partial stock now.
         reservationManager.reserve(order.id(), supply.pos, order.requester(),
-                order.item(), effective, true);
-        entries.remove(supply);
-        if (entries.isEmpty()) supplyTable.remove(order.item());
+                order.item(), eligible, true);
+        if (eligible == effective) {
+            entries.remove(supply);
+            if (entries.isEmpty()) supplyTable.remove(order.item());
+        }
         return new DispatchCommand(
-                order.id(), supply.pos, order.requester(), order.item(), effective);
+                order.id(), supply.pos, order.requester(), order.item(), eligible);
     }
 
     /**
@@ -581,8 +770,7 @@ public class NetworkController implements PlanningView {
         if (amount >= order.amount()) {
             orderQueue.remove(order.id());
         } else {
-            orderQueue.put(order.id(), new Order(order.id(), order.item(), order.amount() - amount,
-                    order.requester(), order.fulfillmentMode()));
+            orderQueue.put(order.id(), copyWithAmount(order, order.amount() - amount));
         }
     }
 
@@ -687,7 +875,8 @@ public class NetworkController implements PlanningView {
 
         NetDbg.out("Delivery failed: {} lost {}x {}",
                 resolved.requester(), resolved.amount(), resolved.item().toStack(1).getItem());
-        UUID replacement = placeOrder(resolved.item(), resolved.amount(), resolved.requester(), resolved.fulfillmentMode());
+        UUID replacement = placeOrder(resolved.item(), resolved.amount(), resolved.requester(),
+                resolved.fulfillmentMode(), resolved.purpose(), resolved.destinationInventory());
         if (committedIngredient) committedIngredientOrders.add(replacement);
         return replacement;
     }
@@ -781,6 +970,14 @@ public class NetworkController implements PlanningView {
         Map<IItemKey, Long> claimed = new HashMap<>();
         Set<IItemKey> visited = new HashSet<>();
         return collectMissing(item, amount, claimed, visited);
+    }
+
+    /** Root-order dry run whose own output stock obeys maintenance floors; ingredients do not. */
+    private List<IItemKey> getMissingIngredientsForOrder(Order order) {
+        Map<IItemKey, Long> claimed = new HashMap<>();
+        Set<IItemKey> visited = new HashSet<>();
+        return collectMissing(order.item(), order.amount(), claimed, visited,
+                0, new int[] {0}, true, order, true);
     }
 
     /** Dry-run a new external order after reserving every order still waiting for dispatch. */
@@ -908,6 +1105,13 @@ public class NetworkController implements PlanningView {
     private List<IItemKey> collectMissing(
             IItemKey item, long amount,
             Map<IItemKey, Long> claimed, Set<IItemKey> visited, int depth, int[] nodes, boolean allowProviderSplit) {
+        return collectMissing(item, amount, claimed, visited, depth, nodes, allowProviderSplit, null, false);
+    }
+
+    private List<IItemKey> collectMissing(
+            IItemKey item, long amount,
+            Map<IItemKey, Long> claimed, Set<IItemKey> visited, int depth, int[] nodes,
+            boolean allowProviderSplit, @Nullable Order rootOrder, boolean applyRootMaintenance) {
         if (!visited.add(item)) return List.of(item); // cycles are conservatively unprovable in this dry run
         if (++nodes[0] > 512 || depth > 32) {
             visited.remove(item);
@@ -921,7 +1125,11 @@ public class NetworkController implements PlanningView {
             if (entries != null) {
                 for (SupplyEntry e : entries) {
                     if (e.available > 0) {
-                        realStock += reservationManager.effectiveAvailable(e.pos, item, e.available);
+                        long available = reservationManager.effectiveAvailable(e.pos, item, e.available);
+                        if (applyRootMaintenance && rootOrder != null && item.equals(rootOrder.item())) {
+                            available = maintenanceEligible(rootOrder, item, e, available);
+                        }
+                        realStock += available;
                     }
                 }
             }
@@ -1053,9 +1261,17 @@ public class NetworkController implements PlanningView {
      */
     public void restoreInTransitOrder(UUID orderId, IItemKey item, long amount, BlockPos requester,
             BlockPos provider, FulfillmentMode fulfillmentMode) {
+        restoreInTransitOrder(orderId, item, amount, requester, provider,
+                fulfillmentMode, OrderPurpose.REQUEST, null);
+    }
+
+    public void restoreInTransitOrder(UUID orderId, IItemKey item, long amount, BlockPos requester,
+            BlockPos provider, FulfillmentMode fulfillmentMode, OrderPurpose purpose,
+            @Nullable BlockPos destinationInventory) {
         if (provider == null || amount <= 0) return;
         if (orderQueue.containsKey(orderId) || inTransitOrders.containsKey(orderId)) return;
-        restoreOrderState(orderId, item, 0, amount, requester, fulfillmentMode);
+        restoreOrderState(orderId, item, 0, amount, requester,
+                fulfillmentMode, purpose, destinationInventory);
         if (!inTransitOrders.containsKey(orderId)) return;
         ReservationId reservation = reservationManager.reserve(
                 orderId, provider, requester, item, amount, true);
@@ -1071,14 +1287,23 @@ public class NetworkController implements PlanningView {
      */
     public void restoreOrderState(UUID orderId, IItemKey item, long queuedAmount, long inTransitAmount,
             BlockPos requester, FulfillmentMode fulfillmentMode) {
+        restoreOrderState(orderId, item, queuedAmount, inTransitAmount, requester,
+                fulfillmentMode, OrderPurpose.REQUEST, null);
+    }
+
+    public void restoreOrderState(UUID orderId, IItemKey item, long queuedAmount, long inTransitAmount,
+            BlockPos requester, FulfillmentMode fulfillmentMode, OrderPurpose purpose,
+            @Nullable BlockPos destinationInventory) {
         if (orderId == null || item == null || requester == null) return;
         if (queuedAmount <= 0 && inTransitAmount <= 0) return;
         if (orderQueue.containsKey(orderId) || inTransitOrders.containsKey(orderId)) return;
         if (queuedAmount > 0) {
-            orderQueue.put(orderId, new Order(orderId, item, queuedAmount, requester, fulfillmentMode));
+            orderQueue.put(orderId, new Order(orderId, item, queuedAmount, requester,
+                    fulfillmentMode, purpose, destinationInventory));
         }
         if (inTransitAmount > 0) {
-            inTransitOrders.put(orderId, new Order(orderId, item, inTransitAmount, requester, fulfillmentMode));
+            inTransitOrders.put(orderId, new Order(orderId, item, inTransitAmount, requester,
+                    fulfillmentMode, purpose, destinationInventory));
         }
         originalOrderAmounts.putIfAbsent(orderId, queuedAmount + inTransitAmount);
         terminalItems.putIfAbsent(orderId, item);
@@ -1109,7 +1334,8 @@ public class NetworkController implements PlanningView {
             return;
         }
         inTransitOrders.put(orderId, new Order(orderId, item,
-                existing.amount() + amount, requester, fulfillmentMode));
+                existing.amount() + amount, requester, fulfillmentMode,
+                existing.purpose(), existing.destinationInventory()));
         orderedForRequester
                 .computeIfAbsent(requester, k -> new HashMap<>())
                 .merge(item, amount, Long::sum);
@@ -1119,7 +1345,8 @@ public class NetworkController implements PlanningView {
     @FunctionalInterface
     interface ActiveOrderVisitor {
         void visit(UUID orderId, IItemKey item, long queued, long inTransit,
-                BlockPos requester, FulfillmentMode fulfillmentMode, boolean committedIngredient);
+                BlockPos requester, FulfillmentMode fulfillmentMode, boolean committedIngredient,
+                OrderPurpose purpose, @Nullable BlockPos destinationInventory);
     }
 
     void forEachActiveOrder(ActiveOrderVisitor visitor) {
@@ -1128,30 +1355,42 @@ public class NetworkController implements PlanningView {
             Order transit = inTransitOrders.get(entry.getKey());
             visitor.visit(entry.getKey(), queuedOrder.item(), queuedOrder.amount(),
                     transit == null ? 0 : transit.amount(), queuedOrder.requester(), queuedOrder.fulfillmentMode(),
-                    committedIngredientOrders.contains(entry.getKey()));
+                    committedIngredientOrders.contains(entry.getKey()), queuedOrder.purpose(),
+                    queuedOrder.destinationInventory());
         }
         for (Map.Entry<UUID, Order> entry : inTransitOrders.entrySet()) {
             if (orderQueue.containsKey(entry.getKey())) continue;
             Order transit = entry.getValue();
             visitor.visit(entry.getKey(), transit.item(), 0, transit.amount(),
-                    transit.requester(), transit.fulfillmentMode(), committedIngredientOrders.contains(entry.getKey()));
+                    transit.requester(), transit.fulfillmentMode(), committedIngredientOrders.contains(entry.getKey()),
+                    transit.purpose(), transit.destinationInventory());
         }
     }
 
     /** Restore one order loaded from the persistent ledger and mark it as ledger-owned for this boot. */
     void restorePersistedOrder(UUID orderId, IItemKey item, long queuedAmount, long inTransitAmount,
             BlockPos requester, FulfillmentMode fulfillmentMode) {
-        restorePersistedOrder(orderId, item, queuedAmount, inTransitAmount, requester, fulfillmentMode, false);
+        restorePersistedOrder(orderId, item, queuedAmount, inTransitAmount, requester, fulfillmentMode,
+                false, OrderPurpose.REQUEST, null);
     }
 
     /** Restore one order loaded from the persistent ledger and mark it as ledger-owned for this boot. */
     void restorePersistedOrder(UUID orderId, IItemKey item, long queuedAmount, long inTransitAmount,
             BlockPos requester, FulfillmentMode fulfillmentMode, boolean committedIngredient) {
+        restorePersistedOrder(orderId, item, queuedAmount, inTransitAmount, requester, fulfillmentMode,
+                committedIngredient, committedIngredient ? OrderPurpose.INGREDIENT : OrderPurpose.REQUEST, null);
+    }
+
+    /** Restore one order loaded from the persistent ledger and mark it as ledger-owned for this boot. */
+    void restorePersistedOrder(UUID orderId, IItemKey item, long queuedAmount, long inTransitAmount,
+            BlockPos requester, FulfillmentMode fulfillmentMode, boolean committedIngredient,
+            OrderPurpose purpose, @Nullable BlockPos destinationInventory) {
         if (orderQueue.containsKey(orderId) || inTransitOrders.containsKey(orderId)) {
             if (committedIngredient) committedIngredientOrders.add(orderId);
             return;
         }
-        restoreOrderState(orderId, item, queuedAmount, inTransitAmount, requester, fulfillmentMode);
+        restoreOrderState(orderId, item, queuedAmount, inTransitAmount, requester,
+                fulfillmentMode, purpose, destinationInventory);
         if (committedIngredient) committedIngredientOrders.add(orderId);
         ledgerRestoredOrders.add(orderId);
     }
@@ -1260,6 +1499,27 @@ public class NetworkController implements PlanningView {
             total += reservationManager.effectiveAvailable(e.pos, item, e.available);
         }
         return total;
+    }
+
+    /** Total supply visible to one order after applying stock-maintenance source floors. */
+    private long getAvailableAmountForOrder(Order order) {
+        if (!isStockMaintenanceOrder(order)) return getAvailableAmount(order.item());
+        List<SupplyEntry> entries = supplyTable.get(order.item());
+        if (entries == null || entries.isEmpty()) return 0L;
+        long total = 0;
+        for (SupplyEntry e : entries) {
+            if (e.available == 0) return Long.MAX_VALUE;
+            long effective = reservationManager.effectiveAvailable(e.pos, order.item(), e.available);
+            total += maintenanceEligible(order, order.item(), e, effective);
+        }
+        return total;
+    }
+
+    /** Total supply visible to a supplier replenishment order targeting {@code destinationInventory}. */
+    public long getAvailableAmountForSupplier(IItemKey item, BlockPos destinationInventory) {
+        Order probe = new Order(UUID.randomUUID(), item, 1, BlockPos.ZERO,
+                FulfillmentMode.PARTIAL, OrderPurpose.SUPPLIER, destinationInventory);
+        return getAvailableAmountForOrder(probe);
     }
 
     /**
@@ -1467,6 +1727,21 @@ public class NetworkController implements PlanningView {
             target.terminalOrders.put(entry.getKey(), entry.getValue());
             it.remove();
         }
+
+        for (var it = supplierMaintenanceTargets.entrySet().iterator(); it.hasNext(); ) {
+            var entry = it.next();
+            if (!component.contains(entry.getKey())) continue;
+            target.supplierMaintenanceTargets.put(entry.getKey(), entry.getValue());
+            it.remove();
+        }
+        for (var it = providerInventoryCoverage.entrySet().iterator(); it.hasNext(); ) {
+            var entry = it.next();
+            if (!component.contains(entry.getKey())) continue;
+            target.providerInventoryCoverage.put(entry.getKey(), entry.getValue());
+            it.remove();
+        }
+        rebuildMaintenanceTargetCache();
+        target.rebuildMaintenanceTargetCache();
     }
 
     private static <T> void transferKey(Map<UUID, T> source, Map<UUID, T> target, UUID key) {
@@ -1537,6 +1812,12 @@ public class NetworkController implements PlanningView {
             terminalOrders.remove(terminalOrders.keySet().iterator().next());
         }
 
+        // Merge maintenance topology metadata. Pipe positions are unique across the merged networks,
+        // so ownership cannot collide; target entries already merge per inventory by maximum.
+        providerInventoryCoverage.putAll(other.providerInventoryCoverage);
+        supplierMaintenanceTargets.putAll(other.supplierMaintenanceTargets);
+        rebuildMaintenanceTargetCache();
+
         // Merge provider checks
         providerChecks.putAll(other.providerChecks);
 
@@ -1588,17 +1869,17 @@ public class NetworkController implements PlanningView {
         }
     }
 
+    private static Order copyWithAmount(Order order, long amount) {
+        return new Order(order.id(), order.item(), amount, order.requester(), order.fulfillmentMode(),
+                order.purpose(), order.destinationInventory());
+    }
+
     private void trackInTransit(Order order, long shipped) {
         if (shipped <= 0) return;
         inTransitOrders.merge(
                 order.id(),
-                new Order(order.id(), order.item(), shipped, order.requester(), order.fulfillmentMode()),
-                (existing, added) -> new Order(
-                        existing.id(),
-                        existing.item(),
-                        existing.amount() + added.amount(),
-                        existing.requester(),
-                        existing.fulfillmentMode()));
+                copyWithAmount(order, shipped),
+                (existing, added) -> copyWithAmount(existing, existing.amount() + added.amount()));
     }
 
     @Nullable
@@ -1611,12 +1892,7 @@ public class NetworkController implements PlanningView {
             return tracked;
         }
 
-        inTransitOrders.put(orderId, new Order(
-                tracked.id(),
-                tracked.item(),
-                tracked.amount() - amount,
-                tracked.requester(),
-                tracked.fulfillmentMode()));
-        return new Order(tracked.id(), tracked.item(), amount, tracked.requester(), tracked.fulfillmentMode());
+        inTransitOrders.put(orderId, copyWithAmount(tracked, tracked.amount() - amount));
+        return copyWithAmount(tracked, amount);
     }
 }

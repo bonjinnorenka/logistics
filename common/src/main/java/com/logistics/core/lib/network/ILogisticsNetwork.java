@@ -48,6 +48,32 @@ public interface ILogisticsNetwork {
     }
 
     /**
+     * Register physical supply with the inventory positions that contributed each item.
+     * Provenance lets stock-maintenance orders apply per-inventory floors without treating the
+     * provider pipe's own position as the inventory identity.
+     */
+    default void registerSupplyNetOfDispatchQueue(
+            BlockPos pos,
+            Map<IItemKey, Long> items,
+            int priority,
+            Map<IItemKey, Set<BlockPos>> sourceInventories) {
+        registerSupplyNetOfDispatchQueue(pos, items, priority);
+    }
+
+    /**
+     * Register every inventory position a provider is attached to, including empty inventories.
+     * Supply entries disappear at zero stock, but this topology fact must not disappear with them.
+     */
+    default void registerProviderInventoryCoverage(BlockPos pos, Set<BlockPos> inventoryPositions) {}
+
+    /** Replace the supplier maintenance targets owned by one supplier pipe. */
+    default void registerSupplierMaintenance(
+            BlockPos supplier, BlockPos inventory, Map<IItemKey, Long> targets) {}
+
+    /** Remove all supplier maintenance targets owned by one supplier pipe. */
+    default void unregisterSupplierMaintenance(BlockPos supplier) {}
+
+    /**
      * Register supply whose physical stock and on-demand crafting capability are independent.
      * Implementations may represent both facts for the same item at one provider position.
      * Existing stock-display semantics are unchanged: this is a supply-registration/snapshot API,
@@ -85,6 +111,15 @@ public interface ILogisticsNetwork {
     long getAvailableAmount(ItemStack stack);
 
     /**
+     * Total supply visible to a supplier order targeting {@code destinationInventory}. Implementations
+     * with maintenance metadata exclude other warehouses' target-floor stock for provider-backed
+     * maintenance destinations; the default preserves the legacy unrestricted view.
+     */
+    default long getAvailableAmountForSupplier(ItemStack stack, BlockPos destinationInventory) {
+        return getAvailableAmount(stack);
+    }
+
+    /**
      * Get all available items across all providers.
      *
      * @return Map of items to available amounts
@@ -105,6 +140,31 @@ public interface ILogisticsNetwork {
      * @return UUID of the order (store for cancellation)
      */
     UUID placeOrder(IItemKey item, long amount, BlockPos requester, FulfillmentMode fulfillmentMode);
+
+    /**
+     * Place an order with explicit purpose metadata. Supplier orders pass the inventory they physically
+     * stock; the default drops that metadata for implementations that cannot use it.
+     */
+    default UUID placeOrder(
+            IItemKey item,
+            long amount,
+            BlockPos requester,
+            FulfillmentMode fulfillmentMode,
+            OrderPurpose purpose,
+            @Nullable BlockPos destinationInventory) {
+        return placeOrder(item, amount, requester, fulfillmentMode);
+    }
+
+    /** Place a supplier replenishment order for one physically supplied inventory. */
+    default UUID placeSupplierOrder(
+            IItemKey item,
+            long amount,
+            BlockPos requester,
+            FulfillmentMode fulfillmentMode,
+            BlockPos destinationInventory) {
+        return placeOrder(item, amount, requester, fulfillmentMode,
+                OrderPurpose.SUPPLIER, destinationInventory);
+    }
 
     /**
      * Place a standing order with default {@link FulfillmentMode#PARTIAL} fulfillment.
@@ -535,6 +595,26 @@ public interface ILogisticsNetwork {
 
     /** Whether {@code orderId} is still queued or in flight in this network. */
     default boolean isOrderActive(UUID orderId) { return false; }
+
+    /** Whether {@code orderId} was placed by an active supplier module. */
+    default boolean isSupplierOrder(UUID orderId) { return false; }
+
+    /** Supplier destination inventory for {@code orderId}, or {@code null} for ordinary orders. */
+    @Nullable
+    default BlockPos getOrderDestinationInventory(UUID orderId) { return null; }
+
+    /** Whether {@code orderId} is supplier replenishment for a provider-backed maintenance inventory. */
+    default boolean isStockMaintenanceOrder(UUID orderId) { return false; }
+
+    /**
+     * Cap a physical extraction for a stock-maintenance order. {@code extractable} is the amount
+     * the source inventory can currently yield for {@code item} under the provider's extraction mode.
+     * The default keeps legacy behavior for networks without maintenance metadata.
+     */
+    default long getMaintenanceExtractionLimit(
+            UUID orderId, BlockPos inventory, IItemKey item, long requested, long extractable) {
+        return requested;
+    }
 
     // ===== Stray Recovery =====
 

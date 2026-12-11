@@ -704,6 +704,86 @@ public class NetworkIntegrationGameTestBody {
         });
     }
 
+
+    /**
+     * Two provider-backed warehouses, each with its supplier on a separate pipe attached to the same
+     * chest. Warehouse B has 68 iron and maintains 64, so warehouse A may receive only the 4-item
+     * surplus. Before purpose/floor-aware routing this drained B to 4 iron, after which B ordered
+     * replenishment back from A and the pair circulated stock indefinitely.
+     */
+    public static void testMaintenanceWarehousesTransferOnlySurplusAcrossSeparatePipes(GameTestHelper context) {
+        BlockPos chestA = new BlockPos(1, 1, 2);
+        BlockPos providerA = new BlockPos(0, 1, 2);
+        BlockPos supplierA = new BlockPos(2, 1, 2);
+        BlockPos chestB = new BlockPos(5, 1, 2);
+        BlockPos providerB = new BlockPos(4, 1, 2);
+        BlockPos supplierB = new BlockPos(6, 1, 2);
+
+        // Configure the suppliers while their pipe segments are still isolated. This mirrors normal
+        // gameplay (configuration of existing pipes) and lets the later pipe-line merge carry both
+        // maintenance registrations instead of racing the first post-placement supplier tick.
+        context.setBlock(chestA, Blocks.CHEST);
+        context.setBlock(chestB, Blocks.CHEST);
+        context.setBlock(supplierA, LogisticsPipe.BLOCK.SUPPLIER_LOGISTICS_PIPE);
+        context.setBlock(supplierB, LogisticsPipe.BLOCK.SUPPLIER_LOGISTICS_PIPE);
+
+        ChestBlockEntity inventoryA = (ChestBlockEntity) context.getBlockEntity(chestA);
+        ChestBlockEntity inventoryB = (ChestBlockEntity) context.getBlockEntity(chestB);
+        PipeBlockEntity supplierEntityA = (PipeBlockEntity) context.getBlockEntity(supplierA);
+        PipeBlockEntity supplierEntityB = (PipeBlockEntity) context.getBlockEntity(supplierB);
+        if (inventoryA == null || inventoryB == null || supplierEntityA == null || supplierEntityB == null) {
+            context.fail("maintenance warehouse setup is missing a block entity");
+            return;
+        }
+
+        configureIronMaintenanceSupplier(context, supplierEntityA);
+        configureIronMaintenanceSupplier(context, supplierEntityB);
+
+        context.setBlock(providerA, LogisticsPipe.BLOCK.CHASSIS_LOGISTICS_PIPE_MK1);
+        context.setBlock(providerB, LogisticsPipe.BLOCK.CHASSIS_LOGISTICS_PIPE_MK1);
+        for (int x = 0; x <= 6; x++) {
+            context.setBlock(new BlockPos(x, 1, 3), LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        }
+        placeChargedPowerJunction(context, new BlockPos(3, 2, 3));
+        PipeBlockEntity providerEntityA = (PipeBlockEntity) context.getBlockEntity(providerA);
+        PipeBlockEntity providerEntityB = (PipeBlockEntity) context.getBlockEntity(providerB);
+        if (providerEntityA == null || providerEntityB == null) {
+            context.fail("maintenance warehouse setup is missing a provider after placement");
+            return;
+        }
+
+        inventoryB.setItem(0, new ItemStack(Items.IRON_INGOT, 64));
+        inventoryB.setItem(1, new ItemStack(Items.IRON_INGOT, 4));
+        new ChassisInventory(providerEntityA).setItem(0, new ItemStack(LogisticsPipe.ITEM.PROVIDER_MODULE));
+        new ChassisInventory(providerEntityB).setItem(0, new ItemStack(LogisticsPipe.ITEM.PROVIDER_MODULE));
+
+        context.runAfterDelay(110, () -> {
+            int inA = inventoryA.countItem(Items.IRON_INGOT);
+            int inB = inventoryB.countItem(Items.IRON_INGOT);
+            if (inA != 4 || inB != 64) {
+                context.fail("maintenance floor violated: warehouse A has " + inA
+                        + " iron (expected 4 surplus), warehouse B has " + inB
+                        + " iron (expected its 64-item floor)");
+                return;
+            }
+            context.succeed();
+        });
+    }
+
+    private static void configureIronMaintenanceSupplier(GameTestHelper context, PipeBlockEntity entity) {
+        if (!(entity.getBlockState().getBlock() instanceof PipeBlock pipeBlock) || pipeBlock.getPipe() == null) {
+            context.fail("supplier pipe is not a logistics pipe");
+            return;
+        }
+        com.logistics.pipe.modules.SupplierModule supplier =
+                pipeBlock.getPipe().getModule(com.logistics.pipe.modules.SupplierModule.class, entity);
+        if (supplier == null) {
+            context.fail("SupplierModule missing from supplier pipe");
+            return;
+        }
+        supplier.setSupplyConfig(entity.createContext(), 0, "minecraft:iron_ingot", 64);
+    }
+
     private record SplitReconciliationLayout(
             BlockPos sourceOne,
             BlockPos providerOne,
