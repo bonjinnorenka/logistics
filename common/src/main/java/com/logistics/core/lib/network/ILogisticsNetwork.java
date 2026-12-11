@@ -82,8 +82,19 @@ public interface ILogisticsNetwork {
     default void registerSupplierMaintenance(
             BlockPos supplier, BlockPos inventory, Map<IItemKey, Long> targets) {}
 
-    /** Remove all supplier maintenance targets owned by one supplier pipe. */
+    /** Replace the supplier maintenance targets owned by one supplier module instance. */
+    default void registerSupplierMaintenance(
+            BlockPos supplier, String moduleKey, BlockPos inventory, Map<IItemKey, Long> targets) {
+        registerSupplierMaintenance(supplier, inventory, targets);
+    }
+
+    /** Remove all supplier maintenance targets owned by supplier modules at one pipe position. */
     default void unregisterSupplierMaintenance(BlockPos supplier) {}
+
+    /** Remove the supplier maintenance targets owned by one supplier module instance. */
+    default void unregisterSupplierMaintenance(BlockPos supplier, String moduleKey) {
+        unregisterSupplierMaintenance(supplier);
+    }
 
     /**
      * Register supply whose physical stock and on-demand crafting capability are independent.

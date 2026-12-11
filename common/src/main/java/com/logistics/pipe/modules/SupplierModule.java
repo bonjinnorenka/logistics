@@ -176,7 +176,7 @@ public class SupplierModule implements MenuModule, TickingModule, RoutingModule 
 
         Direction supplierDir = getSupplierDirection(ctx);
         if (supplierDir == null) {
-            network.unregisterSupplierMaintenance(ctx.pos());
+            network.unregisterSupplierMaintenance(ctx.pos(), ctx.moduleStateKey(this));
             return;
         }
         BlockPos suppliedInventory = ctx.pos().relative(supplierDir);
@@ -246,7 +246,7 @@ public class SupplierModule implements MenuModule, TickingModule, RoutingModule 
         if (network == null) return;
         Direction direction = getSupplierDirection(ctx);
         if (direction == null) {
-            network.unregisterSupplierMaintenance(ctx.pos());
+            network.unregisterSupplierMaintenance(ctx.pos(), ctx.moduleStateKey(this));
             return;
         }
         publishMaintenanceTargets(ctx, network, ctx.pos().relative(direction), getSupplyConfigs(ctx));
@@ -260,7 +260,7 @@ public class SupplierModule implements MenuModule, TickingModule, RoutingModule 
     private void publishMaintenanceTargets(
             PipeContext ctx, ILogisticsNetwork network, BlockPos suppliedInventory, List<SupplyConfig> configs) {
         if (configs.isEmpty()) {
-            network.unregisterSupplierMaintenance(ctx.pos());
+            network.unregisterSupplierMaintenance(ctx.pos(), ctx.moduleStateKey(this));
             return;
         }
         Map<com.logistics.core.lib.storage.IItemKey, Long> targets = new HashMap<>();
@@ -274,9 +274,9 @@ public class SupplierModule implements MenuModule, TickingModule, RoutingModule 
             targets.merge(ItemStorageLookup.of(new ItemStack(item)), target, Math::max);
         }
         if (targets.isEmpty()) {
-            network.unregisterSupplierMaintenance(ctx.pos());
+            network.unregisterSupplierMaintenance(ctx.pos(), ctx.moduleStateKey(this));
         } else {
-            network.registerSupplierMaintenance(ctx.pos(), suppliedInventory, targets);
+            network.registerSupplierMaintenance(ctx.pos(), ctx.moduleStateKey(this), suppliedInventory, targets);
         }
     }
 
@@ -434,7 +434,7 @@ public class SupplierModule implements MenuModule, TickingModule, RoutingModule 
     public void onDetach(PipeContext ctx) {
         if (!ctx.world().isClientSide()) {
             ILogisticsNetwork network = NetworkRegistry.getNetwork(ctx.world(), ctx.pos());
-            if (network != null) network.unregisterSupplierMaintenance(ctx.pos());
+            if (network != null) network.unregisterSupplierMaintenance(ctx.pos(), ctx.moduleStateKey(this));
         }
     }
 

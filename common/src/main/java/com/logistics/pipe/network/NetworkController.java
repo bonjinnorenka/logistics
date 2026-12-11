@@ -133,12 +133,15 @@ public class NetworkController implements PlanningView {
     // Inventory topology independent of whether a provider currently has positive stock for an item.
     private final Map<BlockPos, Set<BlockPos>> providerInventoryCoverage = new HashMap<>();
     private final Set<BlockPos> providerBackedInventories = new HashSet<>();
+    // Gross per-inventory item scans, retained even when queue netting hides the aggregate supply entry.
+    private final Map<BlockPos, Set<MaintenanceKey>> providerInventoryItemScans = new HashMap<>();
 
     private record MaintenanceKey(BlockPos inventory, IItemKey item) {}
+    private record MaintenanceOwner(BlockPos supplier, String moduleKey) {}
 
-    // Supplier pipe → item targets at its single supplied inventory. Several suppliers targeting the
-    // same inventory are merged by maximum target, never summed.
-    private final Map<BlockPos, Map<MaintenanceKey, Long>> supplierMaintenanceTargets = new HashMap<>();
+    // Supplier module owner → item targets at its single supplied inventory. Several suppliers targeting
+    // the same inventory are merged by maximum target, never summed.
+    private final Map<MaintenanceOwner, Map<MaintenanceKey, Long>> supplierMaintenanceTargets = new HashMap<>();
     private final Map<MaintenanceKey, Long> maintenanceTargetCache = new HashMap<>();
 
     // Crafter buffer snapshots registered by CraftingModule each scan cycle
@@ -217,6 +220,7 @@ public class NetworkController implements PlanningView {
             int priority,
             Map<IItemKey, Set<BlockPos>> sourceInventories) {
         clearSupplyEntries(pos);
+        providerInventoryItemScans.remove(pos);
 
         // Add fresh entries, keeping the list in the priority-then-position base order
         for (Map.Entry<IItemKey, Long> entry : items.entrySet()) {
@@ -237,6 +241,16 @@ public class NetworkController implements PlanningView {
             int priority,
             Map<IItemKey, Map<BlockPos, Long>> sourceInventoryAmounts) {
         clearSupplyEntries(pos);
+        Set<MaintenanceKey> scanned = new HashSet<>();
+        for (Map.Entry<IItemKey, Map<BlockPos, Long>> itemSources : sourceInventoryAmounts.entrySet()) {
+            for (Map.Entry<BlockPos, Long> source : itemSources.getValue().entrySet()) {
+                if (source.getValue() != null && source.getValue() > 0) {
+                    scanned.add(new MaintenanceKey(source.getKey(), itemSources.getKey()));
+                }
+            }
+        }
+        if (scanned.isEmpty()) providerInventoryItemScans.remove(pos);
+        else providerInventoryItemScans.put(pos, Set.copyOf(scanned));
         for (Map.Entry<IItemKey, Long> entry : items.entrySet()) {
             if (entry.getValue() < 0) continue;
             addSupplyEntry(entry.getKey(), pos, entry.getValue(), priority,
@@ -292,23 +306,43 @@ public class NetworkController implements PlanningView {
     /** Replace all maintenance targets owned by one supplier pipe. */
     public void registerSupplierMaintenance(
             BlockPos supplier, BlockPos inventory, Map<IItemKey, Long> targets) {
-        supplierMaintenanceTargets.remove(supplier);
-        if (supplier != null && inventory != null && targets != null && !targets.isEmpty()) {
-            Map<MaintenanceKey, Long> owned = new HashMap<>();
+        registerSupplierMaintenance(supplier, "", inventory, targets);
+    }
+
+    /** Replace all maintenance targets owned by one supplier module instance. */
+    public void registerSupplierMaintenance(
+            BlockPos supplier, String moduleKey, BlockPos inventory, Map<IItemKey, Long> targets) {
+        if (supplier == null) return;
+        MaintenanceOwner owner = new MaintenanceOwner(supplier, moduleKey == null ? "" : moduleKey);
+        Map<MaintenanceKey, Long> owned = new HashMap<>();
+        if (inventory != null && targets != null) {
             for (Map.Entry<IItemKey, Long> target : targets.entrySet()) {
                 if (target.getKey() != null && target.getValue() != null && target.getValue() > 0) {
                     owned.put(new MaintenanceKey(inventory, target.getKey()), target.getValue());
                 }
             }
-            if (!owned.isEmpty()) supplierMaintenanceTargets.put(supplier, owned);
         }
-        rebuildMaintenanceTargetCache();
+        if (owned.isEmpty()) {
+            if (supplierMaintenanceTargets.remove(owner) != null) rebuildMaintenanceTargetCache();
+            return;
+        }
+        Map<MaintenanceKey, Long> previous = supplierMaintenanceTargets.put(owner, owned);
+        if (!owned.equals(previous)) rebuildMaintenanceTargetCache();
     }
 
-    /** Remove all maintenance targets owned by one supplier pipe. */
+    /** Remove all maintenance targets owned by supplier modules at one pipe position. */
     public void unregisterSupplierMaintenance(BlockPos supplier) {
-        supplierMaintenanceTargets.remove(supplier);
-        rebuildMaintenanceTargetCache();
+        if (supplier == null) return;
+        boolean removed = supplierMaintenanceTargets.keySet().removeIf(owner -> owner.supplier().equals(supplier));
+        if (removed) rebuildMaintenanceTargetCache();
+    }
+
+    /** Remove the maintenance targets owned by one supplier module instance. */
+    public void unregisterSupplierMaintenance(BlockPos supplier, String moduleKey) {
+        if (supplier == null) return;
+        if (supplierMaintenanceTargets.remove(new MaintenanceOwner(supplier, moduleKey == null ? "" : moduleKey)) != null) {
+            rebuildMaintenanceTargetCache();
+        }
     }
 
     private void rebuildMaintenanceTargetCache() {
@@ -328,6 +362,7 @@ public class NetworkController implements PlanningView {
     public void registerSupplyCapabilities(
             BlockPos pos, Map<IItemKey, SupplyCapability> items, int priority) {
         clearSupplyEntries(pos);
+        providerInventoryItemScans.remove(pos);
         for (Map.Entry<IItemKey, SupplyCapability> entry : items.entrySet()) {
             SupplyCapability capability = entry.getValue();
             if (capability.stock() > 0) {
@@ -368,6 +403,7 @@ public class NetworkController implements PlanningView {
             entries.removeIf(e -> e.pos.equals(pos));
         }
         supplyTable.entrySet().removeIf(e -> e.getValue().isEmpty());
+        providerInventoryItemScans.remove(pos);
         if (providerInventoryCoverage.remove(pos) != null) rebuildProviderBackedInventoryIndex();
     }
 
@@ -517,8 +553,8 @@ public class NetworkController implements PlanningView {
 
     /**
      * A supplier order is warehouse maintenance only while its target inventory is both configured
-     * for that item and exposed by a provider. A supplier pointed at an ordinary machine inventory
-     * remains consumption traffic even though it uses the same module type.
+     * for that item and exposed by a provider. A supplier target without that provider-backed
+     * inventory identity remains consumption traffic even though it uses the same module type.
      */
     private boolean isStockMaintenanceOrder(Order order) {
         return order.purpose() == OrderPurpose.SUPPLIER
@@ -623,12 +659,11 @@ public class NetworkController implements PlanningView {
      * scan entries cannot duplicate one physical surplus. Ordinary requester behavior is unchanged.
      */
     private boolean isCanonicalProviderForInventory(IItemKey item, SupplyEntry supply, BlockPos inventory) {
-        List<SupplyEntry> entries = supplyTable.get(item);
-        if (entries == null) return true;
-        for (SupplyEntry other : entries) {
-            if (other == supply) continue;
-            if (other.sourceInventoryAmounts.getOrDefault(inventory, 0L) <= 0) continue;
-            if (comparePositions(other.pos, supply.pos) < 0) return false;
+        MaintenanceKey scannedKey = new MaintenanceKey(inventory, item);
+        for (Map.Entry<BlockPos, Set<MaintenanceKey>> other : providerInventoryItemScans.entrySet()) {
+            if (other.getKey().equals(supply.pos)) continue;
+            if (!other.getValue().contains(scannedKey)) continue;
+            if (comparePositions(other.getKey(), supply.pos) < 0) return false;
         }
         return true;
     }
@@ -1872,7 +1907,7 @@ public class NetworkController implements PlanningView {
 
         for (var it = supplierMaintenanceTargets.entrySet().iterator(); it.hasNext(); ) {
             var entry = it.next();
-            if (!component.contains(entry.getKey())) continue;
+            if (!component.contains(entry.getKey().supplier())) continue;
             target.supplierMaintenanceTargets.put(entry.getKey(), entry.getValue());
             it.remove();
         }
@@ -1880,6 +1915,12 @@ public class NetworkController implements PlanningView {
             var entry = it.next();
             if (!component.contains(entry.getKey())) continue;
             target.providerInventoryCoverage.put(entry.getKey(), entry.getValue());
+            it.remove();
+        }
+        for (var it = providerInventoryItemScans.entrySet().iterator(); it.hasNext(); ) {
+            var entry = it.next();
+            if (!component.contains(entry.getKey())) continue;
+            target.providerInventoryItemScans.put(entry.getKey(), entry.getValue());
             it.remove();
         }
         rebuildMaintenanceTargetCache();
@@ -1959,6 +2000,8 @@ public class NetworkController implements PlanningView {
         // Merge maintenance topology metadata. Pipe positions are unique across the merged networks,
         // so ownership cannot collide; target entries already merge per inventory by maximum.
         providerInventoryCoverage.putAll(other.providerInventoryCoverage);
+        other.providerInventoryItemScans.forEach((pos, scanned) ->
+                providerInventoryItemScans.put(pos, Set.copyOf(scanned)));
         supplierMaintenanceTargets.putAll(other.supplierMaintenanceTargets);
         rebuildMaintenanceTargetCache();
         rebuildProviderBackedInventoryIndex();

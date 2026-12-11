@@ -122,6 +122,24 @@ class NetworkControllerMaintenanceTest extends MinecraftTestEnvironment {
     }
 
     @Test
+    void coInstalledSuppliersOnOnePipeDoNotReplaceEachOthersTargets() {
+        controller.registerProviderInventoryCoverage(PROVIDER_B, Set.of(INVENTORY_B));
+        controller.registerSupplierMaintenance(SUPPLIER_B, "supplier-a", INVENTORY_B, Map.of(iron(), 4096L));
+        controller.registerSupplierMaintenance(SUPPLIER_B, "supplier-b", INVENTORY_B, Map.of(iron(), 2048L));
+        controller.registerSupplyNetOfDispatchQueueWithInventoryAmounts(
+                PROVIDER_B, Map.of(iron(), 4200L), 1, Map.of(iron(), Map.of(INVENTORY_B, 4200L)));
+        controller.registerSupplierMaintenance(SUPPLIER_A, INVENTORY_A, Map.of(iron(), 4096L));
+        controller.registerProviderInventoryCoverage(PROVIDER_A, Set.of(INVENTORY_A));
+
+        supplierOrder(SUPPLIER_A, INVENTORY_A, 500);
+
+        NetworkController.DispatchCommand command = controller.nextDispatchable();
+        assertNotNull(command);
+        assertEquals(104, command.amount(),
+                "co-installed supplier modules merge by maximum target instead of overwriting each other");
+    }
+
+    @Test
     void surplusIsCalculatedPerInventoryBehindASharedProvider() {
         controller.registerProviderInventoryCoverage(PROVIDER_B, Set.of(INVENTORY_B, INVENTORY_C));
         controller.registerSupplierMaintenance(SUPPLIER_B, INVENTORY_B, Map.of(iron(), 4096L));
@@ -163,6 +181,24 @@ class NetworkControllerMaintenanceTest extends MinecraftTestEnvironment {
         long dispatched = first.amount() + (second == null ? 0 : second.amount());
         assertEquals(104, dispatched,
                 "two provider pipes scanning the same inventory must not duplicate its physical surplus");
+    }
+
+    @Test
+    void fullyQueueNettedCanonicalProviderDoesNotLetDuplicateResellTheSameSurplus() {
+        controller.registerProviderInventoryCoverage(PROVIDER_B, Set.of(INVENTORY_B));
+        controller.registerProviderInventoryCoverage(PROVIDER_B2, Set.of(INVENTORY_B));
+        controller.registerSupplierMaintenance(SUPPLIER_B, INVENTORY_B, Map.of(iron(), 4096L));
+        controller.registerSupplyNetOfDispatchQueueWithInventoryAmounts(
+                PROVIDER_B, Map.of(), 1, Map.of(iron(), Map.of(INVENTORY_B, 4200L)));
+        controller.registerSupplyNetOfDispatchQueueWithInventoryAmounts(
+                PROVIDER_B2, Map.of(iron(), 4200L), 1, Map.of(iron(), Map.of(INVENTORY_B, 4200L)));
+        controller.registerSupplierMaintenance(SUPPLIER_A, INVENTORY_A, Map.of(iron(), 4096L));
+        controller.registerProviderInventoryCoverage(PROVIDER_A, Set.of(INVENTORY_A));
+
+        supplierOrder(SUPPLIER_A, INVENTORY_A, 500);
+
+        assertNull(controller.nextDispatchable(),
+                "a fully queue-netted canonical scan still owns the shared inventory's committed surplus");
     }
 
     @Test
@@ -375,6 +411,25 @@ class NetworkControllerMaintenanceTest extends MinecraftTestEnvironment {
         NetworkController.DispatchCommand command = controller.nextDispatchable();
         assertNotNull(command);
         assertEquals(500, command.amount(), "a detached provider must not leave stale warehouse classification");
+    }
+
+    @Test
+    void fullMaintenanceOrderUsesOnlyVisibleSurplusForAllOrNothing() {
+        maintenanceWarehouse(PROVIDER_B, SUPPLIER_B, INVENTORY_B, 4096, 4160);
+        controller.registerSupplierMaintenance(SUPPLIER_A, INVENTORY_A, Map.of(iron(), 4096L));
+        controller.registerProviderInventoryCoverage(PROVIDER_A, Set.of(INVENTORY_A));
+
+        controller.placeOrder(iron(), 128, SUPPLIER_A, FulfillmentMode.FULL,
+                OrderPurpose.SUPPLIER, INVENTORY_A);
+
+        assertNull(controller.nextDispatchable(),
+                "FULL must not treat another warehouse's floor stock as available supply");
+
+        controller.registerSupplyNetOfDispatchQueueWithInventoryAmounts(
+                PROVIDER_B, Map.of(iron(), 4224L), 1, Map.of(iron(), Map.of(INVENTORY_B, 4224L)));
+        NetworkController.DispatchCommand command = controller.nextDispatchable();
+        assertNotNull(command);
+        assertEquals(128, command.amount(), "FULL dispatches once visible surplus covers the order");
     }
 
     @Test

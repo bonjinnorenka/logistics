@@ -787,11 +787,14 @@ public class ProviderModule implements MenuModule, TickingModule, DispatchableMo
         if (storage == null) return;
         inventoryPositions.add(targetPos);
 
-        Map<IItemKey, Long> before = new HashMap<>(keyAmounts);
-        scanStorage(ctx, storage, mode, keyToStack, keyAmounts);
-        for (Map.Entry<IItemKey, Long> entry : keyAmounts.entrySet()) {
-            long contributed = entry.getValue() - before.getOrDefault(entry.getKey(), 0L);
+        Map<IItemKey, ItemStack> localKeyToStack = new HashMap<>();
+        Map<IItemKey, Long> localAmounts = new HashMap<>();
+        scanStorage(ctx, storage, mode, localKeyToStack, localAmounts);
+        for (Map.Entry<IItemKey, Long> entry : localAmounts.entrySet()) {
+            long contributed = entry.getValue();
             if (contributed > 0) {
+                keyToStack.putIfAbsent(entry.getKey(), localKeyToStack.get(entry.getKey()));
+                keyAmounts.merge(entry.getKey(), contributed, Long::sum);
                 sourceInventoryAmounts.computeIfAbsent(entry.getKey(), key -> new HashMap<>())
                         .merge(targetPos, contributed, Long::sum);
             }

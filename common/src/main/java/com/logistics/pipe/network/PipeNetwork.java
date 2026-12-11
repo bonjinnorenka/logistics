@@ -233,8 +233,19 @@ public class PipeNetwork implements ILogisticsNetwork {
     }
 
     @Override
+    public void registerSupplierMaintenance(
+            BlockPos supplier, String moduleKey, BlockPos inventory, Map<IItemKey, Long> targets) {
+        controller.registerSupplierMaintenance(supplier, moduleKey, inventory, targets);
+    }
+
+    @Override
     public void unregisterSupplierMaintenance(BlockPos supplier) {
         controller.unregisterSupplierMaintenance(supplier);
+    }
+
+    @Override
+    public void unregisterSupplierMaintenance(BlockPos supplier, String moduleKey) {
+        controller.unregisterSupplierMaintenance(supplier, moduleKey);
     }
 
     @Override
