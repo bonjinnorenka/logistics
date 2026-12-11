@@ -259,7 +259,7 @@ public class SupplierModule implements MenuModule, TickingModule, RoutingModule 
      */
     private void publishMaintenanceTargets(
             PipeContext ctx, ILogisticsNetwork network, BlockPos suppliedInventory, List<SupplyConfig> configs) {
-        if (configs.isEmpty()) {
+        if (!maintainsStockActively() || configs.isEmpty()) {
             network.unregisterSupplierMaintenance(ctx.pos(), ctx.moduleStateKey(this));
             return;
         }
@@ -283,6 +283,11 @@ public class SupplierModule implements MenuModule, TickingModule, RoutingModule 
     /** Numeric supplier modes protect their configured target; INFINITE protects everything. */
     static long maintenanceTarget(SupplyMode mode, long configuredTarget) {
         return mode == SupplyMode.INFINITE ? Long.MAX_VALUE : configuredTarget;
+    }
+
+    /** Active suppliers create replenishment orders and therefore own maintenance floors. */
+    protected boolean maintainsStockActively() {
+        return true;
     }
 
     /**
