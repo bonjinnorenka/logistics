@@ -181,12 +181,14 @@ public class MinecraftWorldView implements IWorldView {
 
         ItemStack probeStack = item.toStack(1);
         if (probeStack.isEmpty()) return DestinationCapacity.unknown(null);
+        ItemStack terminalProbeStack = probeStack.copy();
+        terminalProbeStack.setCount(probeStack.getMaxStackSize());
 
         Direction terminalFace = null;
         NetworkDeliveryTerminal terminal = null;
         for (Direction direction : inventoryFaces) {
             if (level.getBlockEntity(requester.relative(direction)) instanceof NetworkDeliveryTerminal candidate
-                    && candidate.acceptsNetworkDelivery(requester, probeStack)) {
+                    && candidate.acceptsNetworkDelivery(requester, terminalProbeStack)) {
                 terminalFace = direction;
                 terminal = candidate;
                 break;
@@ -210,7 +212,7 @@ public class MinecraftWorldView implements IWorldView {
         if (storage != null) {
             insertable = storage.insert(item, Long.MAX_VALUE, true);
         } else if (terminal != null && requester.relative(terminalFace).equals(inventoryPos)) {
-            insertable = terminal.hasRoomForNetworkDelivery(requester, probeStack)
+            insertable = terminal.hasRoomForNetworkDelivery(requester, terminalProbeStack)
                     ? probeStack.getMaxStackSize() : 0;
         } else {
             insertable = 0;
