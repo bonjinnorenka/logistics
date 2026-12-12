@@ -1102,6 +1102,40 @@ public class PipeFlowGameTestBody {
         });
     }
 
+    /**
+     * Cargo misrouted into a dead-end pipe may reverse out through the only connected arm.
+     *
+     * <p>Layout (y=1): [chest] ← [junction_pipe] ← [leaf_pipe]. The item is injected into the
+     * leaf travelling east, away from the junction. Its only possible exit is back west, so this
+     * delivery can succeed only if dead-end routing permits that U-turn instead of dropping it.
+     */
+    public static void testDeadEndPipeCargoReversesOut(GameTestHelper context) {
+        BlockPos chestPos = new BlockPos(0, 1, 0);
+        BlockPos junctionPos = new BlockPos(1, 1, 0);
+        BlockPos leafPos = new BlockPos(2, 1, 0);
+
+        context.setBlock(chestPos, Blocks.CHEST);
+        context.setBlock(junctionPos, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        context.setBlock(leafPos, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+
+        PipeBlockEntity leaf = (PipeBlockEntity) context.getBlockEntity(leafPos);
+        if (leaf == null) {
+            context.fail("Leaf pipe should have a block entity");
+            return;
+        }
+
+        TravelingItem diamond = new TravelingItem(new ItemStack(Items.DIAMOND), Direction.EAST, 0.2f);
+        if (!leaf.forceAddItem(diamond, Direction.WEST)) {
+            context.fail("Leaf pipe should accept the injected diamond");
+            return;
+        }
+
+        context.runAfterDelay(35, () -> {
+            context.assertContainerContains(chestPos, Items.DIAMOND);
+            context.succeed();
+        });
+    }
+
     private static String describeItems(PipeBlockEntity pipe) {
         StringBuilder out = new StringBuilder("[");
         for (TravelingItem item : pipe.getTravelingItems()) {

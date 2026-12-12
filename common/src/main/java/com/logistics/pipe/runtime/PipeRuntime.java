@@ -681,16 +681,24 @@ public final class PipeRuntime {
             return validDirections;
         }
 
+        boolean oppositeConnected = false;
         for (Direction direction : Direction.values()) {
-            if (direction == oppositeDirection) {
-                continue;
-            }
-
             PipeConnection.Type type = pipeBlock.getConnectionType(world, pos, direction);
             // POWER connections (batteries) are rendered as arms but never carry items.
-            if (type != PipeConnection.Type.NONE && type != PipeConnection.Type.POWER) {
+            if (type == PipeConnection.Type.NONE || type == PipeConnection.Type.POWER) {
+                continue;
+            }
+            if (direction == oppositeDirection) {
+                oppositeConnected = true;
+            } else {
                 validDirections.add(direction);
             }
+        }
+
+        // A dead end has nowhere forward to go. Use the entry arm as the only exit candidate so
+        // misrouted cargo can return to the junction instead of being dropped at the pipe centre.
+        if (validDirections.isEmpty() && oppositeConnected) {
+            validDirections.add(oppositeDirection);
         }
 
         return validDirections;

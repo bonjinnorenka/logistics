@@ -198,4 +198,10 @@ public final class PipeFlowGameTestRegistration {
         PipeFlowGameTestBody.testInTransitCargoSurvivesRealChunkUnloadReload(context);
     }
 
+    /** Misrouted cargo in a dead-end pipe reverses out instead of being dropped. */
+    @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 60)
+    public static void testDeadEndPipeCargoReversesOut(GameTestHelper context) {
+        PipeFlowGameTestBody.testDeadEndPipeCargoReversesOut(context);
+    }
+
 }
