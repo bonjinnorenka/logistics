@@ -50,6 +50,14 @@ class PassiveSupplierModuleTest {
         assertThat(module.getMode(ctx)).isEqualTo(SupplierModule.SupplyMode.PARTIAL);
     }
 
+    // ==================== Maintenance ownership ====================
+
+    @Test
+    @DisplayName("passive-only interception does not own active maintenance targets")
+    void passiveSupplierDoesNotMaintainStockActively() {
+        assertThat(module.maintainsStockActively()).isFalse();
+    }
+
     // ==================== Tick counter ====================
 
     @Test

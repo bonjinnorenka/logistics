@@ -63,6 +63,12 @@ public final class NetworkIntegrationGameTestRegistration {
         NetworkIntegrationGameTestBody.testBasicSinkDeliveresToAdjacentChest(context);
     }
 
+    /** Two maintenance warehouses may transfer only surplus above the source floor. */
+    @GameTest(template = "empty", batch = "networkintegration", timeoutTicks = 220)
+    public static void testMaintenanceWarehousesTransferOnlySurplusAcrossSeparatePipes(GameTestHelper context) {
+        NetworkIntegrationGameTestBody.testMaintenanceWarehousesTransferOnlySurplusAcrossSeparatePipes(context);
+    }
+
     /** A reinserted provider module must not drain a queue whose requester and order are gone. */
     @GameTest(template = "empty", batch = "networkintegration", timeoutTicks = 60)
     public static void testReinsertedProviderDoesNotDrainOrphanedDispatchQueue(GameTestHelper context) {

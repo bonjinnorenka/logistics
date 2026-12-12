@@ -45,10 +45,13 @@ import net.minecraft.world.level.Level;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -319,10 +322,10 @@ public class ProviderModule implements MenuModule, TickingModule, DispatchableMo
             // Price the dispatch before committing to it: a simulated pass reports what a real
             // extraction would yield without touching the source, so an unpowered network stalls
             // with the items still in the machine instead of draining it a stack per cycle.
-            Extraction planned = extractFromNeighbors(ctx, item, toExtract, mode, true);
+            Extraction planned = extractFromNeighbors(ctx, item, toExtract, mode, true, head.deliveryId());
             if (planned.amount() > 0 && !ctx.consumeEnergy(RF_PER_ITEM * planned.amount())) break;
 
-            Extraction extraction = extractFromNeighbors(ctx, item, toExtract, mode, false);
+            Extraction extraction = extractFromNeighbors(ctx, item, toExtract, mode, false, head.deliveryId());
 
             if (extraction.amount() > 0) {
                 long extracted = extraction.amount();
@@ -401,13 +404,37 @@ public class ProviderModule implements MenuModule, TickingModule, DispatchableMo
      * complete the dispatch.
      */
     private Extraction extractFromNeighbors(
-            PipeContext ctx, IItemKey item, long toExtract, ProviderMode mode, boolean simulate) {
-        for (Direction direction : ctx.getInventoryConnections()) {
+            PipeContext ctx, IItemKey item, long toExtract, ProviderMode mode, boolean simulate,
+            @Nullable UUID deliveryId) {
+        ILogisticsNetwork network = deliveryId == null || ctx.world() == null
+                ? null
+                : NetworkRegistry.getNetwork(ctx.world(), ctx.pos());
+        boolean supplierOrder = network != null && deliveryId != null && network.isSupplierOrder(deliveryId);
+        boolean stockMaintenanceOrder = supplierOrder && network.isStockMaintenanceOrder(deliveryId);
+        BlockPos supplierDestination = supplierOrder ? network.getOrderDestinationInventory(deliveryId) : null;
+
+        List<Direction> inventoryFaces = ctx.getInventoryConnections();
+        if (stockMaintenanceOrder) {
+            inventoryFaces = new ArrayList<>(inventoryFaces);
+            inventoryFaces.sort(Comparator.comparing(direction ->
+                    network.isMaintenanceInventoryItem(ctx.pos().relative(direction), item)));
+        }
+
+        for (Direction direction : inventoryFaces) {
             BlockPos targetPos = ctx.pos().relative(direction);
             IItemStorage storage = ItemStorageLookup.find(ctx.world(), targetPos, direction.getOpposite());
             if (storage == null) continue;
 
-            long got = extractItems(storage, item, toExtract, mode, simulate);
+            long requested = toExtract;
+            if (supplierOrder && (stockMaintenanceOrder || targetPos.equals(supplierDestination))) {
+                long extractable = extractItems(storage, item, Long.MAX_VALUE, mode, true);
+                long physical = mode == ProviderMode.SUPPLY ? extractable : physicalAmount(storage, item);
+                requested = network.getMaintenanceExtractionLimit(
+                        deliveryId, targetPos, item, toExtract, extractable, physical);
+                if (requested <= 0) continue;
+            }
+
+            long got = extractItems(storage, item, requested, mode, simulate);
             if (got > 0) {
                 return new Extraction(got, direction, storage);
             }
@@ -629,13 +656,26 @@ public class ProviderModule implements MenuModule, TickingModule, DispatchableMo
     }
 
     @Override
+    public void onConnectionsChanged(PipeContext ctx, List<Direction> options) {
+        if (ctx.world().isClientSide()) return;
+        ILogisticsNetwork network = NetworkRegistry.getOrCreateNetwork(ctx.world(), ctx.pos());
+        if (network == null) return;
+        Set<BlockPos> inventoryPositions = new HashSet<>();
+        for (Direction direction : ctx.getInventoryConnections()) {
+            inventoryPositions.add(ctx.pos().relative(direction));
+        }
+        network.registerProviderInventoryCoverage(ctx.pos(), inventoryPositions);
+    }
+
+    @Override
     public void onDetach(PipeContext ctx) {
         if (ctx.world().isClientSide()) return;
         requeueUnextracted(ctx, loadQueue(ctx));
         ctx.moduleState(this).remove(DISPATCH_QUEUE);
         ctx.saveInt(this, TICKS_SINCE_SCAN, 0);
-        ILogisticsNetwork network = NetworkRegistry.getOrCreateNetwork(ctx.world(), ctx.pos());
+        ILogisticsNetwork network = NetworkRegistry.getNetwork(ctx.world(), ctx.pos());
         if (network != null) {
+            network.registerProviderInventoryCoverage(ctx.pos(), java.util.Set.of());
             network.registerSupplyNetOfDispatchQueue(ctx.pos(), new HashMap<>(), SUPPLY_PRIORITY);
         }
         ctx.markDirtyAndSync();
@@ -679,27 +719,41 @@ public class ProviderModule implements MenuModule, TickingModule, DispatchableMo
 
         List<Direction> inventoryFaces = ctx.getInventoryConnections();
         if (inventoryFaces.isEmpty()) {
+            network.registerProviderInventoryCoverage(ctx.pos(), Set.of());
             network.registerSupplyNetOfDispatchQueue(ctx.pos(), new HashMap<>(), SUPPLY_PRIORITY);
             return;
         }
 
         ProviderMode mode = getMode(ctx);
-        Map<ItemStack, Long> availableItems = aggregateInventoryItems(ctx, inventoryFaces, mode);
-        network.registerSupplyNetOfDispatchQueue(ctx.pos(), toKeyMap(availableItems), SUPPLY_PRIORITY);
+        InventoryScan scan = aggregateInventoryItems(ctx, inventoryFaces, mode);
+        network.registerProviderInventoryCoverage(ctx.pos(), scan.inventoryPositions());
+        network.registerSupplyNetOfDispatchQueueWithInventoryAmounts(
+                ctx.pos(), toKeyMap(scan.availableItems()), SUPPLY_PRIORITY,
+                scan.sourceInventoryAmounts(), scan.sourceInventoryPhysicalAmounts());
 
-        if (!availableItems.isEmpty() && NetDbg.isEnabled()) {
-            long totalItems = availableItems.values().stream().mapToLong(Long::longValue).sum();
+        if (!scan.availableItems().isEmpty() && NetDbg.isEnabled()) {
+            long totalItems = scan.availableItems().values().stream().mapToLong(Long::longValue).sum();
             NetDbg.out("[Provider @ {}] Mode {} - Updated supply: {} item types, {} total",
-                    ctx.pos(), mode, availableItems.size(), totalItems);
+                    ctx.pos(), mode, scan.availableItems().size(), totalItems);
         }
     }
 
-    private Map<ItemStack, Long> aggregateInventoryItems(PipeContext ctx, List<Direction> inventoryFaces, ProviderMode mode) {
+    private record InventoryScan(
+            Map<ItemStack, Long> availableItems,
+            Map<IItemKey, Map<BlockPos, Long>> sourceInventoryAmounts,
+            Map<IItemKey, Map<BlockPos, Long>> sourceInventoryPhysicalAmounts,
+            Set<BlockPos> inventoryPositions) {}
+
+    private InventoryScan aggregateInventoryItems(PipeContext ctx, List<Direction> inventoryFaces, ProviderMode mode) {
         Map<IItemKey, ItemStack> keyToStack = new HashMap<>();
         Map<IItemKey, Long> keyAmounts = new HashMap<>();
+        Map<IItemKey, Map<BlockPos, Long>> sourceInventoryAmounts = new HashMap<>();
+        Map<IItemKey, Map<BlockPos, Long>> sourceInventoryPhysicalAmounts = new HashMap<>();
+        Set<BlockPos> inventoryPositions = new HashSet<>();
 
         for (Direction direction : inventoryFaces) {
-            scanInventoryAtDirection(ctx, direction, mode, keyToStack, keyAmounts);
+            scanInventoryAtDirection(ctx, direction, mode, keyToStack, keyAmounts,
+                    sourceInventoryAmounts, sourceInventoryPhysicalAmounts, inventoryPositions);
         }
 
         // Subtract items already committed to queued dispatch entries so the supply table
@@ -730,17 +784,61 @@ public class ProviderModule implements MenuModule, TickingModule, DispatchableMo
         for (Map.Entry<IItemKey, Long> entry : keyAmounts.entrySet()) {
             result.put(keyToStack.get(entry.getKey()), entry.getValue());
         }
-        return result;
+        return new InventoryScan(result, sourceInventoryAmounts, sourceInventoryPhysicalAmounts, inventoryPositions);
     }
 
     private void scanInventoryAtDirection(
             PipeContext ctx, Direction direction, ProviderMode mode,
-            Map<IItemKey, ItemStack> keyToStack, Map<IItemKey, Long> keyAmounts) {
+            Map<IItemKey, ItemStack> keyToStack,
+            Map<IItemKey, Long> keyAmounts,
+            Map<IItemKey, Map<BlockPos, Long>> sourceInventoryAmounts,
+            Map<IItemKey, Map<BlockPos, Long>> sourceInventoryPhysicalAmounts,
+            Set<BlockPos> inventoryPositions) {
 
         BlockPos targetPos = ctx.pos().relative(direction);
         IItemStorage storage = ItemStorageLookup.find(ctx.world(), targetPos, direction.getOpposite());
         if (storage == null) return;
-        scanStorage(ctx, storage, mode, keyToStack, keyAmounts);
+        inventoryPositions.add(targetPos);
+
+        Map<IItemKey, ItemStack> localKeyToStack = new HashMap<>();
+        Map<IItemKey, Long> localAmounts = new HashMap<>();
+        scanStorage(ctx, storage, mode, localKeyToStack, localAmounts);
+        Map<IItemKey, Long> localPhysicalAmounts = mode == ProviderMode.SUPPLY
+                ? localAmounts
+                : scanPhysicalAmounts(storage);
+        for (Map.Entry<IItemKey, Long> entry : localAmounts.entrySet()) {
+            long contributed = entry.getValue();
+            if (contributed > 0) {
+                keyToStack.putIfAbsent(entry.getKey(), localKeyToStack.get(entry.getKey()));
+                keyAmounts.merge(entry.getKey(), contributed, Long::sum);
+                sourceInventoryAmounts.computeIfAbsent(entry.getKey(), key -> new HashMap<>())
+                        .merge(targetPos, contributed, Long::sum);
+            }
+        }
+        for (Map.Entry<IItemKey, Long> entry : localPhysicalAmounts.entrySet()) {
+            long physical = entry.getValue();
+            if (physical > 0) {
+                sourceInventoryPhysicalAmounts.computeIfAbsent(entry.getKey(), key -> new HashMap<>())
+                        .merge(targetPos, physical, Long::sum);
+            }
+        }
+    }
+
+    /** Total physical contents, including slots a provider extraction mode protects. */
+    private static Map<IItemKey, Long> scanPhysicalAmounts(IItemStorage storage) {
+        Map<IItemKey, Long> amounts = new HashMap<>();
+        for (IItemView view : storage.contents()) {
+            if (view.amount() > 0) amounts.merge(view.resource(), view.amount(), Long::sum);
+        }
+        return amounts;
+    }
+
+    private static long physicalAmount(IItemStorage storage, IItemKey item) {
+        long amount = 0;
+        for (IItemView view : storage.contents()) {
+            if (view.resource().equals(item)) amount += Math.max(0, view.amount());
+        }
+        return amount;
     }
 
     /** Advertise what {@code storage} offers under {@code mode}, merged into the running totals. */

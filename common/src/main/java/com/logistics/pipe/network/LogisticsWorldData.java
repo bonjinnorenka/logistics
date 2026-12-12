@@ -1,6 +1,7 @@
 package com.logistics.pipe.network;
 
 import com.logistics.core.lib.network.FulfillmentMode;
+import com.logistics.core.lib.network.OrderPurpose;
 import com.logistics.core.lib.resource.ResourceId;
 import com.logistics.core.lib.storage.IItemKey;
 import com.logistics.pipe.network.packet.RequesterOrderResultPacket;
@@ -18,6 +19,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.util.datafix.DataFixTypes;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.saveddata.SavedData;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -49,10 +51,19 @@ public class LogisticsWorldData extends SavedData {
             BlockPos requester,
             ResourceKey<Level> dimension,
             FulfillmentMode fulfillmentMode,
-            boolean committedIngredient) {
+            boolean committedIngredient,
+            OrderPurpose purpose,
+            @Nullable BlockPos destinationInventory) {
+
+        public ActiveOrder(UUID orderId, ItemStack item, long queued, long inTransit, BlockPos requester,
+                ResourceKey<Level> dimension, FulfillmentMode fulfillmentMode, boolean committedIngredient) {
+            this(orderId, item, queued, inTransit, requester, dimension, fulfillmentMode,
+                    committedIngredient, committedIngredient ? OrderPurpose.INGREDIENT : OrderPurpose.REQUEST, null);
+        }
+
         ActiveOrder copy() {
             return new ActiveOrder(orderId, item.copy(), queued, inTransit, requester, dimension,
-                    fulfillmentMode, committedIngredient);
+                    fulfillmentMode, committedIngredient, purpose, destinationInventory);
         }
     }
 
@@ -143,7 +154,9 @@ public class LogisticsWorldData extends SavedData {
                         new BlockPos(requesterArray[0], requesterArray[1], requesterArray[2]),
                         dimension,
                         mode,
-                        entry.getBoolean("committed_ingredient")));
+                        entry.getBoolean("committed_ingredient"),
+                        readOrderPurpose(entry, entry.getBoolean("committed_ingredient")),
+                        readPos(entry, "destination_inventory")));
                 }
             } catch (IllegalArgumentException ignored) {
                 // Skip corrupt entries rather than rejecting the world save.
@@ -189,6 +202,12 @@ public class LogisticsWorldData extends SavedData {
             entryTag.putString("dimension", order.dimension().location().toString());
             entryTag.putString("fulfillment_mode", order.fulfillmentMode().name());
             entryTag.putBoolean("committed_ingredient", order.committedIngredient());
+            entryTag.putString("order_purpose", order.purpose().name());
+            if (order.destinationInventory() != null) {
+                entryTag.putIntArray("destination_inventory", new int[] {
+                        order.destinationInventory().getX(), order.destinationInventory().getY(),
+                        order.destinationInventory().getZ()});
+            }
             active.add(entryTag);
         }
         tag.put("active_orders", active);
@@ -217,6 +236,22 @@ public class LogisticsWorldData extends SavedData {
 
     private static LogisticsWorldData get(Level level) {
         return level.getServer().overworld().getDataStorage().computeIfAbsent(FACTORY, NAME);
+    }
+
+    private static OrderPurpose readOrderPurpose(CompoundTag entry, boolean committedIngredient) {
+        OrderPurpose fallback = committedIngredient ? OrderPurpose.INGREDIENT : OrderPurpose.REQUEST;
+        try {
+            String encoded = entry.getString("order_purpose");
+            return encoded.isEmpty() ? fallback : OrderPurpose.valueOf(encoded);
+        } catch (IllegalArgumentException ignored) {
+            return fallback;
+        }
+    }
+
+    @Nullable
+    private static BlockPos readPos(CompoundTag entry, String key) {
+        int[] pos = entry.getIntArray(key);
+        return pos.length >= 3 ? new BlockPos(pos[0], pos[1], pos[2]) : null;
     }
 
     /** Record a terminal order id. Ids are unique, so repeating the same transition is idempotent. */
@@ -248,16 +283,25 @@ public class LogisticsWorldData extends SavedData {
     public static synchronized void upsertActiveOrder(Level level, UUID orderId, ItemStack item,
             long queued, long inTransit, BlockPos requester, FulfillmentMode fulfillmentMode,
             boolean committedIngredient) {
+        upsertActiveOrder(level, orderId, item, queued, inTransit, requester, fulfillmentMode,
+                committedIngredient, committedIngredient ? OrderPurpose.INGREDIENT : OrderPurpose.REQUEST, null);
+    }
+
+    /** Upsert one active logical order with its network-order purpose metadata. */
+    public static synchronized void upsertActiveOrder(Level level, UUID orderId, ItemStack item,
+            long queued, long inTransit, BlockPos requester, FulfillmentMode fulfillmentMode,
+            boolean committedIngredient, OrderPurpose purpose, @Nullable BlockPos destinationInventory) {
         if (level.isClientSide() || orderId == null || item == null || requester == null) return;
         if (queued <= 0 && inTransit <= 0) return;
         LogisticsWorldData data = get(level);
         ActiveOrder existing = data.activeOrders.get(orderId);
-        if (isUnchanged(existing, level, queued, inTransit, requester, fulfillmentMode, committedIngredient)
+        if (isUnchanged(existing, level, queued, inTransit, requester, fulfillmentMode,
+                committedIngredient, purpose, destinationInventory)
                 && ItemStack.isSameItemSameComponents(existing.item(), item)) {
             return;
         }
         upsertActiveOrderTemplate(level, orderId, item.copyWithCount(1), queued, inTransit, requester,
-                fulfillmentMode, committedIngredient);
+                fulfillmentMode, committedIngredient, purpose, destinationInventory);
     }
 
     /** Item-key variant used on the hot path; unchanged entries allocate no replacement ItemStack. */
@@ -270,33 +314,45 @@ public class LogisticsWorldData extends SavedData {
     public static synchronized void upsertActiveOrder(Level level, UUID orderId, IItemKey item,
             long queued, long inTransit, BlockPos requester, FulfillmentMode fulfillmentMode,
             boolean committedIngredient) {
+        upsertActiveOrder(level, orderId, item, queued, inTransit, requester, fulfillmentMode,
+                committedIngredient, committedIngredient ? OrderPurpose.INGREDIENT : OrderPurpose.REQUEST, null);
+    }
+
+    /** Item-key variant used on the hot path; unchanged entries allocate no replacement ItemStack. */
+    public static synchronized void upsertActiveOrder(Level level, UUID orderId, IItemKey item,
+            long queued, long inTransit, BlockPos requester, FulfillmentMode fulfillmentMode,
+            boolean committedIngredient, OrderPurpose purpose, @Nullable BlockPos destinationInventory) {
         if (level.isClientSide() || orderId == null || item == null || requester == null) return;
         if (queued <= 0 && inTransit <= 0) return;
         ActiveOrder existing = get(level).activeOrders.get(orderId);
-        if (isUnchanged(existing, level, queued, inTransit, requester, fulfillmentMode, committedIngredient)
+        if (isUnchanged(existing, level, queued, inTransit, requester, fulfillmentMode,
+                committedIngredient, purpose, destinationInventory)
                 && item.matches(existing.item())) {
             return;
         }
         upsertActiveOrderTemplate(level, orderId, item.toStack(1), queued, inTransit, requester,
-                fulfillmentMode, committedIngredient);
+                fulfillmentMode, committedIngredient, purpose, destinationInventory);
     }
 
     private static boolean isUnchanged(ActiveOrder existing, Level level, long queued, long inTransit,
-            BlockPos requester, FulfillmentMode fulfillmentMode, boolean committedIngredient) {
+            BlockPos requester, FulfillmentMode fulfillmentMode, boolean committedIngredient,
+            OrderPurpose purpose, @Nullable BlockPos destinationInventory) {
         return existing != null && existing.queued() == queued && existing.inTransit() == inTransit
                 && existing.requester().equals(requester) && existing.dimension().equals(level.dimension())
                 && existing.fulfillmentMode() == fulfillmentMode
-                && existing.committedIngredient() == committedIngredient;
+                && existing.committedIngredient() == committedIngredient
+                && existing.purpose() == purpose
+                && java.util.Objects.equals(existing.destinationInventory(), destinationInventory);
     }
 
     private static synchronized void upsertActiveOrderTemplate(Level level, UUID orderId, ItemStack template,
             long queued, long inTransit, BlockPos requester, FulfillmentMode fulfillmentMode,
-            boolean committedIngredient) {
+            boolean committedIngredient, OrderPurpose purpose, @Nullable BlockPos destinationInventory) {
         LogisticsWorldData data = get(level);
         data.activeOrders.remove(orderId);
         data.activeOrders.put(orderId, new ActiveOrder(
                 orderId, template, queued, inTransit, requester, level.dimension(), fulfillmentMode,
-                committedIngredient));
+                committedIngredient, purpose, destinationInventory));
         data.setDirty();
     }
 

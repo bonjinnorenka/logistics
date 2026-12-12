@@ -3,6 +3,7 @@ package com.logistics.core.lib.network;
 import com.logistics.core.lib.energy.IEnergyStorage;
 import com.logistics.core.lib.storage.IItemKey;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.level.material.Fluid;
 import org.jetbrains.annotations.Nullable;
@@ -47,6 +48,14 @@ public interface IWorldView {
      */
     default boolean sinkHasRoomFor(BlockPos pos, net.minecraft.world.item.ItemStack stack) {
         return true;
+    }
+
+    /**
+     * Simulated insertion capacity of one inventory face for {@code item}. The default is permissive
+     * for fake world views; world-backed implementations must return 0 for missing or unloaded storage.
+     */
+    default long insertableAmountAt(BlockPos inventoryPos, Direction face, IItemKey item) {
+        return Long.MAX_VALUE;
     }
 
     /**

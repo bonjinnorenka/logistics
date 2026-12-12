@@ -35,6 +35,12 @@ public class PassiveSupplierModule extends SupplierModule implements ItemAccepti
     }
     private static final int SYNC_INTERVAL = 20;
 
+    /** Passive interception does not create replenishment orders, so it must not reserve a floor. */
+    @Override
+    protected boolean maintainsStockActively() {
+        return false;
+    }
+
     /** No active requesting — passive only, but periodically re-syncs sink interests. */
     @Override
     public void onTick(PipeContext ctx) {

@@ -55,6 +55,23 @@ public class PipeNetwork implements ILogisticsNetwork {
     private long lastPoweredCheckTick = Long.MIN_VALUE;
     private boolean cachedPowered;
 
+    /** Probe the inventory face a local supplier pipe uses, falling back to the best face for legacy metadata. */
+    private static long maintenanceInsertableAmount(
+            IWorldView worldView, BlockPos requester, BlockPos inventory, IItemKey item) {
+        Direction pipeToInventory = Direction.fromDelta(
+                inventory.getX() - requester.getX(),
+                inventory.getY() - requester.getY(),
+                inventory.getZ() - requester.getZ());
+        if (pipeToInventory != null) {
+            return worldView.insertableAmountAt(inventory, pipeToInventory.getOpposite(), item);
+        }
+        long best = 0;
+        for (Direction face : Direction.values()) {
+            best = Math.max(best, worldView.insertableAmountAt(inventory, face, item));
+        }
+        return best;
+    }
+
     /**
      * Constructor with dependency injection.
      * @param id Network UUID
@@ -65,7 +82,8 @@ public class PipeNetwork implements ILogisticsNetwork {
         this.id = id;
         this.graph = graph;
         this.worldView = worldView;
-        this.controller = new NetworkController(graph::hopDistance);
+        this.controller = new NetworkController(graph::hopDistance,
+                (requester, inventory, item) -> maintenanceInsertableAmount(worldView, requester, inventory, item));
         this.fluidOrderBook = new FluidOrderBook(graph::hopDistance);
         this.jobCoordinator = new JobCoordinator(controller);
         this.sinkResolver = new SinkResolver(graph, worldView);
@@ -124,6 +142,7 @@ public class PipeNetwork implements ILogisticsNetwork {
     public void removePipe(BlockPos pos) {
         graph.removeNode(pos);
         controller.removeSupply(pos);
+        controller.unregisterSupplierMaintenance(pos);
         controller.cancelOrdersFor(pos);
         controller.unregisterProviderCheck(pos);
         controller.unregisterCrafterSnapshot(pos);
@@ -145,15 +164,19 @@ public class PipeNetwork implements ILogisticsNetwork {
                         order.inTransit(),
                         order.requester(),
                         order.fulfillmentMode(),
-                        order.committedIngredient()));
+                        order.committedIngredient(),
+                        order.purpose(),
+                        order.destinationInventory()));
     }
 
     /** Mirror the controller's active logical orders into world-scoped restart state. */
     private void syncActiveOrderLedger() {
         if (!(worldView instanceof MinecraftWorldView minecraftWorld)) return;
-        controller.forEachActiveOrder((orderId, item, queued, inTransit, requester, fulfillmentMode, committedIngredient) ->
+        controller.forEachActiveOrder((orderId, item, queued, inTransit, requester, fulfillmentMode,
+                committedIngredient, purpose, destinationInventory) ->
                 LogisticsWorldData.upsertActiveOrder(
-                        minecraftWorld.level(), orderId, item, queued, inTransit, requester, fulfillmentMode, committedIngredient));
+                        minecraftWorld.level(), orderId, item, queued, inTransit, requester, fulfillmentMode,
+                        committedIngredient, purpose, destinationInventory));
     }
 
     public boolean contains(BlockPos pos) {
@@ -198,6 +221,63 @@ public class PipeNetwork implements ILogisticsNetwork {
     }
 
     @Override
+    public void registerSupplyNetOfDispatchQueue(
+            BlockPos pos,
+            Map<IItemKey, Long> items,
+            int priority,
+            Map<IItemKey, Set<BlockPos>> sourceInventories) {
+        controller.registerSupplyNetOfDispatchQueue(pos, items, priority, sourceInventories);
+    }
+
+    @Override
+    public void registerSupplyNetOfDispatchQueueWithInventoryAmounts(
+            BlockPos pos,
+            Map<IItemKey, Long> items,
+            int priority,
+            Map<IItemKey, Map<BlockPos, Long>> sourceInventoryAmounts) {
+        controller.registerSupplyNetOfDispatchQueueWithInventoryAmounts(
+                pos, items, priority, sourceInventoryAmounts);
+    }
+
+    @Override
+    public void registerSupplyNetOfDispatchQueueWithInventoryAmounts(
+            BlockPos pos,
+            Map<IItemKey, Long> items,
+            int priority,
+            Map<IItemKey, Map<BlockPos, Long>> sourceInventoryAmounts,
+            Map<IItemKey, Map<BlockPos, Long>> sourceInventoryPhysicalAmounts) {
+        controller.registerSupplyNetOfDispatchQueueWithInventoryAmounts(
+                pos, items, priority, sourceInventoryAmounts, sourceInventoryPhysicalAmounts);
+    }
+
+    @Override
+    public void registerProviderInventoryCoverage(BlockPos pos, Set<BlockPos> inventoryPositions) {
+        controller.registerProviderInventoryCoverage(pos, inventoryPositions);
+    }
+
+    @Override
+    public void registerSupplierMaintenance(
+            BlockPos supplier, BlockPos inventory, Map<IItemKey, Long> targets) {
+        controller.registerSupplierMaintenance(supplier, inventory, targets);
+    }
+
+    @Override
+    public void registerSupplierMaintenance(
+            BlockPos supplier, String moduleKey, BlockPos inventory, Map<IItemKey, Long> targets) {
+        controller.registerSupplierMaintenance(supplier, moduleKey, inventory, targets);
+    }
+
+    @Override
+    public void unregisterSupplierMaintenance(BlockPos supplier) {
+        controller.unregisterSupplierMaintenance(supplier);
+    }
+
+    @Override
+    public void unregisterSupplierMaintenance(BlockPos supplier, String moduleKey) {
+        controller.unregisterSupplierMaintenance(supplier, moduleKey);
+    }
+
+    @Override
     public void registerSupplyCapabilities(
             BlockPos pos, Map<IItemKey, SupplyCapability> items, int priority) {
         controller.registerSupplyCapabilities(pos, items, priority);
@@ -223,6 +303,11 @@ public class PipeNetwork implements ILogisticsNetwork {
     }
 
     @Override
+    public long getAvailableAmountForSupplier(ItemStack stack, BlockPos destinationInventory) {
+        return controller.getAvailableAmountForSupplier(ItemStorageLookup.of(stack), destinationInventory);
+    }
+
+    @Override
     public Map<ItemStack, Long> getAllAvailableItems() {
         return controller.getAllAvailableItems();
     }
@@ -230,6 +315,18 @@ public class PipeNetwork implements ILogisticsNetwork {
     @Override
     public UUID placeOrder(IItemKey item, long amount, BlockPos requester, FulfillmentMode fulfillmentMode) {
         return controller.placeOrder(item, amount, requester, fulfillmentMode);
+    }
+
+    @Override
+    public UUID placeOrder(
+            IItemKey item,
+            long amount,
+            BlockPos requester,
+            FulfillmentMode fulfillmentMode,
+            OrderPurpose purpose,
+            @Nullable BlockPos destinationInventory) {
+        return controller.placeOrder(item, amount, requester, fulfillmentMode,
+                purpose, destinationInventory);
     }
 
     @Override
@@ -612,6 +709,39 @@ public class PipeNetwork implements ILogisticsNetwork {
     }
 
     @Override
+    public boolean isSupplierOrder(UUID orderId) {
+        return controller.isSupplierOrder(orderId);
+    }
+
+    @Override
+    @Nullable
+    public BlockPos getOrderDestinationInventory(UUID orderId) {
+        return controller.getOrderDestinationInventory(orderId);
+    }
+
+    @Override
+    public boolean isStockMaintenanceOrder(UUID orderId) {
+        return controller.isStockMaintenanceOrder(orderId);
+    }
+
+    @Override
+    public boolean isMaintenanceInventoryItem(BlockPos inventory, IItemKey item) {
+        return controller.isMaintenanceInventoryItem(inventory, item);
+    }
+
+    @Override
+    public long getMaintenanceExtractionLimit(
+            UUID orderId, BlockPos inventory, IItemKey item, long requested, long extractable) {
+        return controller.getMaintenanceExtractionLimit(orderId, inventory, item, requested, extractable);
+    }
+
+    @Override
+    public long getMaintenanceExtractionLimit(
+            UUID orderId, BlockPos inventory, IItemKey item, long requested, long extractable, long physical) {
+        return controller.getMaintenanceExtractionLimit(orderId, inventory, item, requested, extractable, physical);
+    }
+
+    @Override
     public long getInTransitAmount(UUID orderId) {
         return controller.getInTransitAmount(orderId);
     }
@@ -619,7 +749,13 @@ public class PipeNetwork implements ILogisticsNetwork {
     @Override
     public void restoreInTransitOrder(UUID orderId, IItemKey item, long amount, BlockPos requester,
             BlockPos provider, com.logistics.core.lib.network.FulfillmentMode fulfillmentMode) {
-        controller.restoreInTransitOrder(orderId, item, amount, requester, provider, fulfillmentMode);
+        LogisticsWorldData.ActiveOrder persisted = persistedOrder(orderId);
+        if (persisted != null) {
+            controller.restoreInTransitOrder(orderId, item, amount, requester, provider,
+                    fulfillmentMode, persisted.purpose(), persisted.destinationInventory());
+        } else {
+            controller.restoreInTransitOrder(orderId, item, amount, requester, provider, fulfillmentMode);
+        }
     }
 
     /** Add physically conserved restart cargo to restored in-flight accounting. */
@@ -633,7 +769,23 @@ public class PipeNetwork implements ILogisticsNetwork {
     public void restoreOrderState(UUID orderId, IItemKey item, long queuedAmount, long inTransitAmount,
             BlockPos requester, com.logistics.core.lib.network.FulfillmentMode fulfillmentMode) {
         if (isTerminalOrder(orderId)) return;
-        controller.restoreOrderState(orderId, item, queuedAmount, inTransitAmount, requester, fulfillmentMode);
+        LogisticsWorldData.ActiveOrder persisted = persistedOrder(orderId);
+        if (persisted != null) {
+            controller.restoreOrderState(orderId, item, queuedAmount, inTransitAmount, requester,
+                    fulfillmentMode, persisted.purpose(), persisted.destinationInventory());
+        } else {
+            controller.restoreOrderState(orderId, item, queuedAmount, inTransitAmount, requester, fulfillmentMode);
+        }
+    }
+
+    @Nullable
+    private LogisticsWorldData.ActiveOrder persistedOrder(UUID orderId) {
+        if (!(worldView instanceof MinecraftWorldView minecraftWorld)) return null;
+        for (LogisticsWorldData.ActiveOrder order
+                : LogisticsWorldData.activeOrderSnapshot(minecraftWorld.level())) {
+            if (order.orderId().equals(orderId)) return order;
+        }
+        return null;
     }
 
     private boolean isTerminalOrder(UUID orderId) {
