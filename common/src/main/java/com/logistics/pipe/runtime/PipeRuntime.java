@@ -12,6 +12,7 @@ import com.logistics.core.lib.network.ILogisticsNetwork;
 import com.logistics.core.lib.network.NetworkSinkHandler;
 import com.logistics.pipe.ItemPipe;
 import com.logistics.pipe.modules.NetworkRouterModule;
+import com.logistics.pipe.modules.VoidModule;
 import com.logistics.core.lib.pipe.PipeContext;
 import com.logistics.pipe.block.PipeBlock;
 import com.logistics.pipe.block.entity.PipeBlockEntity;
@@ -21,8 +22,12 @@ import com.logistics.core.lib.storage.ItemStorageLookup;
 import com.logistics.pipe.block.entity.PipeItemStorage;
 import com.logistics.pipe.network.NetworkRegistry;
 import com.logistics.pipe.network.PipeNetwork;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.level.Level;
@@ -309,7 +314,7 @@ public final class PipeRuntime {
      * empty REROUTE → DROP, empty SPLIT → DISCARD.
      */
     private static RoutePlan resolveRoutePlan(TickContext ctx, TravelingItem item) {
-        List<Direction> validDirections = getValidDirections(ctx.world(), ctx.pos(), ctx.state(), item.getDirection());
+        List<Direction> validDirections = getValidDirections(ctx.world(), ctx.pos(), ctx.state(), item);
         RoutePlan defaultPlan = PipeRoutingPlanner.defaultPlan(validDirections);
 
         if (!ctx.hasPipe()) {
@@ -464,14 +469,17 @@ public final class PipeRuntime {
         // Pipe-to-pipe: bypass the capability system entirely and hand off directly.
         // This preserves TravelingItem metadata (speed, delivery ID, destination).
         if (world.getBlockEntity(targetPos) instanceof PipeBlockEntity targetPipe) {
+            boolean ingressAccepted = targetPipe.canAcceptFrom(direction.getOpposite(), item.getStack());
             PipeItemStorage pipeStorage = targetPipe.getItemStorage(direction.getOpposite());
             long inserted = pipeStorage == null ? 0 : pipeStorage.insertTravelingItem(item);
             if (unacceptedCount(item, inserted) > 0) {
-                // Only the accepted portion continues in the target pipe. The source pipe has just
-                // vacated at least the remainder's capacity, so congestion must push the remainder
-                // back upstream as backpressure rather than turn it into a loose item.
                 item.getStack().shrink((int) inserted);
-                if (!returnRemainderToSourcePipe(ctx, item)) {
+                if (!ingressAccepted) {
+                    // Directional pipes never accept cargo back through their output. Routing normally
+                    // filters those arms beforehand; forced or stale in-flight cargo must not retry forever.
+                    notifyDropAndDrop(world, pos, item);
+                } else if (!returnRemainderToSourcePipe(ctx, item)) {
+                    // Congestion backpressure can retry because the source pipe has just vacated capacity.
                     notifyDropAndDrop(world, pos, item);
                 }
             }
@@ -688,28 +696,103 @@ public final class PipeRuntime {
     }
 
     private static List<Direction> getValidDirections(
-            Level world, BlockPos pos, BlockState state, Direction currentDirection) {
+            Level world, BlockPos pos, BlockState state, TravelingItem item) {
         List<Direction> validDirections = new ArrayList<>();
+        Direction currentDirection = item.getDirection();
         Direction oppositeDirection = currentDirection.getOpposite();
+        BlockPos destination = item.getDestination();
 
         if (!(state.getBlock() instanceof PipeBlock pipeBlock)) {
             return validDirections;
         }
 
+        boolean oppositeConnected = false;
         for (Direction direction : Direction.values()) {
-            if (direction == oppositeDirection) {
-                continue;
-            }
-
             PipeConnection.Type type = pipeBlock.getConnectionType(world, pos, direction);
             // POWER connections (batteries) are rendered as arms but never carry items.
-            if (type != PipeConnection.Type.NONE && type != PipeConnection.Type.POWER) {
+            if (type == PipeConnection.Type.NONE || type == PipeConnection.Type.POWER) {
+                continue;
+            }
+            if (direction == oppositeDirection) {
+                oppositeConnected = true;
+            } else if (neighborPipeAcceptsIngress(world, pos, direction, item)) {
                 validDirections.add(direction);
             }
         }
 
+        // A dead end has nowhere forward to go. Use the entry arm as the only exit candidate so
+        // misrouted cargo can return to the junction instead of being dropped at the pipe centre.
+        // Cargo already routed to this pipe must still terminate here: it has no forward arm that
+        // could deliver it to an inventory, and reversing it would strand committed orders forever.
+        if (validDirections.isEmpty()
+                && oppositeConnected
+                && (destination == null || !destination.equals(pos))
+                && neighborPipeAcceptsIngress(world, pos, oppositeDirection, item)
+                && canEscapeThroughNeighbor(world, pos, oppositeDirection, item)) {
+            validDirections.add(oppositeDirection);
+        }
+
         return validDirections;
     }
+
+    /** Directional pipe modules can refuse one side even though the physical pipe connection exists. */
+    private static boolean neighborPipeAcceptsIngress(
+            Level world, BlockPos pos, Direction direction, TravelingItem item) {
+        if (world.getBlockEntity(pos.relative(direction)) instanceof PipeBlockEntity targetPipe) {
+            return targetPipe.canAcceptFrom(direction.getOpposite(), item.getStack());
+        }
+        return true;
+    }
+
+    /**
+     * Whether reversing into {@code direction} can reach any endpoint other than the current pipe.
+     * The scan only runs after normal routing has no candidate, where blindly reversing into a
+     * dead branch would otherwise shuttle the packet back and forth forever.
+     */
+    private static boolean canEscapeThroughNeighbor(
+            Level world, BlockPos pos, Direction direction, TravelingItem item) {
+        Deque<EscapeState> pending = new ArrayDeque<>();
+        Set<EscapeState> visited = new HashSet<>();
+        pending.push(new EscapeState(pos.relative(direction), direction.getOpposite()));
+
+        while (!pending.isEmpty()) {
+            EscapeState state = pending.pop();
+            if (!visited.add(state)) continue;
+            BlockPos pipePos = state.pos();
+            if (!(world.getBlockEntity(pipePos) instanceof PipeBlockEntity pipeEntity)) {
+                // A connected non-pipe is an inventory-like endpoint; an unloaded pipe is not evidence
+                // that the branch terminates anywhere useful.
+                if (!(world.getBlockState(pipePos).getBlock() instanceof PipeBlock)) return true;
+                continue;
+            }
+            if (isVoidPipe(pipeEntity)) return true;
+            if (!(world.getBlockState(pipePos).getBlock() instanceof PipeBlock pipeBlock)) continue;
+
+            for (Direction exit : Direction.values()) {
+                if (exit == state.backDirection()) continue;
+                PipeConnection.Type type = pipeBlock.getConnectionType(world, pipePos, exit);
+                if (type == PipeConnection.Type.NONE || type == PipeConnection.Type.POWER) continue;
+
+                BlockPos targetPos = pipePos.relative(exit);
+                if (!(world.getBlockEntity(targetPos) instanceof PipeBlockEntity targetPipe)) {
+                    if (!(world.getBlockState(targetPos).getBlock() instanceof PipeBlock)) return true;
+                    continue;
+                }
+                if (!targetPipe.canAcceptFrom(exit.getOpposite(), item.getStack())) continue;
+                if (isVoidPipe(targetPipe)) return true;
+                pending.push(new EscapeState(targetPos, exit.getOpposite()));
+            }
+        }
+        return false;
+    }
+
+    private static boolean isVoidPipe(PipeBlockEntity pipeEntity) {
+        if (!(pipeEntity.getBlockState().getBlock() instanceof PipeBlock pipeBlock)) return false;
+        ItemPipe pipe = pipeBlock.getPipe();
+        return pipe != null && pipe.getModule(VoidModule.class, pipeEntity) != null;
+    }
+
+    private record EscapeState(BlockPos pos, Direction backDirection) {}
 
     private static List<Direction> getAllConnectedDirections(Level world, BlockPos pos, BlockState state) {
         List<Direction> connected = new ArrayList<>();

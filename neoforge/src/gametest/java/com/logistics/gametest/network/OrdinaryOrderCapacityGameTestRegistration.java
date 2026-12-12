@@ -16,4 +16,10 @@ public final class OrdinaryOrderCapacityGameTestRegistration {
     public static void testOrdinaryOrderStopsWhileFullAndResumesWhenCapacityReturns(GameTestHelper context) {
         OrdinaryOrderCapacityGameTestBody.testOrdinaryOrderStopsWhileFullAndResumesWhenCapacityReturns(context);
     }
+
+    /** Provider-return cargo misrouted into a dead end must reverse out and return without reshipping. */
+    @GameTest(template = "empty", batch = "ordinarycapacity", timeoutTicks = 500)
+    public static void testProviderReturnReversesOutOfDeadEndWithoutReshipping(GameTestHelper context) {
+        OrdinaryOrderCapacityGameTestBody.testProviderReturnReversesOutOfDeadEndWithoutReshipping(context);
+    }
 }

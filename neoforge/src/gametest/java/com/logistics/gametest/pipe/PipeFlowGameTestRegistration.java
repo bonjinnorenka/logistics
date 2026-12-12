@@ -198,4 +198,40 @@ public final class PipeFlowGameTestRegistration {
         PipeFlowGameTestBody.testInTransitCargoSurvivesRealChunkUnloadReload(context);
     }
 
+    /** Cargo ordered to a dead-end pipe terminates there instead of reversing away. */
+    @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 60)
+    public static void testDeadEndDestinationDropsOrderedCargo(GameTestHelper context) {
+        PipeFlowGameTestBody.testDeadEndDestinationDropsOrderedCargo(context);
+    }
+
+    /** Rejected dead-end U-turn cargo drops once instead of cycling forever. */
+    @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 60)
+    public static void testMergerOutputDeadEndDropsRejectedUTurn(GameTestHelper context) {
+        PipeFlowGameTestBody.testMergerOutputDeadEndDropsRejectedUTurn(context);
+    }
+
+    /** Cargo rejected at a merger output returns through a junction's alternate route. */
+    @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 60)
+    public static void testMergerOutputRejectionReroutesAtJunction(GameTestHelper context) {
+        PipeFlowGameTestBody.testMergerOutputRejectionReroutesAtJunction(context);
+    }
+
+    /** Rejected cargo in a two-pipe dead-end branch drops instead of shuttling. */
+    @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 60)
+    public static void testMergerOutputDeadEndBranchDoesNotShuttle(GameTestHelper context) {
+        PipeFlowGameTestBody.testMergerOutputDeadEndBranchDoesNotShuttle(context);
+    }
+
+    /** A void pipe is a valid terminal for cargo reversing out of a dead end. */
+    @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 60)
+    public static void testDeadEndReverseCanTerminateInVoidPipe(GameTestHelper context) {
+        PipeFlowGameTestBody.testDeadEndReverseCanTerminateInVoidPipe(context);
+    }
+
+    /** Misrouted cargo in a dead-end pipe reverses out instead of being dropped. */
+    @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 60)
+    public static void testDeadEndPipeCargoReversesOut(GameTestHelper context) {
+        PipeFlowGameTestBody.testDeadEndPipeCargoReversesOut(context);
+    }
+
 }

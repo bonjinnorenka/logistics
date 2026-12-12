@@ -191,9 +191,19 @@ public final class ModuleGameTestRegistration {
         ModuleGameTestBody.testEmptyHandUseOpensPipeMenus(context);
     }
 
+    @GameTest(template = "empty", batch = "module", timeoutTicks = 100)
+    public static void testHeldItemsOpenRequesterMenu(GameTestHelper context) {
+        ModuleGameTestBody.testHeldItemsOpenRequesterMenu(context);
+    }
+
     @GameTest(template = "empty", batch = "module", timeoutTicks = 60)
-    public static void testHeldBlockStillPlacesAgainstPipe(GameTestHelper context) {
-        ModuleGameTestBody.testHeldBlockStillPlacesAgainstPipe(context);
+    public static void testSneakUseWithHeldBlockStillPlaces(GameTestHelper context) {
+        ModuleGameTestBody.testSneakUseWithHeldBlockStillPlaces(context);
+    }
+
+    @GameTest(template = "empty", batch = "module", timeoutTicks = 60)
+    public static void testHeldBlockStillPlacesAgainstNonRequesterPipe(GameTestHelper context) {
+        ModuleGameTestBody.testHeldBlockStillPlacesAgainstNonRequesterPipe(context);
     }
 
     @GameTest(template = "empty", batch = "module", timeoutTicks = 80)
