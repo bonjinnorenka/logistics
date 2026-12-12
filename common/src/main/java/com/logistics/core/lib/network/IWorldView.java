@@ -59,6 +59,15 @@ public interface IWorldView {
     }
 
     /**
+     * Resolve the physical destination and live insertion capacity for an order routed to
+     * {@code requester}. The default is intentionally permissive for fake world views and for
+     * destination types that cannot be inspected safely.
+     */
+    default DestinationCapacity orderedDestinationCapacity(BlockPos requester, IItemKey item) {
+        return DestinationCapacity.unknown(null);
+    }
+
+    /**
      * Whether the pipe at {@code pos} is adjacent to a non-pipe fallback sink that accepts
      * {@code stack}. Used to rediscover endpoint-backed fallback sinks after a network object is
      * recreated before the endpoint has had its first periodic republish tick.

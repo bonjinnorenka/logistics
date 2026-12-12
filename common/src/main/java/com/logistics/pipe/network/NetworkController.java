@@ -83,7 +83,8 @@ public class NetworkController implements PlanningView {
      * Command returned by {@link #nextDispatchable()} describing what the network wants dispatched.
      */
     public record DispatchCommand(
-            UUID orderId, BlockPos provider, BlockPos requester, IItemKey item, long amount) {}
+            UUID orderId, BlockPos provider, BlockPos requester, IItemKey item, long amount,
+            BlockPos destinationKey) {}
 
     /**
      * Listener notified when an order is cancelled because its ingredient chain cannot be
@@ -102,12 +103,12 @@ public class NetworkController implements PlanningView {
     }
 
     /**
-     * Real-time insertion probe for a supplier-maintained inventory. Kept as an injected function so
-     * this controller remains loader-independent; the owning network supplies the world-backed probe.
+     * Real-time insertion probe for an order destination. Kept as an injected function so this
+     * controller remains loader-independent; the owning network supplies the world-backed probe.
      */
     @FunctionalInterface
     public interface DestinationCapacityProbe {
-        long insertableAmount(BlockPos requester, BlockPos inventory, IItemKey item);
+        DestinationCapacity probe(BlockPos requester, @Nullable BlockPos inventory, IItemKey item);
     }
 
     // Per-item supply entries, held in the priority-then-position base order below. The base order
@@ -126,8 +127,23 @@ public class NetworkController implements PlanningView {
     // Routed distance oracle used to break priority ties in favour of the nearer provider.
     private final HopDistance hopDistance;
 
-    // Live destination-room probe used only for provider-backed stock-maintenance orders.
+    // Live destination-room probe used to separate logical demand from physical deliverability.
     private final DestinationCapacityProbe destinationCapacityProbe;
+
+    private record DestinationProbeKey(BlockPos requester, @Nullable BlockPos inventory, IItemKey item) {}
+
+    // Destination state cannot change during one synchronous dispatch drain. Memoizing probes there
+    // prevents many blocked orders to one inventory from repeating the same storage simulation.
+    private final Map<DestinationProbeKey, DestinationCapacity> destinationProbeCache = new HashMap<>();
+
+    // A completely empty insertion result is stable until the destination block entity changes, but
+    // inventories expose no loader-independent change event. Re-poll those endpoints at a low rate;
+    // positive capacity is never cached across drains because overcommitting it would be unsafe.
+    private static final long ZERO_CAPACITY_PROBE_INTERVAL_TICKS = 10;
+    private static final long ZERO_CAPACITY_PROBE_PRUNE_INTERVAL_TICKS = 200;
+    private record ZeroDestinationProbe(long tick, DestinationCapacity capacity) {}
+    private final Map<DestinationProbeKey, ZeroDestinationProbe> zeroDestinationProbes = new HashMap<>();
+    private long dispatchDrainGameTime = -1;
 
     // Standing orders in insertion order (FIFO)
     private final Map<UUID, Order> orderQueue = new LinkedHashMap<>();
@@ -139,6 +155,12 @@ public class NetworkController implements PlanningView {
 
     // Dispatched orders that are physically traveling and can be retried if delivery fails.
     private final Map<UUID, Order> inTransitOrders = new HashMap<>();
+
+    // Physical inventory key resolved when each in-flight order was committed. Two requester pipes
+    // feeding the same inventory must share one capacity budget; unresolved destinations use the
+    // requester pipe position as a conservative identity.
+    private final Map<UUID, BlockPos> inTransitDestinationKeys = new HashMap<>();
+    private final Map<UUID, BlockPos> inTransitProviders = new HashMap<>();
 
     // How many items each requester has outstanding (ordered but not yet delivered)
     private final Map<BlockPos, Map<IItemKey, Long>> orderedForRequester = new HashMap<>();
@@ -207,7 +229,7 @@ public class NetworkController implements PlanningView {
      * @param hopDistance routed-distance oracle, normally the owning network's graph
      */
     public NetworkController(HopDistance hopDistance) {
-        this(hopDistance, (requester, inventory, item) -> Long.MAX_VALUE);
+        this(hopDistance, (requester, inventory, item) -> DestinationCapacity.unknown(inventory));
     }
 
     /**
@@ -543,6 +565,8 @@ public class NetworkController implements PlanningView {
             reservationManager.releaseByOrder(id);
         }
         Order inTransit = inTransitOrders.remove(id);
+        inTransitDestinationKeys.remove(id);
+        inTransitProviders.remove(id);
         if (inTransit != null) {
             decrementOrdered(inTransit.requester(), inTransit.item(), inTransit.amount());
             reservationManager.releaseByOrder(id);
@@ -578,6 +602,8 @@ public class NetworkController implements PlanningView {
                 deliveredForOrder.remove(e.getKey());
                 failedForOrder.remove(e.getKey());
                 interruptedForOrder.remove(e.getKey());
+                inTransitDestinationKeys.remove(e.getKey());
+                inTransitProviders.remove(e.getKey());
                 return true;
             }
             return false;
@@ -652,6 +678,12 @@ public class NetworkController implements PlanningView {
         Order order = inTransitOrders.get(orderId);
         if (order == null) order = orderQueue.get(orderId);
         return order == null ? null : order.destinationInventory();
+    }
+
+    /** Provider pipe that committed the live in-flight cargo, when known. */
+    @Nullable
+    public BlockPos getOrderProvider(UUID orderId) {
+        return inTransitProviders.get(orderId);
     }
 
     /** Whether a live order is warehouse stock maintenance. */
@@ -810,26 +842,75 @@ public class NetworkController implements PlanningView {
         return Math.min(requested, Math.min(extractable, surplus));
     }
 
-    /**
-     * Capacity a stock-maintenance order may still use at its destination. Already dispatched cargo
-     * is subtracted even before physical extraction finishes, so concurrent batches or replacement
-     * orders cannot all spend the same free inventory space. Counts are item-agnostic because chest
-     * slots are shared; this is conservative for partial-stack room but never overcommits it.
-     */
-    private long maintenanceDispatchCapacity(Order order) {
-        if (!isStockMaintenanceOrder(order)) return Long.MAX_VALUE;
-        BlockPos destination = order.destinationInventory();
-        if (destination == null) return Long.MAX_VALUE;
-        long raw = destinationCapacityProbe.insertableAmount(order.requester(), destination, order.item());
-        if (raw <= 0) return 0;
+    private record CapacityDecision(long amount, long probedAmount, BlockPos destinationKey) {}
 
+    private static BlockPos fallbackDestinationKey(Order order) {
+        return order.destinationInventory() != null ? order.destinationInventory() : order.requester();
+    }
+
+    private static BlockPos destinationKey(Order order, DestinationCapacity capacity) {
+        return capacity.inventory() != null ? capacity.inventory() : fallbackDestinationKey(order);
+    }
+
+    private BlockPos inTransitDestinationKey(UUID orderId, Order order) {
+        return inTransitDestinationKeys.getOrDefault(orderId, fallbackDestinationKey(order));
+    }
+
+    private boolean sharesDestination(Order order, BlockPos key, UUID inTransitId, Order inTransit) {
+        // The requester comparison is deliberate: module retargeting can move the physical face
+        // while already committed cargo is still routed to the same logical endpoint. The inventory
+        // comparison coordinates independent pipes that feed one shared inventory.
+        return order.requester().equals(inTransit.requester())
+                || key.equals(inTransitDestinationKey(inTransitId, inTransit));
+    }
+
+    private long committedInbound(Order order, BlockPos key) {
         long committed = 0;
-        for (Order inTransit : inTransitOrders.values()) {
-            if (destination.equals(inTransit.destinationInventory())) {
-                committed = saturatingAdd(committed, inTransit.amount());
+        for (Map.Entry<UUID, Order> entry : inTransitOrders.entrySet()) {
+            if (sharesDestination(order, key, entry.getKey(), entry.getValue())) {
+                committed = saturatingAdd(committed, entry.getValue().amount());
             }
         }
-        return Math.max(0, raw - committed);
+        return committed;
+    }
+
+    /**
+     * Capacity an order may still use at its physical destination. Already dispatched cargo is
+     * subtracted even before physical extraction finishes, so concurrent batches and replacement
+     * orders cannot all spend the same free inventory space. Counts are item-agnostic because
+     * inventory slots are shared; this is conservative for partial-stack room but never overcommits it.
+     */
+    private DestinationCapacity probeDestination(Order order) {
+        DestinationProbeKey key = new DestinationProbeKey(
+                order.requester(), order.destinationInventory(), order.item());
+        DestinationCapacity probed = draining ? destinationProbeCache.get(key) : null;
+        if (probed != null) return probed;
+
+        ZeroDestinationProbe zero = draining ? zeroDestinationProbes.get(key) : null;
+        if (zero != null && dispatchDrainGameTime >= 0
+                && dispatchDrainGameTime - zero.tick() < ZERO_CAPACITY_PROBE_INTERVAL_TICKS) {
+            return zero.capacity();
+        }
+
+        probed = destinationCapacityProbe.probe(key.requester(), key.inventory(), key.item());
+        if (probed == null) probed = DestinationCapacity.unknown(order.destinationInventory());
+        if (draining) {
+            destinationProbeCache.put(key, probed);
+            if (probed.insertableAmount() == 0 && dispatchDrainGameTime >= 0) {
+                zeroDestinationProbes.put(key, new ZeroDestinationProbe(dispatchDrainGameTime, probed));
+            } else {
+                zeroDestinationProbes.remove(key);
+            }
+        }
+        return probed;
+    }
+
+    private CapacityDecision destinationDispatchCapacity(Order order) {
+        DestinationCapacity probed = probeDestination(order);
+        BlockPos key = destinationKey(order, probed);
+        long raw = probed.insertableAmount();
+        if (raw <= 0) return new CapacityDecision(0, 0, key);
+        return new CapacityDecision(Math.max(0, raw - committedInbound(order, key)), raw, key);
     }
 
     // ===== Dispatch =====
@@ -854,12 +935,37 @@ public class NetworkController implements PlanningView {
      * executed. Must be paired with {@link #endDispatchDrain()} in a {@code finally}.
      */
     public void beginDispatchDrain() {
+        beginDispatchDrain(-1);
+    }
+
+    /** Open a drain with the network tick used to rate-limit still-empty destination probes. */
+    public void beginDispatchDrain(long gameTime) {
         draining = true;
+        dispatchDrainGameTime = gameTime;
+        destinationProbeCache.clear();
+        if (gameTime >= 0 && gameTime % ZERO_CAPACITY_PROBE_PRUNE_INTERVAL_TICKS == 0) {
+            pruneInactiveZeroCapacityProbes();
+        }
+    }
+
+    /** Drop rate-limit entries for destinations no active order can still ask about. */
+    private void pruneInactiveZeroCapacityProbes() {
+        if (zeroDestinationProbes.isEmpty()) return;
+        Set<DestinationProbeKey> active = new HashSet<>();
+        for (Order order : orderQueue.values()) {
+            active.add(new DestinationProbeKey(order.requester(), order.destinationInventory(), order.item()));
+        }
+        for (Order order : inTransitOrders.values()) {
+            active.add(new DestinationProbeKey(order.requester(), order.destinationInventory(), order.item()));
+        }
+        zeroDestinationProbes.keySet().removeIf(key -> !active.contains(key));
     }
 
     /** Close the dispatch drain opened by {@link #beginDispatchDrain()}. */
     public void endDispatchDrain() {
         draining = false;
+        dispatchDrainGameTime = -1;
+        destinationProbeCache.clear();
     }
 
     /**
@@ -897,20 +1003,54 @@ public class NetworkController implements PlanningView {
     @Nullable
     private DispatchCommand tryDispatch(
             Iterator<Map.Entry<UUID, Order>> orderIt, Order order, List<SupplyEntry> entries) {
-        long destinationCapacity = maintenanceDispatchCapacity(order);
-        if (destinationCapacity <= 0) return null;
-        if (order.fulfillmentMode() == FulfillmentMode.FULL && destinationCapacity < order.amount()) return null;
-        long dispatchAmount = Math.min(order.amount(), destinationCapacity);
+        CapacityDecision destinationCapacity = destinationDispatchCapacity(order);
+        if (destinationCapacity.amount() <= 0) return null;
+        // For stock maintenance, FULL retains the PR #16 invariant that a warehouse batch waits
+        // for simultaneous room. Ordinary FULL describes supply fulfillment, not physical storage
+        // atomicity: large orders must be allowed to arrive in destination-sized slices.
+        if (isStockMaintenanceOrder(order)
+                && order.fulfillmentMode() == FulfillmentMode.FULL
+                && destinationCapacity.amount() < order.amount()) return null;
+        long dispatchAmount = Math.min(order.amount(), destinationCapacity.amount());
+
+        // A capacity-constrained order is a stream of destination-sized slices, not one atomic
+        // batch. Share each slice across the physical providers so one rate-limited extraction
+        // queue does not serialize the whole stream while the other providers sit idle.
+        boolean capacityConstrained = destinationCapacity.amount() < order.amount();
+        long physicalProviders = entries.stream().filter(e -> e.available > 0).count();
+        long providerSlice = capacityConstrained && physicalProviders > 1
+                ? Math.max(1, (destinationCapacity.probedAmount() + physicalProviders - 1) / physicalProviders)
+                : dispatchAmount;
+        List<SupplyEntry> ordered = new ArrayList<>(orderedFor(order, entries));
+        Map<BlockPos, Long> committedByProvider = capacityConstrained
+                ? reservationManager.activeAmountsByProviderForOrder(order.id())
+                : Map.of();
+        if (capacityConstrained) {
+            // Stable sort: equal backlogs retain the established priority/distance order, while
+            // refills go to the provider with the least stock already committed to this order.
+            ordered.sort(Comparator.comparingLong(
+                    supply -> committedByProvider.getOrDefault(supply.pos, 0L)));
+        }
+        Set<BlockPos> alreadyCommitted = committedByProvider.keySet();
 
         // Walk every entry rather than committing to the first: a provider that is deferred this
         // tick, or whose stock is entirely reserved by earlier orders, must not hide the ones
-        // behind it — including the crafter, which always sorts last.
-        for (SupplyEntry supply : orderedFor(order, entries)) {
-            if (deferredProviders.contains(supply.pos)) continue;
+        // behind it — including the crafter, which always sorts last. During capacity slicing the
+        // first pass prefers providers not already committed to this order; the fallback pass keeps
+        // the established nearest-provider semantics when there is no alternative.
+        for (boolean preferUncommitted : capacityConstrained ? new boolean[] {true, false} : new boolean[] {false}) {
+            for (SupplyEntry supply : ordered) {
+                if (deferredProviders.contains(supply.pos)) continue;
+                if (preferUncommitted && alreadyCommitted.contains(supply.pos)
+                        && ordered.stream().anyMatch(candidate -> !alreadyCommitted.contains(candidate.pos))) {
+                    continue;
+                }
 
-            DispatchCommand cmd = tryDispatchFrom(orderIt, order, entries, supply, dispatchAmount);
-            if (cmd != null) return cmd;
-            if (!orderQueue.containsKey(order.id())) return null; // cancelled for missing ingredients
+                DispatchCommand cmd = tryDispatchFrom(
+                        orderIt, order, entries, supply, Math.min(dispatchAmount, providerSlice), destinationCapacity.destinationKey());
+                if (cmd != null) return cmd;
+                if (!orderQueue.containsKey(order.id())) return null; // cancelled for missing ingredients
+            }
         }
         return null;
     }
@@ -959,7 +1099,7 @@ public class NetworkController implements PlanningView {
     @Nullable
     private DispatchCommand tryDispatchFrom(
             Iterator<Map.Entry<UUID, Order>> orderIt, Order order, List<SupplyEntry> entries,
-            SupplyEntry supply, long dispatchAmount) {
+            SupplyEntry supply, long dispatchAmount, BlockPos destinationKey) {
         if (supply.available == 0) {
             // On-demand supply: validate this specific provider before committing the order to it.
             // Different crafters can expose the same output through different recipes; the globally
@@ -974,7 +1114,11 @@ public class NetworkController implements PlanningView {
             // orders already committed by earlier partial craft dispatches. Without those claims a
             // second crafter can be assigned output whose shared ingredients were already ordered.
             Map<IItemKey, Long> dispatchClaims = claimsForDispatch(order);
-            Probe probe = probeProvider(check, order.item(), dispatchAmount, dispatchClaims, Set.of());
+            // FULL is supply-side atomicity even when physical delivery is intentionally sliced by
+            // destination capacity; validate the whole logical order before committing its first slice.
+            long validationAmount = order.fulfillmentMode() == FulfillmentMode.FULL
+                    ? order.amount() : dispatchAmount;
+            Probe probe = probeProvider(check, order.item(), validationAmount, dispatchClaims, Set.of());
             if (!probe.missing().isEmpty()) {
                 List<IItemKey> orderMissing = getMissingIngredientsForOrder(order);
                 if (!orderMissing.isEmpty()
@@ -982,11 +1126,12 @@ public class NetworkController implements PlanningView {
                     cancelAndNotify(orderIt, order, orderMissing);
                     return null;
                 }
-                dispatchAmount = maxProviderAmount(check, order.item(), dispatchAmount, dispatchClaims, Set.of());
+                dispatchAmount = Math.min(dispatchAmount,
+                        maxProviderAmount(check, order.item(), validationAmount, dispatchClaims, Set.of()));
                 if (dispatchAmount <= 0) return null; // another dynamic provider may cover the first slice
             }
             return new DispatchCommand(
-                    order.id(), supply.pos, order.requester(), order.item(), dispatchAmount);
+                    order.id(), supply.pos, order.requester(), order.item(), dispatchAmount, destinationKey);
         }
 
         // Real stock: compute effective availability (raw minus active reservations), then apply
@@ -1006,7 +1151,7 @@ public class NetworkController implements PlanningView {
                 if (entries.isEmpty()) supplyTable.remove(order.item());
             }
             return new DispatchCommand(
-                    order.id(), supply.pos, order.requester(), order.item(), dispatchAmount);
+                    order.id(), supply.pos, order.requester(), order.item(), dispatchAmount, destinationKey);
         }
 
         // Partial fill from real stock — pre-check only when a crafter also covers this item
@@ -1039,7 +1184,7 @@ public class NetworkController implements PlanningView {
             if (entries.isEmpty()) supplyTable.remove(order.item());
         }
         return new DispatchCommand(
-                order.id(), supply.pos, order.requester(), order.item(), partialAmount);
+                order.id(), supply.pos, order.requester(), order.item(), partialAmount, destinationKey);
     }
 
     /**
@@ -1050,12 +1195,26 @@ public class NetworkController implements PlanningView {
      * @param shipped actual amount dispatched (≤ order amount)
      */
     public void recordDispatched(UUID orderId, long shipped) {
+        recordDispatched(orderId, shipped, null);
+    }
+
+    /**
+     * Record a dispatch using the physical destination key resolved when the command was created.
+     * The key is accounting metadata only; it never changes the packet's routing destination.
+     */
+    public void recordDispatched(UUID orderId, long shipped, @Nullable BlockPos destinationKey) {
+        recordDispatched(orderId, shipped, null, destinationKey);
+    }
+
+    /** Production dispatch recording additionally carries the provider pipe for safe return routing. */
+    public void recordDispatched(UUID orderId, long shipped, @Nullable BlockPos provider,
+            @Nullable BlockPos destinationKey) {
         if (shipped <= 0) return;
         Order order = orderQueue.get(orderId);
         if (order == null) return;
         NetDbg.out("Recorded dispatch: {} | {} items shipped", orderId.toString().substring(0, 8), shipped);
         reservationManager.transitionByOrder(orderId, AllocationState.IN_TRANSIT);
-        settleFromQueue(order, shipped);
+        settleFromQueue(order, shipped, provider, destinationKey);
     }
 
     /**
@@ -1069,7 +1228,16 @@ public class NetworkController implements PlanningView {
      * still owed the items either way, they are merely in flight now rather than pending.
      */
     private void settleFromQueue(Order order, long amount) {
-        trackInTransit(order, amount);
+        settleFromQueue(order, amount, null, null);
+    }
+
+    private void settleFromQueue(Order order, long amount, @Nullable BlockPos destinationKey) {
+        settleFromQueue(order, amount, null, destinationKey);
+    }
+
+    private void settleFromQueue(Order order, long amount, @Nullable BlockPos provider,
+            @Nullable BlockPos destinationKey) {
+        trackInTransit(order, amount, provider, destinationKey);
         if (amount >= order.amount()) {
             orderQueue.remove(order.id());
         } else {
@@ -1108,16 +1276,23 @@ public class NetworkController implements PlanningView {
 
         Comparator<BlockPos> preference = RoutingPreference.among(strandedAt, hopDistance);
         Order best = null;
+        CapacityDecision bestCapacity = null;
         for (Order order : orderQueue.values()) {
             if (!order.item().equals(item) || !routable.test(order.requester())) continue;
-            if (best == null || preference.compare(order.requester(), best.requester()) < 0) best = order;
+            CapacityDecision capacity = destinationDispatchCapacity(order);
+            long needed = Math.min(amount, order.amount());
+            if (capacity.amount() < needed) continue;
+            if (best == null || preference.compare(order.requester(), best.requester()) < 0) {
+                best = order;
+                bestCapacity = capacity;
+            }
         }
         if (best == null) return null;
 
         long claimed = Math.min(amount, best.amount());
         NetDbg.out("Stray {}x {} at {} claimed by order {} → {}", claimed, item.toStack(1).getItem(),
                 strandedAt, best.id().toString().substring(0, 8), best.requester());
-        settleFromQueue(best, claimed);
+        settleFromQueue(best, claimed, bestCapacity.destinationKey());
         return new StrayClaim(best.requester(), best.id());
     }
 
@@ -1579,6 +1754,7 @@ public class NetworkController implements PlanningView {
         restoreOrderState(orderId, item, 0, amount, requester,
                 fulfillmentMode, purpose, destinationInventory);
         if (!inTransitOrders.containsKey(orderId)) return;
+        inTransitProviders.put(orderId, provider);
         ReservationId reservation = reservationManager.reserve(
                 orderId, provider, requester, item, amount, true);
         reservationManager.transition(reservation, AllocationState.IN_TRANSIT);
@@ -1608,8 +1784,10 @@ public class NetworkController implements PlanningView {
                     fulfillmentMode, purpose, destinationInventory));
         }
         if (inTransitAmount > 0) {
-            inTransitOrders.put(orderId, new Order(orderId, item, inTransitAmount, requester,
-                    fulfillmentMode, purpose, destinationInventory));
+            Order restored = new Order(orderId, item, inTransitAmount, requester,
+                    fulfillmentMode, purpose, destinationInventory);
+            inTransitOrders.put(orderId, restored);
+            inTransitDestinationKeys.put(orderId, destinationKey(restored, probeDestination(restored)));
         }
         originalOrderAmounts.putIfAbsent(orderId, queuedAmount + inTransitAmount);
         terminalItems.putIfAbsent(orderId, item);
@@ -2018,6 +2196,8 @@ public class NetworkController implements PlanningView {
             transferKey(orderUpdatedAt, target.orderUpdatedAt, orderId);
             transferKey(terminalItems, target.terminalItems, orderId);
             transferKey(terminalRequesters, target.terminalRequesters, orderId);
+            transferKey(inTransitDestinationKeys, target.inTransitDestinationKeys, orderId);
+            transferKey(inTransitProviders, target.inTransitProviders, orderId);
             if (ledgerRestoredOrders.remove(orderId)) {
                 target.ledgerRestoredOrders.add(orderId);
             }
@@ -2088,6 +2268,13 @@ public class NetworkController implements PlanningView {
         // Merge in-transit orders (preserve local entries on UUID collision)
         for (Map.Entry<UUID, Order> entry : other.inTransitOrders.entrySet()) {
             inTransitOrders.putIfAbsent(entry.getKey(), entry.getValue());
+        }
+
+        for (Map.Entry<UUID, BlockPos> entry : other.inTransitDestinationKeys.entrySet()) {
+            inTransitDestinationKeys.putIfAbsent(entry.getKey(), entry.getValue());
+        }
+        for (Map.Entry<UUID, BlockPos> entry : other.inTransitProviders.entrySet()) {
+            inTransitProviders.putIfAbsent(entry.getKey(), entry.getValue());
         }
 
         // Merge orderedForRequester
@@ -2205,12 +2392,16 @@ public class NetworkController implements PlanningView {
                 order.purpose(), order.destinationInventory());
     }
 
-    private void trackInTransit(Order order, long shipped) {
+    private void trackInTransit(Order order, long shipped, @Nullable BlockPos provider,
+            @Nullable BlockPos destinationKey) {
         if (shipped <= 0) return;
         inTransitOrders.merge(
                 order.id(),
                 copyWithAmount(order, shipped),
                 (existing, added) -> copyWithAmount(existing, existing.amount() + added.amount()));
+        inTransitDestinationKeys.put(
+                order.id(), destinationKey != null ? destinationKey : fallbackDestinationKey(order));
+        if (provider != null) inTransitProviders.put(order.id(), provider);
     }
 
     @Nullable
@@ -2220,6 +2411,8 @@ public class NetworkController implements PlanningView {
 
         if (amount >= tracked.amount()) {
             inTransitOrders.remove(orderId);
+            inTransitDestinationKeys.remove(orderId);
+            inTransitProviders.remove(orderId);
             return tracked;
         }
 

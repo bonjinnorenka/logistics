@@ -3,7 +3,6 @@ package com.logistics.pipe.modules;
 import com.logistics.LogisticsConfigHost;
 import com.logistics.LogisticsPipe;
 
-import com.logistics.core.lib.pipe.RoutingModule;
 
 import com.logistics.LogisticsPipe;
 import com.logistics.pipe.network.NetDbg;
@@ -52,7 +51,7 @@ import java.util.UUID;
  * <p>V1 scope: up to 9 inputs (MAX_INPUTS), up to 1 output (MAX_OUTPUTS), fixed items only (no tags).
  * Multiple concurrent orders are queued and processed in FIFO order.
  */
-public class ProcessModule implements MenuModule, TickingModule, RoutingModule, DispatchableModule {
+public class ProcessModule implements MenuModule, TickingModule, OrderRoutingModule, DispatchableModule {
     // NBT keys — process config (public for screen handler access)
     public static final String KEY_INPUTS = "inputs";
     public static final String KEY_OUTPUTS = "outputs";

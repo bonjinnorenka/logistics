@@ -700,8 +700,8 @@ public final class RemoteGatewayV2GameTestBody {
     }
 
     /**
-     * A09/A10: remote cargo refused by a full requester inventory is held for a safe retry rather
-     * than echoed to the centre, dropped as a loose entity, or duplicated through a replacement order.
+     * A09/A10: a full remote destination applies backpressure before shipment, then the logical
+     * remote order resumes automatically once the requester inventory has room.
      */
     public static void testRemoteCargoRefusedByFullDestinationIsRetriedWithoutLoss(GameTestHelper context) {
         placeCorePair(context);
@@ -716,12 +716,17 @@ public final class RemoteGatewayV2GameTestBody {
                 .setRequestConfig(pipeContext(context, EDGE_CONSUMER_PIPE), 0, "minecraft:diamond", 64));
 
         context.runAfterDelay(4, () -> linkAndStock(context, Items.DIAMOND, 64, () ->
-                poll(context, new int[]{0}, () -> count(context, CENTRAL_CHEST, Items.DIAMOND) == 0, () ->
-                        context.runAfterDelay(80, () -> {
-                            // The first attempt must have failed against the still-full chest by now.
-                            // Open room only after that failure path has genuinely been exercised.
-                            ChestBlockEntity target = chest(context, EDGE_CONSUMER_CHEST);
-                            target.clearContent();
+                context.runAfterDelay(40, () -> {
+                    if (count(context, CENTRAL_CHEST, Items.DIAMOND) != 64) {
+                        context.fail("central stock was dispatched while the edge destination was still full: central="
+                                + count(context, CENTRAL_CHEST, Items.DIAMOND));
+                        return;
+                    }
+                    // Proactive backpressure is the desired quiescent state. Open the chest only
+                    // after proving nothing was shipped into a destination that could not accept it.
+                    ChestBlockEntity target = chest(context, EDGE_CONSUMER_CHEST);
+                    target.clearContent();
+                    poll(context, new int[]{0}, () -> count(context, CENTRAL_CHEST, Items.DIAMOND) == 0, () -> {
                             poll(context, new int[]{0}, () -> count(context, EDGE_CONSUMER_CHEST, Items.DIAMOND) >= 64, () -> {
                                 int[] stable = {0};
                                 poll(context, new int[]{0}, () -> {
@@ -777,7 +782,8 @@ public final class RemoteGatewayV2GameTestBody {
                                         + ", forwardEntry=" + forwardFacts
                                         + ", branchOrder=" + orderFacts;
                             });
-                        }), () -> "central provider never dispatched the requested diamonds")));
+                        }, () -> "central provider never dispatched the requested diamonds");
+                })));
     }
 
 

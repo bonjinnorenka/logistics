@@ -596,6 +596,20 @@ public final class PipeRuntime {
 
         BlockPos sink = network.findSinkWithRoomFor(item.getStack(), here, here);
         if (sink == null) {
+            // Ordered cargo whose replacement cannot yet be claimed still belongs physically to the
+            // provider that sold it. Return it there as an explicit delivery instead of dropping it
+            // merely because the order book is applying destination-capacity backpressure.
+            if (!item.isFallbackSinkDelivery() && item.getDeliveryId() != null) {
+                BlockPos provider = network.getOrderProvider(item.getDeliveryId());
+                if (provider != null && !provider.equals(here)) {
+                    Direction refusedTowardProvider = item.getDirection();
+                    Deliveries.abandon(network, item);
+                    item.setDestination(provider);
+                    item.resetTtl();
+                    ctx.blockEntity().forceAddItem(item, refusedTowardProvider);
+                    return true;
+                }
+            }
             // Gateway fallback cargo has no ordinary destination on the edge network. When the
             // fallback gateway is temporarily full, keep the remainder inside the pipe graph so
             // backpressure does not become an unintended drop.
