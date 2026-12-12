@@ -91,6 +91,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
     private ItemStack maxTarget = ItemStack.EMPTY;
     private long maxInventoryRevision;
     private RequesterLayout.Metrics layout;
+    private RequesterSettingsLayout.Metrics settingsLayout;
 
     public RequesterScreen(RequesterScreenHandler handler, Inventory inventory, Component title) {
         super(handler, inventory, title);
@@ -99,6 +100,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
     @Override
     protected void init() {
         layout = RequesterLayout.compute(width, height, popupOpen, RequesterClientData.get().layoutSettings());
+        settingsLayout = RequesterSettingsLayout.compute(width, height);
         imageWidth = layout.imageWidth;
         imageHeight = layout.imageHeight;
         super.init();
@@ -128,6 +130,13 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         listY = y + layout.listY;
         cols = layout.cols;
         rows = layout.rows;
+
+        if (mode == Mode.SETTINGS) {
+            addSettingsWidgets(currentLayoutSettings, previousMaxWidth, previousMaxHeight,
+                    maxWidthFocused, maxHeightFocused);
+            refreshVisible(false);
+            return;
+        }
 
         RequesterLayout.Rect previousPage = layout.control(RequesterLayout.Control.PAGE_PREVIOUS);
         addRenderableWidget(Button.builder(Component.literal("<"), b -> page(-1))
@@ -227,10 +236,6 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
             addControlButton(RequesterLayout.Control.POPUP_SAVE,
                     Component.translatable("gui.logistics.requester.save"), b -> savePreset());
         }
-        if (mode == Mode.SETTINGS) {
-            addSettingsWidgets(currentLayoutSettings, previousMaxWidth, previousMaxHeight,
-                    maxWidthFocused, maxHeightFocused);
-        }
         refreshVisible(false);
     }
 
@@ -240,21 +245,24 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
             String previousMaxHeight,
             boolean maxWidthFocused,
             boolean maxHeightFocused) {
-        int sx = listX;
-        int sy = listY + 12;
-        int rowWidth = Math.max(80, imageWidth - layout.listX - 18);
-        int modeWidth = Math.min(116, Math.max(64, (rowWidth - 4) * 2 / 3));
+        RequesterLayout.Rect back = settingsLayout.back();
+        addRenderableWidget(Button.builder(Component.literal("←"), b -> setMode(Mode.BROWSE))
+                .bounds(back.x(), back.y(), back.width(), back.height()).build());
+
+        RequesterLayout.Rect modeRect = settingsLayout.mode();
         addRenderableWidget(Button.builder(
                 Component.translatable("gui.logistics.requester.settings.mode."
                         + settings.mode().name().toLowerCase(Locale.ROOT)),
-                b -> cycleLayoutMode()).bounds(sx, sy, modeWidth, 16).build());
-        int resetX = sx + modeWidth + 4;
-        int resetWidth = Math.min(90, Math.max(36, rowWidth - modeWidth - 4));
+                b -> cycleLayoutMode())
+                .bounds(modeRect.x(), modeRect.y(), modeRect.width(), modeRect.height()).build());
+
+        RequesterLayout.Rect reset = settingsLayout.reset();
         addRenderableWidget(Button.builder(
                 Component.translatable("gui.logistics.requester.settings.reset_defaults"),
-                b -> resetLayoutSettings()).bounds(resetX, sy, resetWidth, 16).build());
+                b -> resetLayoutSettings()).bounds(reset.x(), reset.y(), reset.width(), reset.height()).build());
 
-        maxWidthBox = new EditBox(font, sx + 54, sy + 30, 50, 16,
+        RequesterLayout.Rect widthRect = settingsLayout.widthBox();
+        maxWidthBox = new EditBox(font, widthRect.x(), widthRect.y(), widthRect.width(), widthRect.height(),
                 Component.translatable("gui.logistics.requester.settings.max_width"));
         maxWidthBox.setMaxLength(4);
         maxWidthBox.setFilter(value -> value.chars().allMatch(Character::isDigit));
@@ -263,7 +271,8 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         maxWidthBox.setResponder(this::customWidthChanged);
         addRenderableWidget(maxWidthBox);
 
-        maxHeightBox = new EditBox(font, sx + 54, sy + 58, 50, 16,
+        RequesterLayout.Rect heightRect = settingsLayout.heightBox();
+        maxHeightBox = new EditBox(font, heightRect.x(), heightRect.y(), heightRect.width(), heightRect.height(),
                 Component.translatable("gui.logistics.requester.settings.max_height"));
         maxHeightBox.setMaxLength(4);
         maxHeightBox.setFilter(value -> value.chars().allMatch(Character::isDigit));
@@ -302,7 +311,8 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         RequesterLayoutSettings settings = RequesterClientData.get().layoutSettings();
         if (settings.mode() != RequesterLayoutSettings.Mode.CUSTOM) return;
         Integer width = parseSettingsInt(value);
-        if (width == null || !RequesterLayoutSettings.isValidCustomWidth(width)) return;
+        if (width == null || width == settings.customMaxWidth()
+                || !RequesterLayoutSettings.isValidCustomWidth(width)) return;
         RequesterClientData.get().setLayoutSettings(settings.withCustomSize(width, settings.customMaxHeight()));
         reinitPreservingSettingsFocus();
     }
@@ -311,7 +321,8 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         RequesterLayoutSettings settings = RequesterClientData.get().layoutSettings();
         if (settings.mode() != RequesterLayoutSettings.Mode.CUSTOM) return;
         Integer height = parseSettingsInt(value);
-        if (height == null || !RequesterLayoutSettings.isValidCustomHeight(height)) return;
+        if (height == null || height == settings.customMaxHeight()
+                || !RequesterLayoutSettings.isValidCustomHeight(height)) return;
         RequesterClientData.get().setLayoutSettings(settings.withCustomSize(settings.customMaxWidth(), height));
         reinitPreservingSettingsFocus();
     }
@@ -658,21 +669,23 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
 
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
-        if (hasControlDown() && keyCode == 70) { // Ctrl+F
+        boolean browserControlsVisible = mode != Mode.SETTINGS;
+        if (browserControlsVisible && hasControlDown() && keyCode == 70 && searchBox != null) { // Ctrl+F
             setFocused(searchBox);
             searchBox.setFocused(true);
             return true;
         }
         if (keyCode == 261) { // delete clears focused search
-            if (searchBox != null && searchBox.isFocused()) searchBox.setValue("");
+            if (browserControlsVisible && searchBox != null && searchBox.isFocused()) searchBox.setValue("");
         }
-        boolean editing = (searchBox != null && searchBox.isFocused()) || (amountBox != null && amountBox.isFocused())
-                || (presetNameBox != null && presetNameBox.isFocused())
+        boolean editing = (browserControlsVisible && searchBox != null && searchBox.isFocused())
+                || (browserControlsVisible && amountBox != null && amountBox.isFocused())
+                || (browserControlsVisible && presetNameBox != null && presetNameBox.isFocused())
                 || (maxWidthBox != null && maxWidthBox.isFocused()) || (maxHeightBox != null && maxHeightBox.isFocused());
         if (editing) {
-            if (searchBox != null && searchBox.isFocused() && searchBox.keyPressed(keyCode, scanCode, modifiers)) return true;
-            if (amountBox != null && amountBox.isFocused() && amountBox.keyPressed(keyCode, scanCode, modifiers)) return true;
-            if (presetNameBox != null && presetNameBox.isFocused() && presetNameBox.keyPressed(keyCode, scanCode, modifiers)) return true;
+            if (browserControlsVisible && searchBox != null && searchBox.isFocused() && searchBox.keyPressed(keyCode, scanCode, modifiers)) return true;
+            if (browserControlsVisible && amountBox != null && amountBox.isFocused() && amountBox.keyPressed(keyCode, scanCode, modifiers)) return true;
+            if (browserControlsVisible && presetNameBox != null && presetNameBox.isFocused() && presetNameBox.keyPressed(keyCode, scanCode, modifiers)) return true;
             if (maxWidthBox != null && maxWidthBox.isFocused() && maxWidthBox.keyPressed(keyCode, scanCode, modifiers)) return true;
             if (maxHeightBox != null && maxHeightBox.isFocused() && maxHeightBox.keyPressed(keyCode, scanCode, modifiers)) return true;
             if (minecraft != null && minecraft.options.keyInventory.matches(keyCode, scanCode)) return true;
@@ -743,6 +756,10 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
 
     @Override
     protected void renderBg(GuiGraphics graphics, float partialTick, int mouseX, int mouseY) {
+        if (mode == Mode.SETTINGS) {
+            renderSettingsPanelBackground(graphics);
+            return;
+        }
         int x = leftPos, y = topPos;
         // Vanilla-like light panel with a simple bevel, matching the visual language of the
         // old Logistics Pipes requester without copying its texture assets.
@@ -765,6 +782,16 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         graphics.fill(slot.x(), slot.y(), slot.right(), slot.bottom(), 0xFF9D9D9D);
     }
 
+    private void renderSettingsPanelBackground(GuiGraphics graphics) {
+        int x = settingsLayout.x();
+        int y = settingsLayout.y();
+        int right = x + settingsLayout.width();
+        int bottom = y + settingsLayout.height();
+        graphics.fill(x - 2, y - 2, right + 2, bottom + 2, 0xFF4A4A4A);
+        graphics.fill(x - 1, y - 1, right + 1, bottom + 1, 0xFF8B8B8B);
+        graphics.fill(x, y, right, bottom, 0xFF2F2F2F);
+    }
+
     @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         renderBackground(graphics, mouseX, mouseY, partialTick);
@@ -772,7 +799,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         if (mode == Mode.BROWSE) renderGrid(graphics, mouseX, mouseY);
         else if (mode == Mode.SETTINGS) renderSettingsPanel(graphics);
         else renderRows(graphics, mouseX, mouseY);
-        renderFooter(graphics, mouseX, mouseY);
+        if (mode != Mode.SETTINGS) renderFooter(graphics, mouseX, mouseY);
         renderTooltip(graphics, mouseX, mouseY);
         renderItemTooltip(graphics, mouseX, mouseY);
     }
@@ -835,11 +862,12 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
     }
 
     private void renderSettingsPanel(GuiGraphics graphics) {
-        int sx = listX;
-        int sy = listY + 12;
-        graphics.drawString(font, Component.translatable("gui.logistics.requester.settings.title"), sx, listY, 0xFFFFFF, false);
-        graphics.drawString(font, Component.translatable("gui.logistics.requester.settings.max_width"), sx, sy + 35, 0xFFFFFF, false);
-        graphics.drawString(font, Component.translatable("gui.logistics.requester.settings.max_height"), sx, sy + 63, 0xFFFFFF, false);
+        graphics.drawString(font, Component.translatable("gui.logistics.requester.settings.title"),
+                settingsLayout.titleX(), settingsLayout.titleY(), 0xFFFFFF, false);
+        graphics.drawString(font, Component.translatable("gui.logistics.requester.settings.max_width"),
+                settingsLayout.widthLabelX(), settingsLayout.widthLabelY(), 0xFFFFFF, false);
+        graphics.drawString(font, Component.translatable("gui.logistics.requester.settings.max_height"),
+                settingsLayout.heightLabelX(), settingsLayout.heightLabelY(), 0xFFFFFF, false);
 
         boolean invalid = false;
         if (RequesterClientData.get().layoutSettings().mode() == RequesterLayoutSettings.Mode.CUSTOM) {
@@ -853,9 +881,11 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         String range = tr("gui.logistics.requester.settings.range",
                 RequesterLayoutSettings.MIN_CUSTOM_WIDTH, RequesterLayoutSettings.MAX_CUSTOM_WIDTH,
                 RequesterLayoutSettings.MIN_CUSTOM_HEIGHT, RequesterLayoutSettings.MAX_CUSTOM_HEIGHT);
-        graphics.drawString(font, font.plainSubstrByWidth(range, imageWidth - layout.listX - 18), sx, sy + 88, textColor, false);
+        graphics.drawString(font, font.plainSubstrByWidth(range, settingsLayout.textWidth()),
+                settingsLayout.rangeX(), settingsLayout.rangeY(), textColor, false);
         String hint = tr("gui.logistics.requester.settings.hint");
-        graphics.drawString(font, font.plainSubstrByWidth(hint, imageWidth - layout.listX - 18), sx, sy + 100, 0xAAAAAA, false);
+        graphics.drawString(font, font.plainSubstrByWidth(hint, settingsLayout.textWidth()),
+                settingsLayout.hintX(), settingsLayout.hintY(), 0xAAAAAA, false);
     }
 
     private void renderRows(GuiGraphics graphics, int mouseX, int mouseY) {
@@ -1117,6 +1147,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
 
     @Override
     protected void renderLabels(GuiGraphics graphics, int mouseX, int mouseY) {
+        if (mode == Mode.SETTINGS) return;
         String heading = tr("gui.logistics.requester.title");
         graphics.drawString(font, heading, (imageWidth - font.width(heading)) / 2 - 30, 11, 0x333333, false);
         int totalPages = RequesterLayout.pageCount(visible.size(), cols, rows);

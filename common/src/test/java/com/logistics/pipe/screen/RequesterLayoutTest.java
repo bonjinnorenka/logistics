@@ -190,6 +190,24 @@ class RequesterLayoutTest {
     }
 
     @Test
+    @DisplayName("Custom mode applies minimum, intermediate, maximum, and independent boundary values")
+    void customBoundaryAndIntermediateSizesApplyIndependently() {
+        int[][] sizes = {
+            {200, 160},
+            {200, 4096},
+            {4096, 160},
+            {4096, 4096},
+            {500, 300}
+        };
+        for (int[] size : sizes) {
+            RequesterLayout.Metrics layout = RequesterLayout.compute(5000, 5000, false,
+                    new RequesterLayoutSettings(RequesterLayoutSettings.Mode.CUSTOM, size[0], size[1]));
+            assertThat(layout.imageWidth).as("custom width " + size[0] + "x" + size[1]).isEqualTo(size[0]);
+            assertThat(layout.imageHeight).as("custom height " + size[0] + "x" + size[1]).isEqualTo(size[1]);
+        }
+    }
+
+    @Test
     @DisplayName("small screens keep the same capacity in every size mode")
     void smallScreensAreNotReducedBySizeModes() {
         for (RequesterLayoutSettings.Mode mode : RequesterLayoutSettings.Mode.values()) {
