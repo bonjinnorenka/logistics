@@ -779,5 +779,15 @@
   "message.logistics.crash_reporting.more_info_hint": "クラッシュレポートとプライバシーのページを開きます",
   "gui.logistics.fluid_supplier.amount": "数量",
   "gui.logistics.process.satellite": "サテライト",
-  "gui.logistics.process.output": "出力"
+  "gui.logistics.process.output": "出力",
+  "gui.logistics.requester.settings.open_tooltip": "Requester表示設定",
+  "gui.logistics.requester.settings.title": "Requester表示設定",
+  "gui.logistics.requester.settings.mode.standard": "標準",
+  "gui.logistics.requester.settings.mode.custom": "カスタム",
+  "gui.logistics.requester.settings.mode.fullscreen": "全画面",
+  "gui.logistics.requester.settings.max_width": "最大横幅",
+  "gui.logistics.requester.settings.max_height": "最大縦幅",
+  "gui.logistics.requester.settings.reset_defaults": "初期化",
+  "gui.logistics.requester.settings.range": "カスタム範囲: 幅%s～%s、高さ%s～%s logical px",
+  "gui.logistics.requester.settings.hint": "変更は即時反映され、このクライアントに保存されます。"
 }

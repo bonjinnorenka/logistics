@@ -50,7 +50,8 @@ class RequesterLayoutTest {
             {1280, 720},
             {1920, 1080},
             {2560, 1440},
-            {3840, 2160}
+            {3840, 2160},
+            {3440, 1440}
         };
         for (int[] resolution : resolutions) {
             for (int scale = 1; scale <= 4; scale++) {
@@ -68,8 +69,11 @@ class RequesterLayoutTest {
 
         for (LogicalScreen screen : screens) {
             for (boolean popupOpen : new boolean[] {false, true}) {
-                RequesterLayout.Metrics layout = RequesterLayout.compute(screen.width(), screen.height(), popupOpen);
-                assertLayoutUsable(screen + (popupOpen ? " popup" : ""), layout);
+                for (RequesterLayoutSettings.Mode mode : RequesterLayoutSettings.Mode.values()) {
+                    RequesterLayout.Metrics layout = RequesterLayout.compute(screen.width(), screen.height(), popupOpen,
+                            new RequesterLayoutSettings(mode, 640, 400));
+                    assertLayoutUsable(screen + (popupOpen ? " popup" : "") + " " + mode, layout);
+                }
             }
         }
     }
@@ -117,6 +121,118 @@ class RequesterLayoutTest {
         assertThat(RequesterLayout.pageCount(itemCount, cols, rows)).isEqualTo(8);
         assertThat(RequesterLayout.currentPage(itemCount, cols, rows, maxScroll)).isEqualTo(8);
         assertThat(RequesterLayout.currentPage(itemCount, cols, rows, 0)).isEqualTo(1);
+    }
+
+
+    @Test
+    @DisplayName("Standard mode caps FHD GUI scale 2 at 640x400 and keeps 360 types visible")
+    void standardModeCapsFullHdScaleTwo() {
+        RequesterLayout.Metrics layout = RequesterLayout.compute(
+                960, 540, false, new RequesterLayoutSettings(
+                        RequesterLayoutSettings.Mode.STANDARD,
+                        RequesterLayoutSettings.DEFAULT_MAX_WIDTH,
+                        RequesterLayoutSettings.DEFAULT_MAX_HEIGHT));
+
+        assertThat(layout.imageWidth).isEqualTo(640);
+        assertThat(layout.imageHeight).isEqualTo(400);
+        assertThat(layout.style).isEqualTo(RequesterLayout.Style.SPACIOUS);
+        assertThat(layout.cols).isEqualTo(30);
+        assertThat(layout.rows).isEqualTo(12);
+        assertThat(layout.cols * layout.rows).isEqualTo(360);
+    }
+
+    @Test
+    @DisplayName("Standard mode does not reduce the PR13 capacities at FHD GUI scales 3 and 4")
+    void standardModeKeepsScaleThreeAndFourCapacity() {
+        RequesterLayout.Metrics scaleFour = RequesterLayout.compute(480, 270, false);
+        RequesterLayout.Metrics scaleThree = RequesterLayout.compute(640, 360, false);
+
+        assertThat(scaleFour.cols).isEqualTo(22);
+        assertThat(scaleFour.rows).isEqualTo(7);
+        assertThat(scaleFour.cols * scaleFour.rows).isEqualTo(154);
+        assertThat(scaleThree.cols).isEqualTo(29);
+        assertThat(scaleThree.rows).isEqualTo(9);
+        assertThat(scaleThree.cols * scaleThree.rows).isEqualTo(261);
+    }
+
+    @Test
+    @DisplayName("Fullscreen mode preserves the uncapped dynamic layout")
+    void fullscreenModePreservesUncappedLayout() {
+        RequesterLayoutSettings fullscreen = new RequesterLayoutSettings(
+                RequesterLayoutSettings.Mode.FULLSCREEN,
+                RequesterLayoutSettings.DEFAULT_MAX_WIDTH,
+                RequesterLayoutSettings.DEFAULT_MAX_HEIGHT);
+        RequesterLayout.Metrics scaleTwo = RequesterLayout.compute(960, 540, false, fullscreen);
+        RequesterLayout.Metrics scaleOne = RequesterLayout.compute(1920, 1080, false, fullscreen);
+
+        assertThat(scaleTwo.imageWidth).isEqualTo(948);
+        assertThat(scaleTwo.imageHeight).isEqualTo(528);
+        assertThat(scaleTwo.cols).isEqualTo(45);
+        assertThat(scaleTwo.rows).isEqualTo(18);
+        assertThat(scaleTwo.cols * scaleTwo.rows).isEqualTo(810);
+        assertThat(scaleOne.cols).isEqualTo(93);
+        assertThat(scaleOne.rows).isEqualTo(45);
+        assertThat(scaleOne.cols * scaleOne.rows).isEqualTo(4185);
+    }
+
+    @Test
+    @DisplayName("Custom mode applies width and height limits independently")
+    void customModeAppliesIndependentLimits() {
+        RequesterLayout.Metrics narrow = RequesterLayout.compute(960, 540, false,
+                new RequesterLayoutSettings(RequesterLayoutSettings.Mode.CUSTOM, 500, 400));
+        RequesterLayout.Metrics shortLayout = RequesterLayout.compute(960, 540, false,
+                new RequesterLayoutSettings(RequesterLayoutSettings.Mode.CUSTOM, 640, 300));
+
+        assertThat(narrow.imageWidth).isEqualTo(500);
+        assertThat(narrow.imageHeight).isEqualTo(400);
+        assertThat(shortLayout.imageWidth).isEqualTo(640);
+        assertThat(shortLayout.imageHeight).isEqualTo(300);
+    }
+
+    @Test
+    @DisplayName("Custom mode applies minimum, intermediate, maximum, and independent boundary values")
+    void customBoundaryAndIntermediateSizesApplyIndependently() {
+        int[][] sizes = {
+            {200, 160},
+            {200, 4096},
+            {4096, 160},
+            {4096, 4096},
+            {500, 300}
+        };
+        for (int[] size : sizes) {
+            RequesterLayout.Metrics layout = RequesterLayout.compute(5000, 5000, false,
+                    new RequesterLayoutSettings(RequesterLayoutSettings.Mode.CUSTOM, size[0], size[1]));
+            assertThat(layout.imageWidth).as("custom width " + size[0] + "x" + size[1]).isEqualTo(size[0]);
+            assertThat(layout.imageHeight).as("custom height " + size[0] + "x" + size[1]).isEqualTo(size[1]);
+        }
+    }
+
+    @Test
+    @DisplayName("small screens keep the same capacity in every size mode")
+    void smallScreensAreNotReducedBySizeModes() {
+        for (RequesterLayoutSettings.Mode mode : RequesterLayoutSettings.Mode.values()) {
+            RequesterLayout.Metrics layout = RequesterLayout.compute(320, 240, false,
+                    new RequesterLayoutSettings(mode, 4096, 4096));
+            assertThat(layout.imageWidth).isEqualTo(308);
+            assertThat(layout.imageHeight).isEqualTo(228);
+            assertLayoutUsable("small " + mode, layout);
+        }
+    }
+
+    @Test
+    @DisplayName("page and scroll calculations stay consistent when capacity changes")
+    void pageAndScrollCalculationsStayConsistentAcrossCapacities() {
+        int itemCount = 1000;
+        int[][] capacities = {{30, 12}, {45, 18}, {22, 7}, {29, 9}, {2, 1}};
+        for (int[] capacity : capacities) {
+            int cols = capacity[0];
+            int rows = capacity[1];
+            int pageCount = RequesterLayout.pageCount(itemCount, cols, rows);
+            int maxScroll = RequesterLayout.maxScrollRows(itemCount, cols, rows);
+            assertThat(RequesterLayout.currentPage(itemCount, cols, rows, 0)).isEqualTo(1);
+            assertThat(RequesterLayout.currentPage(itemCount, cols, rows, maxScroll)).isEqualTo(pageCount);
+            assertThat(maxScroll).isLessThanOrEqualTo((itemCount + cols - 1) / cols);
+        }
     }
 
     private static void assertLayoutUsable(String label, RequesterLayout.Metrics layout) {

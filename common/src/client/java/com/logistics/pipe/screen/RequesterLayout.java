@@ -26,6 +26,7 @@ public final class RequesterLayout {
         PAGE_PREVIOUS,
         PAGE_NEXT,
         BACK,
+        SETTINGS,
         SEARCH,
         MORE,
         FILTER,
@@ -127,8 +128,15 @@ public final class RequesterLayout {
     }
 
     public static Metrics compute(int screenWidth, int screenHeight, boolean popupOpen) {
-        int imageWidth = Math.min(Math.max(200, screenWidth - SCREEN_MARGIN * 2), screenWidth - 4);
-        int imageHeight = Math.min(Math.max(160, screenHeight - SCREEN_MARGIN * 2), screenHeight - 4);
+        return compute(screenWidth, screenHeight, popupOpen, RequesterLayoutSettings.defaults());
+    }
+
+    public static Metrics compute(
+            int screenWidth, int screenHeight, boolean popupOpen, RequesterLayoutSettings settings) {
+        int availableWidth = Math.min(Math.max(200, screenWidth - SCREEN_MARGIN * 2), screenWidth - 4);
+        int availableHeight = Math.min(Math.max(160, screenHeight - SCREEN_MARGIN * 2), screenHeight - 4);
+        int imageWidth = Math.min(availableWidth, settings.effectiveMaxWidth());
+        int imageHeight = Math.min(availableHeight, settings.effectiveMaxHeight());
 
         Metrics spacious = build(Style.SPACIOUS, imageWidth, imageHeight, popupOpen);
         if (spacious.rows >= 8 && imageWidth >= 405) return spacious;
@@ -158,6 +166,7 @@ public final class RequesterLayout {
         controls.put(Control.PAGE_PREVIOUS, new Rect(imageWidth - 128, 7, 18, 16));
         controls.put(Control.PAGE_NEXT, new Rect(imageWidth - 28, 7, 18, 16));
         controls.put(Control.BACK, new Rect(8, 7, 20, 16));
+        controls.put(Control.SETTINGS, new Rect(Math.max(32, imageWidth - 150), 7, 20, 16));
         int searchY = contentBottom + (style == Style.SPACIOUS ? 4 : 3);
         int searchHeight = style == Style.SPACIOUS ? 18 : 16;
         int searchInset = style == Style.SPACIOUS ? 32 : 20;
