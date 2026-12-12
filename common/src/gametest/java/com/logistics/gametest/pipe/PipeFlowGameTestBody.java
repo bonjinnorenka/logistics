@@ -1103,6 +1103,43 @@ public class PipeFlowGameTestBody {
     }
 
     /**
+     * Cargo already ordered to a dead-end pipe terminates there instead of reversing back into the
+     * network. The leaf has no inventory arm, so the delivered packet is intentionally dropped there.
+     */
+    public static void testDeadEndDestinationDropsOrderedCargo(GameTestHelper context) {
+        BlockPos junctionPos = new BlockPos(1, 1, 0);
+        BlockPos leafPos = new BlockPos(2, 1, 0);
+
+        context.setBlock(junctionPos, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        context.setBlock(leafPos, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+
+        PipeBlockEntity leaf = (PipeBlockEntity) context.getBlockEntity(leafPos);
+        TravelingItem diamond = new TravelingItem(
+                new ItemStack(Items.DIAMOND), Direction.EAST, 0.2f, context.absolutePos(leafPos));
+        if (!leaf.forceAddItem(diamond, Direction.WEST)) {
+            context.fail("Leaf pipe should accept destination-bound cargo");
+            return;
+        }
+
+        context.runAfterDelay(25, () -> {
+            if (!leaf.getTravelingItems().isEmpty()) {
+                context.fail("Destination-bound cargo reversed instead of terminating at the leaf: "
+                        + describeItems(leaf));
+                return;
+            }
+            AABB around = new AABB(context.absolutePos(leafPos)).inflate(2.0);
+            long dropped = context.getLevel().getEntitiesOfClass(ItemEntity.class, around,
+                    entity -> entity.getItem().is(Items.DIAMOND)).stream()
+                    .mapToLong(entity -> entity.getItem().getCount()).sum();
+            if (dropped != 1) {
+                context.fail("Expected the dead-end destination to drop one diamond, got " + dropped);
+                return;
+            }
+            context.succeed();
+        });
+    }
+
+    /**
      * Cargo misrouted into a dead-end pipe may reverse out through the only connected arm.
      *
      * <p>Layout (y=1): [chest] ← [junction_pipe] ← [leaf_pipe]. The item is injected into the

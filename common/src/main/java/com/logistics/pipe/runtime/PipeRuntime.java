@@ -309,7 +309,8 @@ public final class PipeRuntime {
      * empty REROUTE → DROP, empty SPLIT → DISCARD.
      */
     private static RoutePlan resolveRoutePlan(TickContext ctx, TravelingItem item) {
-        List<Direction> validDirections = getValidDirections(ctx.world(), ctx.pos(), ctx.state(), item.getDirection());
+        List<Direction> validDirections = getValidDirections(
+                ctx.world(), ctx.pos(), ctx.state(), item.getDirection(), item.getDestination());
         RoutePlan defaultPlan = PipeRoutingPlanner.defaultPlan(validDirections);
 
         if (!ctx.hasPipe()) {
@@ -673,7 +674,11 @@ public final class PipeRuntime {
     }
 
     private static List<Direction> getValidDirections(
-            Level world, BlockPos pos, BlockState state, Direction currentDirection) {
+            Level world,
+            BlockPos pos,
+            BlockState state,
+            Direction currentDirection,
+            @Nullable BlockPos destination) {
         List<Direction> validDirections = new ArrayList<>();
         Direction oppositeDirection = currentDirection.getOpposite();
 
@@ -697,7 +702,9 @@ public final class PipeRuntime {
 
         // A dead end has nowhere forward to go. Use the entry arm as the only exit candidate so
         // misrouted cargo can return to the junction instead of being dropped at the pipe centre.
-        if (validDirections.isEmpty() && oppositeConnected) {
+        // Cargo already routed to this pipe must still terminate here: it has no forward arm that
+        // could deliver it to an inventory, and reversing it would strand committed orders forever.
+        if (validDirections.isEmpty() && oppositeConnected && (destination == null || !destination.equals(pos))) {
             validDirections.add(oppositeDirection);
         }
 
