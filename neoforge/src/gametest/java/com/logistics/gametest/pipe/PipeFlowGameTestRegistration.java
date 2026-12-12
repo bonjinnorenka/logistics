@@ -204,6 +204,12 @@ public final class PipeFlowGameTestRegistration {
         PipeFlowGameTestBody.testDeadEndDestinationDropsOrderedCargo(context);
     }
 
+    /** Rejected dead-end U-turn cargo drops once instead of cycling forever. */
+    @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 60)
+    public static void testMergerOutputDeadEndDropsRejectedUTurn(GameTestHelper context) {
+        PipeFlowGameTestBody.testMergerOutputDeadEndDropsRejectedUTurn(context);
+    }
+
     /** Misrouted cargo in a dead-end pipe reverses out instead of being dropped. */
     @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 60)
     public static void testDeadEndPipeCargoReversesOut(GameTestHelper context) {

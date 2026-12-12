@@ -2,8 +2,11 @@ package com.logistics.gametest.pipe;
 
 import com.logistics.LogisticsPipe;
 import com.logistics.core.lib.energy.EnergyComponent;
+import com.logistics.core.lib.pipe.PipeContext;
 import com.logistics.core.lib.pipe.TravelingItem;
+import com.logistics.pipe.block.PipeBlock;
 import com.logistics.pipe.block.entity.PipeBlockEntity;
+import com.logistics.pipe.modules.MergerModule;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
@@ -1133,6 +1136,50 @@ public class PipeFlowGameTestBody {
                     .mapToLong(entity -> entity.getItem().getCount()).sum();
             if (dropped != 1) {
                 context.fail("Expected the dead-end destination to drop one diamond, got " + dropped);
+                return;
+            }
+            context.succeed();
+        });
+    }
+
+    /**
+     * A merger must not reverse its one-way output rule for dead-end cargo. When that ingress is
+     * impossible the packet drops once instead of being reinserted into the same dead end forever.
+     */
+    public static void testMergerOutputDeadEndDropsRejectedUTurn(GameTestHelper context) {
+        BlockPos entryPos = new BlockPos(0, 1, 1);
+        BlockPos mergerPos = new BlockPos(1, 1, 1);
+        BlockPos leafPos = new BlockPos(2, 1, 1);
+
+        context.setBlock(entryPos, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        context.setBlock(mergerPos, LogisticsPipe.BLOCK.ITEM_MERGER_PIPE);
+        context.setBlock(leafPos, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+
+        PipeBlockEntity mergerEntity = (PipeBlockEntity) context.getBlockEntity(mergerPos);
+        PipeBlock mergerBlock = (PipeBlock) context.getBlockState(mergerPos).getBlock();
+        MergerModule mergerModule = mergerBlock.getPipe().getModule(MergerModule.class, mergerEntity);
+        PipeContext ctx = new PipeContext(
+                context.getLevel(), context.absolutePos(mergerPos), context.getBlockState(mergerPos), mergerEntity);
+        ctx.saveString(mergerModule, MergerModule.OUTPUT_DIRECTION, String.valueOf(Direction.EAST.get3DDataValue()));
+
+        PipeBlockEntity leaf = (PipeBlockEntity) context.getBlockEntity(leafPos);
+        TravelingItem diamond = new TravelingItem(new ItemStack(Items.DIAMOND), Direction.EAST, 0.2f);
+        if (!leaf.forceAddItem(diamond, Direction.WEST)) {
+            context.fail("Merger-output leaf should accept the injected diamond");
+            return;
+        }
+
+        context.runAfterDelay(35, () -> {
+            if (!leaf.getTravelingItems().isEmpty()) {
+                context.fail("Rejected U-turn cargo is still cycling in the dead end: " + describeItems(leaf));
+                return;
+            }
+            AABB around = new AABB(context.absolutePos(leafPos)).inflate(2.0);
+            long dropped = context.getLevel().getEntitiesOfClass(ItemEntity.class, around,
+                    entity -> entity.getItem().is(Items.DIAMOND)).stream()
+                    .mapToLong(entity -> entity.getItem().getCount()).sum();
+            if (dropped != 1) {
+                context.fail("Expected one rejected diamond drop at the dead end, got " + dropped);
                 return;
             }
             context.succeed();

@@ -465,14 +465,17 @@ public final class PipeRuntime {
         // Pipe-to-pipe: bypass the capability system entirely and hand off directly.
         // This preserves TravelingItem metadata (speed, delivery ID, destination).
         if (world.getBlockEntity(targetPos) instanceof PipeBlockEntity targetPipe) {
+            boolean ingressAccepted = targetPipe.canAcceptFrom(direction.getOpposite(), item.getStack());
             PipeItemStorage pipeStorage = targetPipe.getItemStorage(direction.getOpposite());
             long inserted = pipeStorage == null ? 0 : pipeStorage.insertTravelingItem(item);
             if (unacceptedCount(item, inserted) > 0) {
-                // Only the accepted portion continues in the target pipe. The source pipe has just
-                // vacated at least the remainder's capacity, so congestion must push the remainder
-                // back upstream as backpressure rather than turn it into a loose item.
                 item.getStack().shrink((int) inserted);
-                if (!returnRemainderToSourcePipe(ctx, item)) {
+                if (!ingressAccepted) {
+                    // Directional pipes such as mergers never accept cargo back through their output.
+                    // Reinserting it upstream would recreate the same rejected transfer every few ticks.
+                    notifyDropAndDrop(world, pos, item);
+                } else if (!returnRemainderToSourcePipe(ctx, item)) {
+                    // Congestion backpressure can retry because the source pipe has just vacated capacity.
                     notifyDropAndDrop(world, pos, item);
                 }
             }
