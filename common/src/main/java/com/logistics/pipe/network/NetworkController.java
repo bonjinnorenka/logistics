@@ -1032,17 +1032,20 @@ public class NetworkController implements PlanningView {
                     supply -> committedByProvider.getOrDefault(supply.pos, 0L)));
         }
         Set<BlockPos> alreadyCommitted = committedByProvider.keySet();
+        boolean hasUncommittedProvider = ordered.stream()
+                .anyMatch(candidate -> !alreadyCommitted.contains(candidate.pos));
 
         // Walk every entry rather than committing to the first: a provider that is deferred this
         // tick, or whose stock is entirely reserved by earlier orders, must not hide the ones
         // behind it — including the crafter, which always sorts last. During capacity slicing the
         // first pass prefers providers not already committed to this order; the fallback pass keeps
         // the established nearest-provider semantics when there is no alternative.
-        for (boolean preferUncommitted : capacityConstrained ? new boolean[] {true, false} : new boolean[] {false}) {
+        int passes = capacityConstrained ? 2 : 1;
+        for (int pass = 0; pass < passes; pass++) {
+            boolean preferUncommitted = capacityConstrained && pass == 0;
             for (SupplyEntry supply : ordered) {
                 if (deferredProviders.contains(supply.pos)) continue;
-                if (preferUncommitted && alreadyCommitted.contains(supply.pos)
-                        && ordered.stream().anyMatch(candidate -> !alreadyCommitted.contains(candidate.pos))) {
+                if (preferUncommitted && hasUncommittedProvider && alreadyCommitted.contains(supply.pos)) {
                     continue;
                 }
 
