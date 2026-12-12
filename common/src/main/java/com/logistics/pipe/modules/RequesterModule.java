@@ -38,7 +38,6 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.stream.Collectors;
 
 /**
  * Requester module - creates requests for items from the network.
@@ -302,14 +301,13 @@ public class RequesterModule implements MenuModule, TickingModule, OrderRoutingM
 
         IItemKey key = ItemStorageLookup.of(stack);
         long available = network.getAvailableAmount(stack);
-        String itemName = stack.getHoverName().getString();
         if (available == 0) {
             NetDbg.out("[Requester @ {}] No supply found for {} (need={})", ctx.pos(), stack.getItem(), amount);
-            sendOrderFailure(ctx, itemName, "not available in network");
+            sendOrderFailure(ctx, stack.getHoverName(), Component.translatable("message.logistics.order.failure.not_available"));
             return OrderRequestResult.simple(OrderRequestResult.Status.NO_SUPPLY);
         }
         if (available != Long.MAX_VALUE && available < amount) {
-            sendOrderFailure(ctx, itemName, "only " + available + " available, need " + amount);
+            sendOrderFailure(ctx, stack.getHoverName(), Component.translatable("message.logistics.order.failure.insufficient", available, amount));
             return new OrderRequestResult(
                     OrderRequestResult.Status.INSUFFICIENT_STOCK, null, available, List.of());
         }
@@ -321,21 +319,23 @@ public class RequesterModule implements MenuModule, TickingModule, OrderRoutingM
             boolean craftable = network.getSupplyCapabilities().getOrDefault(
                     key, new com.logistics.core.lib.network.SupplyCapability(0, false)).craftable();
             if (!craftable && missing.size() == 1 && missing.getFirst().equals(key)) {
-                sendOrderFailure(ctx, itemName, "only " + orderable + " available after pending orders, need " + amount);
+                sendOrderFailure(ctx, stack.getHoverName(), Component.translatable("message.logistics.order.failure.insufficient_pending", orderable, amount));
                 return new OrderRequestResult(
                         OrderRequestResult.Status.INSUFFICIENT_STOCK, null, orderable, List.of());
             }
-            String missingNames = missing.stream()
-                    .map(k -> k.toStack(1).getHoverName().getString())
-                    .collect(Collectors.joining(", "));
-            sendOrderFailure(ctx, itemName, "missing ingredients: " + missingNames);
+            net.minecraft.network.chat.MutableComponent missingNames = Component.empty();
+            for (int i = 0; i < missing.size(); i++) {
+                if (i > 0) missingNames.append(", ");
+                missingNames.append(missing.get(i).toStack(1).getHoverName());
+            }
+            sendOrderFailure(ctx, stack.getHoverName(), Component.translatable("message.logistics.order.failure.missing_ingredients", missingNames));
             return new OrderRequestResult(
                     OrderRequestResult.Status.MISSING_INGREDIENTS, null, orderable,
                     missingQuantities(network, key, amount, missing));
         }
 
         if (!network.consumeEnergy(RF_PER_REQUEST)) {
-            sendOrderFailure(ctx, itemName, "insufficient energy");
+            sendOrderFailure(ctx, stack.getHoverName(), Component.translatable("message.logistics.order.failure.insufficient_energy"));
             return OrderRequestResult.simple(OrderRequestResult.Status.INSUFFICIENT_ENERGY);
         }
 
@@ -360,9 +360,9 @@ public class RequesterModule implements MenuModule, TickingModule, OrderRoutingM
         return List.copyOf(result);
     }
 
-    /** Alerts nearby players that an order for {@code itemName} could not be filled, with the given reason. */
-    private void sendOrderFailure(PipeContext ctx, String itemName, String reason) {
-        sendAlert(ctx, Component.literal("[Logistics] Cannot fill order for " + itemName + " — " + reason));
+    /** Alerts nearby players that an order could not be filled, with the given reason. */
+    private void sendOrderFailure(PipeContext ctx, Component itemName, Component reason) {
+        sendAlert(ctx, Component.translatable("message.logistics.order.failure", itemName, reason));
     }
 
     private void sendAlert(PipeContext ctx, Component msg) {
