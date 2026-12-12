@@ -1069,8 +1069,13 @@ public class NetworkController implements PlanningView {
                     continue;
                 }
 
+                // Extraction slices spread physical provider queues; production must keep the
+                // destination-sized amount because recipes have their own batch granularity.
+                long supplyDispatchAmount = supply.available == 0
+                        ? dispatchAmount
+                        : Math.min(dispatchAmount, providerSlice);
                 DispatchCommand cmd = tryDispatchFrom(
-                        orderIt, order, entries, supply, Math.min(dispatchAmount, providerSlice), destinationCapacity.destinationKey());
+                        orderIt, order, entries, supply, supplyDispatchAmount, destinationCapacity.destinationKey());
                 if (cmd != null) return cmd;
                 if (!orderQueue.containsKey(order.id())) return null; // cancelled for missing ingredients
             }
@@ -1131,6 +1136,17 @@ public class NetworkController implements PlanningView {
             ProviderCanFulfill check = providerChecks.get(supply.pos);
             if (check == null) {
                 cancelAndNotify(orderIt, order, List.of(order.item()));
+                return null;
+            }
+            CrafterSnapshot crafterSnapshot = crafterSnapshots.get(supply.pos);
+            if (crafterSnapshot != null
+                    && crafterSnapshot.output().equals(order.item())
+                    && order.amount() >= crafterSnapshot.outputCount()
+                    && dispatchAmount < crafterSnapshot.outputCount()) {
+                // A capacity slice smaller than one recipe batch would still consume a full batch
+                // of ingredients while committing only part of its output to this order. Wait for
+                // room for one batch whenever the remaining demand can use it; final remainders
+                // smaller than a batch keep the established surplus-routing semantics.
                 return null;
             }
             // Exclude the output order being dispatched, but keep prior orders and ingredient

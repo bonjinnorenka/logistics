@@ -1,5 +1,7 @@
 package com.logistics.pipe.network;
 
+import com.logistics.core.lib.network.CrafterBufferState;
+import com.logistics.core.lib.network.CrafterSnapshot;
 import com.logistics.core.lib.network.DestinationCapacity;
 import com.logistics.core.lib.network.FulfillmentMode;
 import com.logistics.core.lib.network.HopDistance;
@@ -272,6 +274,25 @@ class NetworkControllerOrdinaryDestinationCapacityTest extends MinecraftTestEnvi
         assertEquals(2, resumed.amount(), "the two accepted items remain settled and are not reordered");
     }
 
+
+    @Test
+    void craftingWaitsForOneBatchOfDestinationRoomInsteadOfWastingSplitBatchOutput() {
+        AtomicLong capacity = new AtomicLong(2);
+        NetworkController controller = controller(capacity);
+        controller.registerSupply(PROVIDER, Map.of(iron(), 0L), 1);
+        controller.registerProviderCheck(PROVIDER, (amount, checker) -> List.of());
+        controller.registerCrafterSnapshot(PROVIDER, new CrafterSnapshot(
+                PROVIDER, iron(), 4, List.of(), CrafterBufferState.UNLIMITED));
+        controller.placeOrder(iron(), 8, REQUESTER_A, FulfillmentMode.PARTIAL);
+
+        assertNull(controller.nextDispatchable(),
+                "a two-item capacity slice must not consume a four-output recipe batch");
+
+        capacity.set(4);
+        NetworkController.DispatchCommand command = controller.nextDispatchable();
+        assertNotNull(command, "production starts once one full batch fits the destination");
+        assertEquals(4, command.amount());
+    }
 
     @Test
     void ordinaryFullDynamicProviderIsValidatedForWholeOrderBeforeCapacitySizedSlice() {
