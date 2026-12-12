@@ -37,6 +37,10 @@ class NetworkControllerOrdinaryDestinationCapacityTest extends MinecraftTestEnvi
         return new TestItemKey(Items.COPPER_INGOT);
     }
 
+    private IItemKey egg() {
+        return new TestItemKey(Items.EGG);
+    }
+
     private NetworkController controller(AtomicLong capacity) {
         return new NetworkController(HopDistance.UNKNOWN,
                 (requester, inventory, item) -> new DestinationCapacity(inventory, capacity.get()));
@@ -216,6 +220,27 @@ class NetworkControllerOrdinaryDestinationCapacityTest extends MinecraftTestEnvi
         NetworkController.DispatchCommand copperDispatch = controller.nextDispatchable();
         assertNotNull(copperDispatch, "delivery settles the foreign item's slot reservation");
         assertEquals(4, copperDispatch.amount());
+    }
+
+    @Test
+    void lowDestinationSlotLimitsIncreaseForeignInboundSlotConsumption() {
+        AtomicLong capacity = new AtomicLong(24);
+        NetworkController controller = new NetworkController(HopDistance.UNKNOWN,
+                (requester, inventory, item) -> new DestinationCapacity(SHARED_INVENTORY, capacity.get(), 8));
+        controller.registerSupply(PROVIDER, Map.of(iron(), 64L, egg(), 64L), 1);
+        UUID ironOrder = controller.placeOrder(iron(), 17, REQUESTER_A, FulfillmentMode.PARTIAL);
+        NetworkController.DispatchCommand ironDispatch = controller.nextDispatchable();
+        assertNotNull(ironDispatch);
+        controller.recordDispatched(ironOrder, ironDispatch.amount(), ironDispatch.destinationKey());
+
+        controller.placeOrder(egg(), 4, REQUESTER_B, FulfillmentMode.PARTIAL);
+        assertNull(controller.nextDispatchable(),
+                "seventeen iron occupy three slots in an eight-per-slot destination, leaving no egg slot");
+
+        controller.notifyDelivery(ironOrder, REQUESTER_A, iron(), 17);
+        NetworkController.DispatchCommand eggDispatch = controller.nextDispatchable();
+        assertNotNull(eggDispatch, "delivery settles the foreign item's slot reservations");
+        assertEquals(4, eggDispatch.amount());
     }
 
     @Test

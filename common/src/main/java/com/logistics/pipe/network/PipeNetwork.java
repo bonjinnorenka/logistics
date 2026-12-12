@@ -56,20 +56,32 @@ public class PipeNetwork implements ILogisticsNetwork {
     private boolean cachedPowered;
 
     /** Probe the inventory face a local supplier pipe uses, falling back to the best face for legacy metadata. */
-    private static long maintenanceInsertableAmount(
+    private static DestinationCapacity maintenanceDestinationCapacity(
             IWorldView worldView, BlockPos requester, BlockPos inventory, IItemKey item) {
         Direction pipeToInventory = Direction.fromDelta(
                 inventory.getX() - requester.getX(),
                 inventory.getY() - requester.getY(),
                 inventory.getZ() - requester.getZ());
         if (pipeToInventory != null) {
-            return worldView.insertableAmountAt(inventory, pipeToInventory.getOpposite(), item);
+            Direction face = pipeToInventory.getOpposite();
+            return new DestinationCapacity(
+                    inventory,
+                    worldView.insertableAmountAt(inventory, face, item),
+                    worldView.minimumSlotCapacityAt(inventory, face));
         }
         long best = 0;
+        Direction bestFace = null;
         for (Direction face : Direction.values()) {
-            best = Math.max(best, worldView.insertableAmountAt(inventory, face, item));
+            long amount = worldView.insertableAmountAt(inventory, face, item);
+            if (amount > best) {
+                best = amount;
+                bestFace = face;
+            }
         }
-        return best;
+        return new DestinationCapacity(
+                inventory,
+                best,
+                bestFace == null ? 0 : worldView.minimumSlotCapacityAt(inventory, bestFace));
     }
 
     /**
@@ -84,8 +96,7 @@ public class PipeNetwork implements ILogisticsNetwork {
         this.worldView = worldView;
         this.controller = new NetworkController(graph::hopDistance,
                 (requester, inventory, item) -> inventory != null
-                        ? new DestinationCapacity(
-                                inventory, maintenanceInsertableAmount(worldView, requester, inventory, item))
+                        ? maintenanceDestinationCapacity(worldView, requester, inventory, item)
                         : worldView.orderedDestinationCapacity(requester, item));
         this.fluidOrderBook = new FluidOrderBook(graph::hopDistance);
         this.jobCoordinator = new JobCoordinator(controller);

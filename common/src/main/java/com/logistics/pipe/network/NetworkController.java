@@ -864,7 +864,7 @@ public class NetworkController implements PlanningView {
                 || key.equals(inTransitDestinationKey(inTransitId, inTransit));
     }
 
-    private long committedInbound(Order order, BlockPos key) {
+    private long committedInbound(Order order, BlockPos key, long minimumSlotCapacity) {
         long sameItemCommitted = 0;
         Map<IItemKey, Long> foreignCommitted = new HashMap<>();
         for (Map.Entry<UUID, Order> entry : inTransitOrders.entrySet()) {
@@ -879,15 +879,19 @@ public class NetworkController implements PlanningView {
 
         // Different item types cannot share one inventory slot. A single committed foreign item
         // therefore consumes a whole slot even though it only subtracts one item of count capacity.
-        // The probe does not expose slot layout, so conservatively treat each partial foreign stack
-        // as occupying a full destination-sized slot; this can underuse mixed storage but cannot
-        // overcommit the last empty slot shared by unlike items.
-        long slotCapacity = Math.max(1, order.item().toStack(1).getMaxStackSize());
+        // Use the destination's smallest exposed slot when known: a machine slot capped at 8 turns
+        // 17 inbound items into three occupied slots even though the item itself stacks to 64.
+        // Mixed-size storage is deliberately pessimistic; non-slotted storage falls back to item maxima
+        // because the capability exposes no smaller slot geometry.
+        long orderMaxStack = Math.max(1, order.item().toStack(1).getMaxStackSize());
+        long destinationSlotCapacity = minimumSlotCapacity > 0 ? minimumSlotCapacity : orderMaxStack;
+        long slotCapacity = Math.max(1, Math.min(orderMaxStack, destinationSlotCapacity));
         long foreignSlotCapacity = 0;
         for (Map.Entry<IItemKey, Long> foreign : foreignCommitted.entrySet()) {
             long itemMaxStack = Math.max(1, foreign.getKey().toStack(1).getMaxStackSize());
+            long foreignPerSlot = Math.max(1, Math.min(itemMaxStack, destinationSlotCapacity));
             long amount = foreign.getValue();
-            long slots = amount / itemMaxStack + (amount % itemMaxStack == 0 ? 0 : 1);
+            long slots = amount / foreignPerSlot + (amount % foreignPerSlot == 0 ? 0 : 1);
             long capacity = slots > Long.MAX_VALUE / slotCapacity ? Long.MAX_VALUE : slots * slotCapacity;
             foreignSlotCapacity = saturatingAdd(foreignSlotCapacity, capacity);
         }
@@ -930,7 +934,8 @@ public class NetworkController implements PlanningView {
         BlockPos key = destinationKey(order, probed);
         long raw = probed.insertableAmount();
         if (raw <= 0) return new CapacityDecision(0, 0, key);
-        return new CapacityDecision(Math.max(0, raw - committedInbound(order, key)), raw, key);
+        return new CapacityDecision(
+                Math.max(0, raw - committedInbound(order, key, probed.minimumSlotCapacity())), raw, key);
     }
 
     // ===== Dispatch =====

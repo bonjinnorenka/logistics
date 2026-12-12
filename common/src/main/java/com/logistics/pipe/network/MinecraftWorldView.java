@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.UUID;
 import com.logistics.core.lib.storage.IItemKey;
 import com.logistics.core.lib.storage.IItemStorage;
+import com.logistics.core.lib.storage.ISlottedItemStorage;
 import com.logistics.core.lib.storage.ItemStorageLookup;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -160,6 +161,18 @@ public class MinecraftWorldView implements IWorldView {
     }
 
     @Override
+    public long minimumSlotCapacityAt(BlockPos inventoryPos, Direction face) {
+        if (!level.hasChunkAt(inventoryPos)) return 0;
+        if (!(ItemStorageLookup.find(level, inventoryPos, face) instanceof ISlottedItemStorage slotted)) return 0;
+        long minimum = Long.MAX_VALUE;
+        for (int slot = 0; slot < slotted.slotCount(); slot++) {
+            long capacity = slotted.slotCapacity(slot);
+            if (capacity > 0) minimum = Math.min(minimum, capacity);
+        }
+        return minimum == Long.MAX_VALUE ? 0 : minimum;
+    }
+
+    @Override
     public DestinationCapacity orderedDestinationCapacity(BlockPos requester, IItemKey item) {
         if (!level.hasChunkAt(requester)) return new DestinationCapacity(requester, 0);
         if (!(level.getBlockEntity(requester) instanceof PipeBlockEntity pipeEntity)) {
@@ -218,7 +231,8 @@ public class MinecraftWorldView implements IWorldView {
             insertable = 0;
         }
         insertable = pipe.insertableForOrder(ctx, probeStack, face, insertable);
-        return new DestinationCapacity(inventoryPos, insertable);
+        return new DestinationCapacity(
+                inventoryPos, insertable, minimumSlotCapacityAt(inventoryPos, face.getOpposite()));
     }
 
     @Override
