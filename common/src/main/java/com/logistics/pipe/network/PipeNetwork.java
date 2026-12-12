@@ -55,6 +55,23 @@ public class PipeNetwork implements ILogisticsNetwork {
     private long lastPoweredCheckTick = Long.MIN_VALUE;
     private boolean cachedPowered;
 
+    /** Probe the inventory face a local supplier pipe uses, falling back to the best face for legacy metadata. */
+    private static long maintenanceInsertableAmount(
+            IWorldView worldView, BlockPos requester, BlockPos inventory, IItemKey item) {
+        Direction pipeToInventory = Direction.fromDelta(
+                inventory.getX() - requester.getX(),
+                inventory.getY() - requester.getY(),
+                inventory.getZ() - requester.getZ());
+        if (pipeToInventory != null) {
+            return worldView.insertableAmountAt(inventory, pipeToInventory.getOpposite(), item);
+        }
+        long best = 0;
+        for (Direction face : Direction.values()) {
+            best = Math.max(best, worldView.insertableAmountAt(inventory, face, item));
+        }
+        return best;
+    }
+
     /**
      * Constructor with dependency injection.
      * @param id Network UUID
@@ -65,7 +82,8 @@ public class PipeNetwork implements ILogisticsNetwork {
         this.id = id;
         this.graph = graph;
         this.worldView = worldView;
-        this.controller = new NetworkController(graph::hopDistance);
+        this.controller = new NetworkController(graph::hopDistance,
+                (requester, inventory, item) -> maintenanceInsertableAmount(worldView, requester, inventory, item));
         this.fluidOrderBook = new FluidOrderBook(graph::hopDistance);
         this.jobCoordinator = new JobCoordinator(controller);
         this.sinkResolver = new SinkResolver(graph, worldView);

@@ -101,6 +101,15 @@ public class NetworkController implements PlanningView {
         void onTerminalOrder(UUID orderId, String state);
     }
 
+    /**
+     * Real-time insertion probe for a supplier-maintained inventory. Kept as an injected function so
+     * this controller remains loader-independent; the owning network supplies the world-backed probe.
+     */
+    @FunctionalInterface
+    public interface DestinationCapacityProbe {
+        long insertableAmount(BlockPos requester, BlockPos inventory, IItemKey item);
+    }
+
     // Per-item supply entries, held in the priority-then-position base order below. The base order
     // is what makes the table independent of registration order; the distance tier can only be
     // applied per dispatch, since it is measured from the requester (see orderedFor).
@@ -116,6 +125,9 @@ public class NetworkController implements PlanningView {
 
     // Routed distance oracle used to break priority ties in favour of the nearer provider.
     private final HopDistance hopDistance;
+
+    // Live destination-room probe used only for provider-backed stock-maintenance orders.
+    private final DestinationCapacityProbe destinationCapacityProbe;
 
     // Standing orders in insertion order (FIFO)
     private final Map<UUID, Order> orderQueue = new LinkedHashMap<>();
@@ -195,7 +207,16 @@ public class NetworkController implements PlanningView {
      * @param hopDistance routed-distance oracle, normally the owning network's graph
      */
     public NetworkController(HopDistance hopDistance) {
+        this(hopDistance, (requester, inventory, item) -> Long.MAX_VALUE);
+    }
+
+    /**
+     * @param hopDistance routed-distance oracle, normally the owning network's graph
+     * @param destinationCapacityProbe live insertion probe for stock-maintenance destinations
+     */
+    public NetworkController(HopDistance hopDistance, DestinationCapacityProbe destinationCapacityProbe) {
         this.hopDistance = hopDistance;
+        this.destinationCapacityProbe = Objects.requireNonNull(destinationCapacityProbe);
     }
 
     public void registerProviderCheck(BlockPos pos, ProviderCanFulfill check) {
@@ -789,6 +810,28 @@ public class NetworkController implements PlanningView {
         return Math.min(requested, Math.min(extractable, surplus));
     }
 
+    /**
+     * Capacity a stock-maintenance order may still use at its destination. Already dispatched cargo
+     * is subtracted even before physical extraction finishes, so concurrent batches or replacement
+     * orders cannot all spend the same free inventory space. Counts are item-agnostic because chest
+     * slots are shared; this is conservative for partial-stack room but never overcommits it.
+     */
+    private long maintenanceDispatchCapacity(Order order) {
+        if (!isStockMaintenanceOrder(order)) return Long.MAX_VALUE;
+        BlockPos destination = order.destinationInventory();
+        if (destination == null) return Long.MAX_VALUE;
+        long raw = destinationCapacityProbe.insertableAmount(order.requester(), destination, order.item());
+        if (raw <= 0) return 0;
+
+        long committed = 0;
+        for (Order inTransit : inTransitOrders.values()) {
+            if (destination.equals(inTransit.destinationInventory())) {
+                committed = saturatingAdd(committed, inTransit.amount());
+            }
+        }
+        return Math.max(0, raw - committed);
+    }
+
     // ===== Dispatch =====
 
     /**
@@ -854,13 +897,18 @@ public class NetworkController implements PlanningView {
     @Nullable
     private DispatchCommand tryDispatch(
             Iterator<Map.Entry<UUID, Order>> orderIt, Order order, List<SupplyEntry> entries) {
+        long destinationCapacity = maintenanceDispatchCapacity(order);
+        if (destinationCapacity <= 0) return null;
+        if (order.fulfillmentMode() == FulfillmentMode.FULL && destinationCapacity < order.amount()) return null;
+        long dispatchAmount = Math.min(order.amount(), destinationCapacity);
+
         // Walk every entry rather than committing to the first: a provider that is deferred this
         // tick, or whose stock is entirely reserved by earlier orders, must not hide the ones
         // behind it — including the crafter, which always sorts last.
         for (SupplyEntry supply : orderedFor(order, entries)) {
             if (deferredProviders.contains(supply.pos)) continue;
 
-            DispatchCommand cmd = tryDispatchFrom(orderIt, order, entries, supply);
+            DispatchCommand cmd = tryDispatchFrom(orderIt, order, entries, supply, dispatchAmount);
             if (cmd != null) return cmd;
             if (!orderQueue.containsKey(order.id())) return null; // cancelled for missing ingredients
         }
@@ -911,7 +959,7 @@ public class NetworkController implements PlanningView {
     @Nullable
     private DispatchCommand tryDispatchFrom(
             Iterator<Map.Entry<UUID, Order>> orderIt, Order order, List<SupplyEntry> entries,
-            SupplyEntry supply) {
+            SupplyEntry supply, long dispatchAmount) {
         if (supply.available == 0) {
             // On-demand supply: validate this specific provider before committing the order to it.
             // Different crafters can expose the same output through different recipes; the globally
@@ -926,8 +974,7 @@ public class NetworkController implements PlanningView {
             // orders already committed by earlier partial craft dispatches. Without those claims a
             // second crafter can be assigned output whose shared ingredients were already ordered.
             Map<IItemKey, Long> dispatchClaims = claimsForDispatch(order);
-            Probe probe = probeProvider(check, order.item(), order.amount(), dispatchClaims, Set.of());
-            long dispatchAmount = order.amount();
+            Probe probe = probeProvider(check, order.item(), dispatchAmount, dispatchClaims, Set.of());
             if (!probe.missing().isEmpty()) {
                 List<IItemKey> orderMissing = getMissingIngredientsForOrder(order);
                 if (!orderMissing.isEmpty()
@@ -935,7 +982,7 @@ public class NetworkController implements PlanningView {
                     cancelAndNotify(orderIt, order, orderMissing);
                     return null;
                 }
-                dispatchAmount = maxProviderAmount(check, order.item(), order.amount(), dispatchClaims, Set.of());
+                dispatchAmount = maxProviderAmount(check, order.item(), dispatchAmount, dispatchClaims, Set.of());
                 if (dispatchAmount <= 0) return null; // another dynamic provider may cover the first slice
             }
             return new DispatchCommand(
@@ -950,16 +997,16 @@ public class NetworkController implements PlanningView {
         // Fully reserved, or reserved down to a maintenance floor; the caller moves on to the next entry.
         if (eligible == 0) return null;
 
-        if (eligible >= order.amount()) {
+        if (eligible >= dispatchAmount) {
             // Full fill from real stock: create a hard reservation
             reservationManager.reserve(order.id(), supply.pos, order.requester(),
-                    order.item(), order.amount(), true);
-            if (eligible == effective && effective - order.amount() == 0) {
+                    order.item(), dispatchAmount, true);
+            if (eligible == effective && effective - dispatchAmount == 0) {
                 entries.remove(supply);
                 if (entries.isEmpty()) supplyTable.remove(order.item());
             }
             return new DispatchCommand(
-                    order.id(), supply.pos, order.requester(), order.item(), order.amount());
+                    order.id(), supply.pos, order.requester(), order.item(), dispatchAmount);
         }
 
         // Partial fill from real stock — pre-check only when a crafter also covers this item
@@ -984,14 +1031,15 @@ public class NetworkController implements PlanningView {
         }
 
         // Pre-check passed (or no crafter covers this item): dispatch eligible partial stock now.
+        long partialAmount = Math.min(eligible, dispatchAmount);
         reservationManager.reserve(order.id(), supply.pos, order.requester(),
-                order.item(), eligible, true);
+                order.item(), partialAmount, true);
         if (eligible == effective) {
             entries.remove(supply);
             if (entries.isEmpty()) supplyTable.remove(order.item());
         }
         return new DispatchCommand(
-                order.id(), supply.pos, order.requester(), order.item(), eligible);
+                order.id(), supply.pos, order.requester(), order.item(), partialAmount);
     }
 
     /**

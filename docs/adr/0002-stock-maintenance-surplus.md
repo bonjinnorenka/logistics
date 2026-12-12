@@ -18,6 +18,13 @@ For maintenance replenishment the network tries sources in this order: ordinary 
 
 The limit is enforced at order admission/allocation and checked again immediately before physical extraction, so manual withdrawal or external inventory mutation after reservation cannot turn floor stock into maintenance supply.
 
+
+## Destination capacity and failed delivery
+
+Stock-maintenance demand is separate from deliverability. A replacement order created after a failed delivery retains the original purpose and destination, but the planner probes the destination inventory immediately before dispatch. Already dispatched or provider-queue-committed cargo for the same destination is deducted before more stock is allocated, regardless of item, because inventory slots are shared. When no room exists the maintenance order remains queued without re-shipping returned surplus; when room reappears the same demand can dispatch without a manual reset.
+
+This capacity rule applies only to stock-maintenance replenishment. Player requests, machine supply, and ingredient orders keep the existing committed-order and delivery-failure semantics. A destination can still change after dispatch or while cargo is traveling; in that race the bounded failed amount may return once, but static external state must not cause an unbounded ship/return cycle.
+
 ## Inventory identity and compatibility limits
 
 Maintenance ownership and per-inventory provenance are keyed by the inventory's world `BlockPos`. This handles separate pipes attached to the same single-block inventory. When several Provider scan entries contain the same inventory position, maintenance planning gives that contribution to the deterministically lowest Provider position instead of counting the physical surplus once per pipe. It cannot prove that two positions are the same logical external inventory, because common storage lookups do not expose a stable cross-mod logical inventory identity. Multi-block or external storages visible through several positions may therefore be represented as several positions. The same limitation applies to sided machines whose input and output inventories share one block position: without a stable logical inventory identity, a Provider-backed position is conservatively treated as one inventory. Surplus calculation remains conservative where exact provenance cannot be established, but exact logical identity across such storages is outside the current abstraction.
