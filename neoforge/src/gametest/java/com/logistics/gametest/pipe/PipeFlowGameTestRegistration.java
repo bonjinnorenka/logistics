@@ -216,6 +216,12 @@ public final class PipeFlowGameTestRegistration {
         PipeFlowGameTestBody.testMergerOutputRejectionReroutesAtJunction(context);
     }
 
+    /** Rejected cargo in a two-pipe dead-end branch drops instead of shuttling. */
+    @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 60)
+    public static void testMergerOutputDeadEndBranchDoesNotShuttle(GameTestHelper context) {
+        PipeFlowGameTestBody.testMergerOutputDeadEndBranchDoesNotShuttle(context);
+    }
+
     /** Misrouted cargo in a dead-end pipe reverses out instead of being dropped. */
     @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 60)
     public static void testDeadEndPipeCargoReversesOut(GameTestHelper context) {

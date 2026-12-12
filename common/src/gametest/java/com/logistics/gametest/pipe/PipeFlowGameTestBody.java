@@ -1225,6 +1225,52 @@ public class PipeFlowGameTestBody {
     }
 
     /**
+     * The same one-way rejection remains terminal when the dead end is more than one pipe long:
+     * the cargo drops once instead of shuttling between the branch pipes forever.
+     */
+    public static void testMergerOutputDeadEndBranchDoesNotShuttle(GameTestHelper context) {
+        BlockPos mergerPos = new BlockPos(0, 1, 3);
+        BlockPos branchPos = new BlockPos(1, 1, 3);
+        BlockPos leafPos = new BlockPos(2, 1, 3);
+
+        context.setBlock(mergerPos, LogisticsPipe.BLOCK.ITEM_MERGER_PIPE);
+        context.setBlock(branchPos, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        context.setBlock(leafPos, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+
+        PipeBlockEntity mergerEntity = (PipeBlockEntity) context.getBlockEntity(mergerPos);
+        PipeBlock mergerBlock = (PipeBlock) context.getBlockState(mergerPos).getBlock();
+        MergerModule mergerModule = mergerBlock.getPipe().getModule(MergerModule.class, mergerEntity);
+        PipeContext ctx = new PipeContext(
+                context.getLevel(), context.absolutePos(mergerPos), context.getBlockState(mergerPos), mergerEntity);
+        ctx.saveString(mergerModule, MergerModule.OUTPUT_DIRECTION, String.valueOf(Direction.EAST.get3DDataValue()));
+
+        PipeBlockEntity leaf = (PipeBlockEntity) context.getBlockEntity(leafPos);
+        TravelingItem diamond = new TravelingItem(new ItemStack(Items.DIAMOND), Direction.EAST, 0.2f);
+        if (!leaf.forceAddItem(diamond, Direction.WEST)) {
+            context.fail("Two-pipe dead end should accept the injected diamond");
+            return;
+        }
+
+        context.runAfterDelay(35, () -> {
+            PipeBlockEntity branch = (PipeBlockEntity) context.getBlockEntity(branchPos);
+            if (!leaf.getTravelingItems().isEmpty() || !branch.getTravelingItems().isEmpty()) {
+                context.fail("Rejected cargo is shuttling in the dead-end branch: leaf="
+                        + describeItems(leaf) + ", branch=" + describeItems(branch));
+                return;
+            }
+            AABB around = new AABB(context.absolutePos(branchPos)).inflate(3.0);
+            long dropped = context.getLevel().getEntitiesOfClass(ItemEntity.class, around,
+                    entity -> entity.getItem().is(Items.DIAMOND)).stream()
+                    .mapToLong(entity -> entity.getItem().getCount()).sum();
+            if (dropped != 1) {
+                context.fail("Expected one rejected diamond drop in the dead-end branch, got " + dropped);
+                return;
+            }
+            context.succeed();
+        });
+    }
+
+    /**
      * Cargo misrouted into a dead-end pipe may reverse out through the only connected arm.
      *
      * <p>Layout (y=1): [chest] ← [junction_pipe] ← [leaf_pipe]. The item is injected into the
