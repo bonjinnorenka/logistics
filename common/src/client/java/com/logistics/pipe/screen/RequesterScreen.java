@@ -304,7 +304,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         Integer width = parseSettingsInt(value);
         if (width == null || !RequesterLayoutSettings.isValidCustomWidth(width)) return;
         RequesterClientData.get().setLayoutSettings(settings.withCustomSize(width, settings.customMaxHeight()));
-        if (minecraft != null) init(minecraft, width, height);
+        reinitPreservingSettingsFocus();
     }
 
     private void customHeightChanged(String value) {
@@ -313,7 +313,21 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         Integer height = parseSettingsInt(value);
         if (height == null || !RequesterLayoutSettings.isValidCustomHeight(height)) return;
         RequesterClientData.get().setLayoutSettings(settings.withCustomSize(settings.customMaxWidth(), height));
-        if (minecraft != null) init(minecraft, width, height);
+        reinitPreservingSettingsFocus();
+    }
+
+    private void reinitPreservingSettingsFocus() {
+        boolean widthFocused = maxWidthBox != null && maxWidthBox.isFocused();
+        boolean heightFocused = maxHeightBox != null && maxHeightBox.isFocused();
+        if (minecraft == null) return;
+        init(minecraft, width, height);
+        if (widthFocused && maxWidthBox != null) {
+            maxWidthBox.setFocused(true);
+            setFocused(maxWidthBox);
+        } else if (heightFocused && maxHeightBox != null) {
+            maxHeightBox.setFocused(true);
+            setFocused(maxHeightBox);
+        }
     }
 
     private static Integer parseSettingsInt(String value) {
@@ -553,6 +567,19 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
         refreshVisible(false);
+        if (mode == Mode.SETTINGS) {
+            if (isWithin(maxWidthBox, mouseX, mouseY) && maxWidthBox.mouseClicked(mouseX, mouseY, button)) {
+                setFocused(maxWidthBox);
+                if (button == 0) setDragging(true);
+                return true;
+            }
+            if (isWithin(maxHeightBox, mouseX, mouseY) && maxHeightBox.mouseClicked(mouseX, mouseY, button)) {
+                setFocused(maxHeightBox);
+                if (button == 0) setDragging(true);
+                return true;
+            }
+            return super.mouseClicked(mouseX, mouseY, button);
+        }
         if (mode == Mode.BROWSE && mouseX >= listX && mouseX < listX + cols * CELL
                 && mouseY >= listY && mouseY < listY + rows * CELL) {
             int col = (int) (mouseX - listX) / CELL;
@@ -573,6 +600,14 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
             }
         }
         return super.mouseClicked(mouseX, mouseY, button);
+    }
+
+    private static boolean isWithin(EditBox box, double mouseX, double mouseY) {
+        return box != null
+                && mouseX >= box.getX()
+                && mouseX < box.getX() + box.getWidth()
+                && mouseY >= box.getY()
+                && mouseY < box.getY() + box.getHeight();
     }
 
     private boolean handleRowClick(int row, int button) {
