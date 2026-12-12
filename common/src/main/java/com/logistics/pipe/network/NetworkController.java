@@ -1142,12 +1142,15 @@ public class NetworkController implements PlanningView {
             if (crafterSnapshot != null
                     && crafterSnapshot.output().equals(order.item())
                     && order.amount() >= crafterSnapshot.outputCount()
-                    && dispatchAmount < crafterSnapshot.outputCount()) {
-                // A capacity slice smaller than one recipe batch would still consume a full batch
-                // of ingredients while committing only part of its output to this order. Wait for
-                // room for one batch whenever the remaining demand can use it; final remainders
+                    && dispatchAmount < order.amount()) {
+                // Capacity slicing must still respect recipe granularity. A six-item slice of a
+                // four-output recipe otherwise consumes two batches while committing only six items
+                // to the order. Full batches can use an aligned smaller slice; final remainders
                 // smaller than a batch keep the established surplus-routing semantics.
-                return null;
+                long batchSize = crafterSnapshot.outputCount();
+                long alignedAmount = dispatchAmount / batchSize * batchSize;
+                if (alignedAmount <= 0) return null;
+                dispatchAmount = alignedAmount;
             }
             // Exclude the output order being dispatched, but keep prior orders and ingredient
             // orders already committed by earlier partial craft dispatches. Without those claims a

@@ -276,6 +276,22 @@ class NetworkControllerOrdinaryDestinationCapacityTest extends MinecraftTestEnvi
 
 
     @Test
+    void craftingCapacitySlicesAreRoundedDownToWholeRecipeBatches() {
+        AtomicLong capacity = new AtomicLong(6);
+        NetworkController controller = controller(capacity);
+        controller.registerSupply(PROVIDER, Map.of(iron(), 0L), 1);
+        controller.registerProviderCheck(PROVIDER, (amount, checker) -> List.of());
+        controller.registerCrafterSnapshot(PROVIDER, new CrafterSnapshot(
+                PROVIDER, iron(), 4, List.of(), CrafterBufferState.UNLIMITED));
+        controller.placeOrder(iron(), 8, REQUESTER_A, FulfillmentMode.PARTIAL);
+
+        NetworkController.DispatchCommand command = controller.nextDispatchable();
+        assertNotNull(command);
+        assertEquals(4, command.amount(),
+                "six items of room must not consume two four-output batches for an eight-item order");
+    }
+
+    @Test
     void craftingWaitsForOneBatchOfDestinationRoomInsteadOfWastingSplitBatchOutput() {
         AtomicLong capacity = new AtomicLong(2);
         NetworkController controller = controller(capacity);
