@@ -71,11 +71,11 @@ public class ProcessScreen extends AbstractContainerScreen<ProcessScreenHandler>
         int color = (satId <= 0 || menu.isSatelliteRegistered()) ? 0xFFFFFFFF : 0xFF484848;
         graphics.drawCenteredString(font, label, SAT_CENTER_X, SAT_CENTER_Y - font.lineHeight / 2, color);
 
-        Component satelliteLabel = Component.literal("Satellite");
+        Component satelliteLabel = Component.translatable("gui.logistics.process.satellite");
         FormattedCharSequence formattedCharSequence = satelliteLabel.getVisualOrderText();
         graphics.drawString(font, satelliteLabel, SAT_CENTER_X - font.width(formattedCharSequence) / 2, 6, 0xFF484848, false);
 
-        graphics.drawString(font, Component.literal("Output"), 45, 50, 0xFF484848, false);
+        graphics.drawString(font, Component.translatable("gui.logistics.process.output"), 45, 50, 0xFF484848, false);
     }
 
     @Override

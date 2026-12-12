@@ -23,7 +23,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Predicate;
-import java.util.stream.Collectors;
 
 import com.logistics.core.lib.energy.IEnergyStorage;
 
@@ -110,14 +109,20 @@ public class PipeNetwork implements ILogisticsNetwork {
             // Notify job coordinator first so job state is updated before the alert fires
             jobCoordinator.onOrderFailed(orderId, requester, item, amount, missing);
             if (worldView == null) return;
-            String name = item.toStack(1).getHoverName().getString();
-            String missingNames = missing.stream()
-                    .map(v -> v.toStack(1).getHoverName().getString())
-                    .distinct()
-                    .collect(Collectors.joining(", "));
+            net.minecraft.network.chat.MutableComponent missingNames = Component.empty();
+            java.util.Set<String> seenNames = new java.util.HashSet<>();
+            boolean first = true;
+            for (var key : missing) {
+                Component hoverName = key.toStack(1).getHoverName();
+                if (!seenNames.add(hoverName.getString())) continue;
+                if (!first) missingNames.append(", ");
+                missingNames.append(hoverName);
+                first = false;
+            }
             worldView.broadcastAlert(requester,
-                    Component.literal("[Logistics] Cannot fill order for "
-                            + name + " — missing: " + missingNames));
+                    Component.translatable("message.logistics.order.failure",
+                            item.toStack(1).getHoverName(),
+                            Component.translatable("message.logistics.order.failure.missing_items", missingNames)));
         });
     }
 

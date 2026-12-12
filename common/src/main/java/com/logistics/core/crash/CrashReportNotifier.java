@@ -58,7 +58,7 @@ public final class CrashReportNotifier {
     static Component buildInvite(boolean enabled) {
         return Component.empty()
                 .append(Component.literal("[Logistics] ").withStyle(ChatFormatting.AQUA))
-                .append(Component.literal("Crash reporting is ").withStyle(ChatFormatting.GRAY))
+                .append(Component.translatable("message.logistics.crash_reporting.status").withStyle(ChatFormatting.GRAY))
                 .append(statusToggle(enabled))
                 .append(Component.literal(" "))
                 .append(hideNotificationLink())
@@ -68,34 +68,34 @@ public final class CrashReportNotifier {
 
     private static Component statusToggle(boolean enabled) {
         if (enabled) {
-            return Component.literal("[ON]").withStyle(style -> style
+            return Component.translatable("message.logistics.crash_reporting.on").withStyle(style -> style
                     .withColor(ChatFormatting.GREEN)
                     .withClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, DISABLE_COMMAND))
                     .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT,
-                            Component.literal("Click to turn crash reporting off"))));
+                            Component.translatable("message.logistics.crash_reporting.turn_off"))));
         }
-        return Component.literal("[OFF]").withStyle(style -> style
+        return Component.translatable("message.logistics.crash_reporting.off").withStyle(style -> style
                 .withColor(ChatFormatting.RED)
                 .withClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, ENABLE_COMMAND))
                 .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT,
-                        Component.literal("Click to turn on sanitized crash reporting"))));
+                        Component.translatable("message.logistics.crash_reporting.turn_on"))));
     }
 
     private static Component hideNotificationLink() {
-        return Component.literal("[Hide Notification]").withStyle(style -> style
+        return Component.translatable("message.logistics.crash_reporting.hide").withStyle(style -> style
                 .withColor(ChatFormatting.GRAY)
                 .withUnderlined(true)
                 .withClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, HIDE_COMMAND))
                 .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT,
-                        Component.literal("Stop showing this on join (you can still use /logistics config)"))));
+                        Component.translatable("message.logistics.crash_reporting.hide_hint"))));
     }
 
     private static Component moreInfoLink() {
-        return Component.literal("[More Info]").withStyle(style -> style
+        return Component.translatable("message.logistics.crash_reporting.more_info").withStyle(style -> style
                 .withColor(ChatFormatting.AQUA)
                 .withUnderlined(true)
                 .withClickEvent(new ClickEvent(ClickEvent.Action.OPEN_URL, DETAILS_URL))
                 .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT,
-                        Component.literal("Open the crash reporting & privacy page"))));
+                        Component.translatable("message.logistics.crash_reporting.more_info_hint"))));
     }
 }
