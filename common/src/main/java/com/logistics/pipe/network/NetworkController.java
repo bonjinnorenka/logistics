@@ -1145,6 +1145,12 @@ public class NetworkController implements PlanningView {
         // Fully reserved, or reserved down to a maintenance floor; the caller moves on to the next entry.
         if (eligible == 0) return null;
 
+        // FULL mode is supply-side atomicity even when destination capacity slices physical
+        // delivery. Check the whole logical order before any real-stock slice can reserve items;
+        // otherwise the first provider that covers one slice can incorrectly ship a partial order.
+        if (order.fulfillmentMode() == FulfillmentMode.FULL
+                && getAvailableAmountForOrder(order) < order.amount()) return null;
+
         if (eligible >= dispatchAmount) {
             // Full fill from real stock: create a hard reservation
             reservationManager.reserve(order.id(), supply.pos, order.requester(),
@@ -1161,10 +1167,6 @@ public class NetworkController implements PlanningView {
         // (the crafter will be needed to fill the remainder on a subsequent tick)
         boolean crafterExists = entries.stream().anyMatch(e -> e.available == 0);
 
-        // FULL mode: block partial dispatch only when total order-visible supply is insufficient.
-        // For maintenance replenishment that view excludes other warehouses' target-floor stock.
-        if (order.fulfillmentMode() == FulfillmentMode.FULL
-                && getAvailableAmountForOrder(order) < order.amount()) return null;
         if (crafterExists) {
             List<IItemKey> missing = getMissingIngredientsForOrder(order);
             if (!missing.isEmpty()) {

@@ -112,6 +112,22 @@ class NetworkControllerOrdinaryDestinationCapacityTest extends MinecraftTestEnvi
     }
 
     @Test
+    void ordinaryFullOrderDoesNotShipOneCapacitySliceWhenTotalSupplyIsInsufficient() {
+        AtomicLong capacity = new AtomicLong(64);
+        NetworkController controller = controller(capacity);
+        stock(controller, 64);
+        controller.placeOrder(iron(), 100, REQUESTER_A, FulfillmentMode.FULL);
+
+        assertNull(controller.nextDispatchable(),
+                "one destination-sized slice of stock must not partially ship an unfulfillable FULL order");
+
+        stock(controller, 100);
+        NetworkController.DispatchCommand command = controller.nextDispatchable();
+        assertNotNull(command, "the order may start once the whole logical supply is available");
+        assertEquals(64, command.amount(), "physical delivery is still sliced by destination capacity");
+    }
+
+    @Test
     void independentRequesterPipesSharingOneInventoryShareItsCapacityBudget() {
         AtomicLong capacity = new AtomicLong(10);
         NetworkController controller = sharedInventoryController(capacity);
