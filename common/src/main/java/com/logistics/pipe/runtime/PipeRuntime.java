@@ -470,12 +470,13 @@ public final class PipeRuntime {
             long inserted = pipeStorage == null ? 0 : pipeStorage.insertTravelingItem(item);
             if (unacceptedCount(item, inserted) > 0) {
                 item.getStack().shrink((int) inserted);
-                if (!ingressAccepted) {
-                    // Directional pipes such as mergers never accept cargo back through their output.
-                    // Reinserting it upstream would recreate the same rejected transfer every few ticks.
+                if (!ingressAccepted && !hasAlternateConnectedDirection(world, pos, ctx.state(), direction)) {
+                    // A dead end can only re-enter the same directional pipe, so reinserting it there
+                    // would recreate the same rejected transfer every few ticks.
                     notifyDropAndDrop(world, pos, item);
                 } else if (!returnRemainderToSourcePipe(ctx, item)) {
-                    // Congestion backpressure can retry because the source pipe has just vacated capacity.
+                    // Junctions can reroute rejected cargo, and congestion backpressure can retry because
+                    // the source pipe has just vacated capacity.
                     notifyDropAndDrop(world, pos, item);
                 }
             }
@@ -620,6 +621,22 @@ public final class PipeRuntime {
         // Enters from the side that refused it, so the pipe routes it back out by another arm.
         ctx.blockEntity().forceAddItem(item, refusedToward);
         return true;
+    }
+
+    /** Whether the source pipe can send rejected cargo somewhere other than back into the refusing pipe. */
+    private static boolean hasAlternateConnectedDirection(
+            Level world, BlockPos pos, BlockState state, Direction refusedToward) {
+        if (!(state.getBlock() instanceof PipeBlock pipeBlock)) {
+            return false;
+        }
+        for (Direction direction : Direction.values()) {
+            if (direction == refusedToward) continue;
+            PipeConnection.Type type = pipeBlock.getConnectionType(world, pos, direction);
+            if (type != PipeConnection.Type.NONE && type != PipeConnection.Type.POWER) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

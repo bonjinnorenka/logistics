@@ -210,6 +210,12 @@ public final class PipeFlowGameTestRegistration {
         PipeFlowGameTestBody.testMergerOutputDeadEndDropsRejectedUTurn(context);
     }
 
+    /** Cargo rejected at a merger output returns through a junction's alternate route. */
+    @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 60)
+    public static void testMergerOutputRejectionReroutesAtJunction(GameTestHelper context) {
+        PipeFlowGameTestBody.testMergerOutputRejectionReroutesAtJunction(context);
+    }
+
     /** Misrouted cargo in a dead-end pipe reverses out instead of being dropped. */
     @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 60)
     public static void testDeadEndPipeCargoReversesOut(GameTestHelper context) {

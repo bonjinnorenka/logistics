@@ -1187,6 +1187,44 @@ public class PipeFlowGameTestBody {
     }
 
     /**
+     * When a merger rejects cargo arriving through its output face, an upstream junction returns
+     * it through the arm it came from so alternate storage can still receive it.
+     *
+     * <p>Layout: [chest] ← [input] ← [junction] → [merger output WEST]. The junction initially has
+     * only the merger as a forward exit, while the input arm becomes available after the reversal.
+     */
+    public static void testMergerOutputRejectionReroutesAtJunction(GameTestHelper context) {
+        BlockPos chestPos = new BlockPos(0, 1, 2);
+        BlockPos inputPos = new BlockPos(1, 1, 2);
+        BlockPos junctionPos = new BlockPos(2, 1, 2);
+        BlockPos mergerPos = new BlockPos(3, 1, 2);
+
+        context.setBlock(chestPos, Blocks.CHEST);
+        context.setBlock(inputPos, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        context.setBlock(junctionPos, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        context.setBlock(mergerPos, LogisticsPipe.BLOCK.ITEM_MERGER_PIPE);
+
+        PipeBlockEntity mergerEntity = (PipeBlockEntity) context.getBlockEntity(mergerPos);
+        PipeBlock mergerBlock = (PipeBlock) context.getBlockState(mergerPos).getBlock();
+        MergerModule mergerModule = mergerBlock.getPipe().getModule(MergerModule.class, mergerEntity);
+        PipeContext ctx = new PipeContext(
+                context.getLevel(), context.absolutePos(mergerPos), context.getBlockState(mergerPos), mergerEntity);
+        ctx.saveString(mergerModule, MergerModule.OUTPUT_DIRECTION, String.valueOf(Direction.WEST.get3DDataValue()));
+
+        PipeBlockEntity junction = (PipeBlockEntity) context.getBlockEntity(junctionPos);
+        TravelingItem diamond = new TravelingItem(new ItemStack(Items.DIAMOND), Direction.EAST, 0.2f);
+        if (!junction.forceAddItem(diamond, Direction.WEST)) {
+            context.fail("Junction should accept cargo aimed at the merger output");
+            return;
+        }
+
+        context.runAfterDelay(40, () -> {
+            context.assertContainerContains(chestPos, Items.DIAMOND);
+            context.succeed();
+        });
+    }
+
+    /**
      * Cargo misrouted into a dead-end pipe may reverse out through the only connected arm.
      *
      * <p>Layout (y=1): [chest] ← [junction_pipe] ← [leaf_pipe]. The item is injected into the
