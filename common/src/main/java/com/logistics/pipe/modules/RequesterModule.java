@@ -24,6 +24,7 @@ import com.logistics.pipe.requester.RequesterAmounts;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
@@ -33,6 +34,8 @@ import net.minecraft.world.SimpleMenuProvider;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.context.UseOnContext;
+import net.minecraft.tags.TagKey;
 import net.minecraft.world.level.Level;
 import org.jetbrains.annotations.Nullable;
 
@@ -85,6 +88,30 @@ public class RequesterModule implements MenuModule, TickingModule, OrderRoutingM
         if (current == null || !inventoryFaces.contains(current)) {
             setRequesterDirection(ctx, inventoryFaces.getFirst());
         }
+    }
+
+    /** Common-tag wrenches keep their own use behavior (rotation/configuration) instead of opening the GUI. */
+    private static final TagKey<Item> WRENCHES =
+            TagKey.create(Registries.ITEM, ResourceId.in("c", "tools/wrench").toIdentifier());
+
+    /**
+     * Opens the requester GUI even when the player holds an item, mirroring vanilla chests.
+     *
+     * <p>Sneaking clicks pass through so block placement and other vanilla sneak-use behavior is
+     * preserved, and wrench-like items pass through so their own use handlers (including the pipe's
+     * wrench configuration path) keep working. Returning success here consumes the interaction
+     * before the item is used, so the held item is never placed, consumed, or damaged.
+     */
+    @Override
+    public InteractionResult onUseWithItem(PipeContext ctx, UseOnContext usage) {
+        Player player = usage.getPlayer();
+        if (player == null || player.isShiftKeyDown()) {
+            return InteractionResult.PASS;
+        }
+        if (usage.getItemInHand().is(WRENCHES)) {
+            return InteractionResult.PASS;
+        }
+        return onWrench(ctx, player);
     }
 
     @Override
