@@ -865,13 +865,33 @@ public class NetworkController implements PlanningView {
     }
 
     private long committedInbound(Order order, BlockPos key) {
-        long committed = 0;
+        long sameItemCommitted = 0;
+        Map<IItemKey, Long> foreignCommitted = new HashMap<>();
         for (Map.Entry<UUID, Order> entry : inTransitOrders.entrySet()) {
-            if (sharesDestination(order, key, entry.getKey(), entry.getValue())) {
-                committed = saturatingAdd(committed, entry.getValue().amount());
+            if (!sharesDestination(order, key, entry.getKey(), entry.getValue())) continue;
+            Order inTransit = entry.getValue();
+            if (order.item().equals(inTransit.item())) {
+                sameItemCommitted = saturatingAdd(sameItemCommitted, inTransit.amount());
+            } else {
+                foreignCommitted.merge(inTransit.item(), inTransit.amount(), NetworkController::saturatingAdd);
             }
         }
-        return committed;
+
+        // Different item types cannot share one inventory slot. A single committed foreign item
+        // therefore consumes a whole slot even though it only subtracts one item of count capacity.
+        // The probe does not expose slot layout, so conservatively treat each partial foreign stack
+        // as occupying a full destination-sized slot; this can underuse mixed storage but cannot
+        // overcommit the last empty slot shared by unlike items.
+        long slotCapacity = Math.max(1, order.item().toStack(1).getMaxStackSize());
+        long foreignSlotCapacity = 0;
+        for (Map.Entry<IItemKey, Long> foreign : foreignCommitted.entrySet()) {
+            long itemMaxStack = Math.max(1, foreign.getKey().toStack(1).getMaxStackSize());
+            long amount = foreign.getValue();
+            long slots = amount / itemMaxStack + (amount % itemMaxStack == 0 ? 0 : 1);
+            long capacity = slots > Long.MAX_VALUE / slotCapacity ? Long.MAX_VALUE : slots * slotCapacity;
+            foreignSlotCapacity = saturatingAdd(foreignSlotCapacity, capacity);
+        }
+        return saturatingAdd(sameItemCommitted, foreignSlotCapacity);
     }
 
     /**

@@ -190,10 +190,13 @@ class NetworkControllerMaintenanceCapacityTest extends MinecraftTestEnvironment 
 
         controller.placeOrder(copper(), 8, SUPPLIER_A, FulfillmentMode.PARTIAL,
                 OrderPurpose.SUPPLIER, INVENTORY_A);
+        assertNull(controller.nextDispatchable(),
+                "a partial foreign stack still reserves a whole physical slot copper cannot share");
+
+        controller.notifyDelivery(ironOrder, SUPPLIER_A, iron(), 8);
         NetworkController.DispatchCommand copperDispatch = controller.nextDispatchable();
-        assertNotNull(copperDispatch);
-        assertEquals(2, copperDispatch.amount(),
-                "item-count subtraction is conservative because different items share physical inventory slots");
+        assertNotNull(copperDispatch, "delivery settles the foreign item's slot reservation");
+        assertEquals(8, copperDispatch.amount());
     }
 
     @Test

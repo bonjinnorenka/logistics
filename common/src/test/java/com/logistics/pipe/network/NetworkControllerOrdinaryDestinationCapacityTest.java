@@ -197,23 +197,23 @@ class NetworkControllerOrdinaryDestinationCapacityTest extends MinecraftTestEnvi
 
     @Test
     void differentItemsShareTheSamePhysicalInventoryCapacityBudget() {
-        AtomicLong capacity = new AtomicLong(8);
+        AtomicLong capacity = new AtomicLong(64);
         NetworkController controller = new NetworkController(HopDistance.UNKNOWN,
                 (requester, inventory, item) -> new DestinationCapacity(SHARED_INVENTORY, capacity.get()));
         controller.registerSupply(PROVIDER, Map.of(iron(), 64L, copper(), 64L), 1);
-        UUID ironOrder = controller.placeOrder(iron(), 8, REQUESTER_A, FulfillmentMode.PARTIAL);
+        UUID ironOrder = controller.placeOrder(iron(), 1, REQUESTER_A, FulfillmentMode.PARTIAL);
         NetworkController.DispatchCommand ironDispatch = controller.nextDispatchable();
         assertNotNull(ironDispatch);
         controller.recordDispatched(ironOrder, ironDispatch.amount(), ironDispatch.destinationKey());
 
         controller.placeOrder(copper(), 4, REQUESTER_B, FulfillmentMode.PARTIAL);
         assertNull(controller.nextDispatchable(),
-                "item type must not create extra capacity in a shared inventory");
+                "one in-flight iron still consumes a whole physical slot that copper cannot share");
 
-        controller.notifyDelivery(ironOrder, REQUESTER_A, iron(), 2);
+        controller.notifyDelivery(ironOrder, REQUESTER_A, iron(), 1);
         NetworkController.DispatchCommand copperDispatch = controller.nextDispatchable();
-        assertNotNull(copperDispatch, "actual delivery frees capacity for every item type");
-        assertEquals(2, copperDispatch.amount());
+        assertNotNull(copperDispatch, "delivery settles the foreign item's slot reservation");
+        assertEquals(4, copperDispatch.amount());
     }
 
     @Test
