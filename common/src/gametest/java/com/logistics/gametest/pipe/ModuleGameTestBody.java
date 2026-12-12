@@ -829,8 +829,12 @@ public class ModuleGameTestBody {
         context.succeed();
     }
 
-    /** A held block still places against a GUI pipe instead of opening its menu. */
-    public static void testHeldBlockStillPlacesAgainstPipe(GameTestHelper context) {
+    /**
+     * Held items open the requester menu instead of being used, mirroring vanilla chests:
+     * a normal item, a tool, and a placeable block each open the menu, place nothing, and are
+     * not consumed. An item held only in the offhand does not block the empty-hand menu either.
+     */
+    public static void testHeldItemsOpenRequesterMenu(GameTestHelper context) {
         BlockPos pipePos = new BlockPos(2, 1, 2);
         BlockPos placedPos = pipePos.above();
         context.setBlock(pipePos, LogisticsPipe.BLOCK.REQUESTER_LOGISTICS_PIPE);
@@ -839,13 +843,88 @@ public class ModuleGameTestBody {
         try {
             BlockPos absolute = context.absolutePos(pipePos);
             player.setPos(absolute.getX() + 0.5, absolute.getY() + 1.0, absolute.getZ() + 2.5);
-            player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.COBBLESTONE));
+
+            ItemStack[] heldCases = {
+                new ItemStack(Items.STICK),
+                new ItemStack(Items.IRON_PICKAXE),
+                new ItemStack(Items.COBBLESTONE)
+            };
+            String[] labels = {"normal item", "tool", "placeable block"};
+            for (int i = 0; i < heldCases.length; i++) {
+                ItemStack held = heldCases[i];
+                int countBefore = held.getCount();
+                int damageBefore = held.getDamageValue();
+                player.setItemInHand(InteractionHand.MAIN_HAND, held);
+                InteractionResult result = useMainHandOn(context, player, pipePos);
+                context.assertTrue(result.consumesAction(),
+                        labels[i] + " use should consume the interaction");
+                context.assertTrue(player.containerMenu instanceof com.logistics.pipe.ui.RequesterScreenHandler,
+                        "holding a " + labels[i] + " should open the requester menu, got "
+                                + player.containerMenu.getClass().getSimpleName());
+                player.closeContainer();
+                context.assertTrue(context.getBlockState(placedPos).is(Blocks.AIR),
+                        "the " + labels[i] + " must not be placed above the pipe");
+                context.assertTrue(held.getCount() == countBefore && held.getDamageValue() == damageBefore,
+                        "the " + labels[i] + " must not be consumed or damaged");
+            }
+
+            // Offhand item with empty main hand: the plain menu path is unaffected.
+            player.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+            player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.COBBLESTONE));
             InteractionResult result = useMainHandOn(context, player, pipePos);
-            context.assertTrue(result.consumesAction(), "placing a block should consume the interaction");
+            context.assertTrue(result.consumesAction(), "empty main hand use should consume the interaction");
+            context.assertTrue(player.containerMenu instanceof com.logistics.pipe.ui.RequesterScreenHandler,
+                    "an offhand item must not block the requester menu");
+            player.closeContainer();
+            context.assertTrue(context.getBlockState(placedPos).is(Blocks.AIR),
+                    "the offhand cobblestone must not be placed");
+            player.setItemInHand(InteractionHand.OFF_HAND, ItemStack.EMPTY);
+        } finally {
+            GameTestPlayers.disconnect(player);
+        }
+        context.succeed();
+    }
+
+    /** Sneak-clicking with a held block keeps vanilla placement behavior against the requester pipe. */
+    public static void testSneakUseWithHeldBlockStillPlaces(GameTestHelper context) {
+        BlockPos pipePos = new BlockPos(2, 1, 2);
+        BlockPos placedPos = pipePos.above();
+        context.setBlock(pipePos, LogisticsPipe.BLOCK.REQUESTER_LOGISTICS_PIPE);
+
+        ServerPlayer player = GameTestPlayers.connectedPlayer(context, net.minecraft.world.level.GameType.SURVIVAL);
+        try {
+            BlockPos absolute = context.absolutePos(pipePos);
+            player.setPos(absolute.getX() + 0.5, absolute.getY() + 1.0, absolute.getZ() + 2.5);
+            player.setShiftKeyDown(true);
+            player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.COBBLESTONE));
+            useMainHandOn(context, player, pipePos);
             context.assertFalse(player.containerMenu instanceof com.logistics.pipe.ui.RequesterScreenHandler,
-                    "a held block must not open the requester menu");
+                    "sneak-use must not open the requester menu");
             context.assertTrue(context.getBlockState(placedPos).is(Blocks.COBBLESTONE),
-                    "the held cobblestone should be placed above the pipe");
+                    "sneak-use should place the held cobblestone above the pipe");
+        } finally {
+            player.setShiftKeyDown(false);
+            GameTestPlayers.disconnect(player);
+        }
+        context.succeed();
+    }
+
+    /** Held blocks still place against GUI pipes other than the requester pipe: their use is unchanged. */
+    public static void testHeldBlockStillPlacesAgainstNonRequesterPipe(GameTestHelper context) {
+        BlockPos pipePos = new BlockPos(2, 1, 2);
+        BlockPos placedPos = pipePos.above();
+        context.setBlock(pipePos, LogisticsPipe.BLOCK.PROVIDER_LOGISTICS_PIPE);
+
+        ServerPlayer player = GameTestPlayers.connectedPlayer(context, net.minecraft.world.level.GameType.SURVIVAL);
+        try {
+            BlockPos absolute = context.absolutePos(pipePos);
+            player.setPos(absolute.getX() + 0.5, absolute.getY() + 1.0, absolute.getZ() + 2.5);
+            player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.COBBLESTONE));
+            useMainHandOn(context, player, pipePos);
+            context.assertFalse(player.containerMenu instanceof com.logistics.pipe.ui.ProviderScreenHandler,
+                    "a held block must not open the provider menu");
+            context.assertTrue(context.getBlockState(placedPos).is(Blocks.COBBLESTONE),
+                    "the held cobblestone should be placed above the provider pipe");
         } finally {
             GameTestPlayers.disconnect(player);
         }
