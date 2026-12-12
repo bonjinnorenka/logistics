@@ -5,6 +5,7 @@ import net.minecraft.core.BlockPos;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -28,7 +29,7 @@ import java.util.function.Predicate;
 public class ReservationManager {
 
     // Primary index: reservationId → reservation
-    private final Map<ReservationId, ItemReservation> byId = new HashMap<>();
+    private final Map<ReservationId, ItemReservation> byId = new LinkedHashMap<>();
 
     // ===== Reservation Lifecycle =====
 
@@ -135,7 +136,8 @@ public class ReservationManager {
     }
 
     /**
-     * Release {@code amount} units of the in-flight reservation backing {@code orderId}.
+     * Release {@code amount} units of the in-flight reservation backing {@code orderId},
+     * oldest reservations first so per-provider remainder tracks the physical pipeline order.
      *
      * <p>Called when part of a shipment is resolved — delivered or lost. The reservation shrinks
      * by exactly that much and is removed only at zero, so the undelivered remainder of a partial
@@ -208,6 +210,17 @@ public class ReservationManager {
             if (res.item.equals(item) && res.state.isActive()) total += res.amount;
         }
         return total;
+    }
+
+    /** Active reserved amounts backing one order, indexed by provider in one pass. */
+    public Map<BlockPos, Long> activeAmountsByProviderForOrder(UUID orderId) {
+        Map<BlockPos, Long> totals = new HashMap<>();
+        for (ItemReservation res : byId.values()) {
+            if (res.orderId.equals(orderId) && res.state.isActive()) {
+                totals.merge(res.provider, res.amount, Long::sum);
+            }
+        }
+        return totals;
     }
 
     /** Provider positions backing one order, in first-seen order. */

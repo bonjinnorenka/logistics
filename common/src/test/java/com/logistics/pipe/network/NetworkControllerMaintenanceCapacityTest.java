@@ -35,7 +35,9 @@ class NetworkControllerMaintenanceCapacityTest extends MinecraftTestEnvironment 
     }
 
     private NetworkController controller(AtomicLong capacity) {
-        return new NetworkController(HopDistance.UNKNOWN, (requester, inventory, item) -> capacity.get());
+        return new NetworkController(HopDistance.UNKNOWN,
+                (requester, inventory, item) -> new com.logistics.core.lib.network.DestinationCapacity(
+                        inventory, capacity.get()));
     }
 
     private void maintenanceWarehouses(NetworkController controller) {
@@ -188,10 +190,13 @@ class NetworkControllerMaintenanceCapacityTest extends MinecraftTestEnvironment 
 
         controller.placeOrder(copper(), 8, SUPPLIER_A, FulfillmentMode.PARTIAL,
                 OrderPurpose.SUPPLIER, INVENTORY_A);
+        assertNull(controller.nextDispatchable(),
+                "a partial foreign stack still reserves a whole physical slot copper cannot share");
+
+        controller.notifyDelivery(ironOrder, SUPPLIER_A, iron(), 8);
         NetworkController.DispatchCommand copperDispatch = controller.nextDispatchable();
-        assertNotNull(copperDispatch);
-        assertEquals(2, copperDispatch.amount(),
-                "item-count subtraction is conservative because different items share physical inventory slots");
+        assertNotNull(copperDispatch, "delivery settles the foreign item's slot reservation");
+        assertEquals(8, copperDispatch.amount());
     }
 
     @Test
@@ -227,14 +232,19 @@ class NetworkControllerMaintenanceCapacityTest extends MinecraftTestEnvironment 
     }
 
     @Test
-    void ordinaryRequesterDispatchDoesNotUseMaintenanceDestinationCapacityRules() {
+    void ordinaryRequesterDispatchStopsWhileDestinationHasNoCapacityAndResumesWhenItOpens() {
         AtomicLong capacity = new AtomicLong(0);
         NetworkController controller = controller(capacity);
         maintenanceWarehouses(controller);
-        controller.placeOrder(iron(), 4, SUPPLIER_A, FulfillmentMode.PARTIAL);
+        UUID order = controller.placeOrder(iron(), 4, SUPPLIER_A, FulfillmentMode.PARTIAL);
 
+        assertNull(controller.nextDispatchable(),
+                "a full ordinary-order destination must defer dispatch instead of re-shipping returned stock");
+        assertTrue(controller.isOrderActive(order), "capacity deferral must not cancel the logical demand");
+
+        capacity.set(4);
         NetworkController.DispatchCommand command = controller.nextDispatchable();
-        assertNotNull(command, "ordinary requester semantics must remain unchanged");
+        assertNotNull(command, "the order must resume automatically when destination room returns");
         assertEquals(4, command.amount());
     }
 }

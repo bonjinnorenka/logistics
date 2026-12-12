@@ -8,6 +8,9 @@ import com.logistics.core.lib.pipe.FluidDispatchableModule;
 import com.logistics.core.lib.pipe.IModuleHost;
 import com.logistics.core.lib.pipe.ItemAcceptingModule;
 import com.logistics.core.lib.pipe.Module;
+import com.logistics.core.lib.pipe.OrderCapacityModule;
+import com.logistics.core.lib.pipe.NetworkRoutingModule;
+import com.logistics.core.lib.pipe.OrderRoutingModule;
 import com.logistics.core.lib.pipe.PipeContext;
 import com.logistics.core.lib.pipe.RoutePlan;
 import com.logistics.core.lib.pipe.RoutingModule;
@@ -122,6 +125,32 @@ public class ItemPipe extends Pipe {
         return RoutePlan.pass();
     }
 
+    /** Whether an order-terminal module runs before the network-wide router in this pipe. */
+    public boolean orderDestinationPrecedesNetworkRouting(PipeContext ctx) {
+        for (Module module : getModules(ctx)) {
+            if (module instanceof OrderRoutingModule) return true;
+            if (module instanceof NetworkRoutingModule) return false;
+        }
+        return false;
+    }
+
+    /**
+     * Resolve the endpoint face chosen by order-terminal modules only. Unlike {@link #route},
+     * this excludes network-wide routers so capacity probing cannot recursively ask for the
+     * network currently being constructed.
+     */
+    public RoutePlan routeOrderDestination(PipeContext ctx, TravelingItem item, List<Direction> options) {
+        for (Module module : getModules(ctx)) {
+            if (module instanceof OrderRoutingModule router) {
+                RoutePlan plan = router.route(ctx, item, options);
+                if (plan.getType() != RoutePlan.Type.PASS) {
+                    return plan;
+                }
+            }
+        }
+        return RoutePlan.pass();
+    }
+
     /**
      * Give modules a chance to handle transfer of a TravelingItem into an adjacent non-pipe storage.
      * Returns null if a module fully handled the transfer, or the item (possibly modified) otherwise.
@@ -204,6 +233,21 @@ public class ItemPipe extends Pipe {
             }
         }
         return null;
+    }
+
+    /**
+     * Destination insertion capacity after module-specific transfer semantics. {@code fallback}
+     * is the generic capability simulation and is used when no module overrides it.
+     */
+    public long insertableForOrder(
+            PipeContext ctx, ItemStack stack, Direction direction, long fallback) {
+        for (Module module : getModules(ctx)) {
+            if (module instanceof OrderCapacityModule capacity) {
+                long exact = capacity.insertableForOrder(ctx, stack, direction);
+                if (exact >= 0) return exact;
+            }
+        }
+        return fallback;
     }
 
     /**

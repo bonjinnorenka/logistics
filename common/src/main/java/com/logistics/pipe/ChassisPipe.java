@@ -229,6 +229,41 @@ public class ChassisPipe extends ItemPipe {
     }
 
     @Override
+    public RoutePlan routeOrderDestination(PipeContext ctx, TravelingItem item, List<Direction> options) {
+        for (DynamicModule entry : getDynamicModuleEntries(ctx)) {
+            if (entry.module() instanceof OrderRoutingModule router) {
+                RoutePlan plan = router.route(entry.scopedContext(ctx), item, options);
+                if (plan.getType() != RoutePlan.Type.PASS) return plan;
+            }
+        }
+        for (Module module : getStaticModules()) {
+            if (module instanceof OrderRoutingModule router) {
+                RoutePlan plan = router.route(ctx, item, options);
+                if (plan.getType() != RoutePlan.Type.PASS) return plan;
+            }
+        }
+        return RoutePlan.pass();
+    }
+
+    @Override
+    public long insertableForOrder(
+            PipeContext ctx, ItemStack stack, Direction direction, long fallback) {
+        for (DynamicModule entry : getDynamicModuleEntries(ctx)) {
+            if (entry.module() instanceof OrderCapacityModule capacity) {
+                long exact = capacity.insertableForOrder(entry.scopedContext(ctx), stack, direction);
+                if (exact >= 0) return exact;
+            }
+        }
+        for (Module module : getStaticModules()) {
+            if (module instanceof OrderCapacityModule capacity) {
+                long exact = capacity.insertableForOrder(ctx, stack, direction);
+                if (exact >= 0) return exact;
+            }
+        }
+        return fallback;
+    }
+
+    @Override
     public void onTick(PipeContext ctx) {
         if (ctx.world().isClientSide()) return;
         for (DynamicModule entry : getDynamicModuleEntries(ctx)) {

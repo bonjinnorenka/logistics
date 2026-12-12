@@ -787,6 +787,7 @@ public class PipeBlockEntity extends BaseBlockEntity
         newItem.setRemainingTtl(source.getRemainingTtl());
         if (source.isRemoteOrderDelivery()) newItem.markRemoteOrderDelivery();
         if (source.isFallbackSinkDelivery()) newItem.markFallbackSinkDelivery();
+        if (source.isProviderReturnDelivery()) newItem.markProviderReturnDelivery();
         newItem.copyPersistedCargoFrom(source);
         travelingItems.add(newItem);
         markDirtyAndSync();

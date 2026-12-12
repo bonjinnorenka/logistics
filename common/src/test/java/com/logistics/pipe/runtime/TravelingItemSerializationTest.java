@@ -94,6 +94,7 @@ class TravelingItemSerializationTest extends MinecraftTestEnvironment {
                 new BlockPos(3, 70, 9));
         original.setDeliveryId(deliveryId);
         original.markRemoteOrderDelivery();
+        original.markProviderReturnDelivery();
         original.setInsertedAtGameTime(987654L);
 
         Tag encoded = TravelingItem.CODEC.encodeStart(ops, original).getOrThrow();
@@ -101,6 +102,7 @@ class TravelingItemSerializationTest extends MinecraftTestEnvironment {
 
         assertThat(decoded.getDeliveryId()).isEqualTo(deliveryId);
         assertThat(decoded.isRemoteOrderDelivery()).isTrue();
+        assertThat(decoded.isProviderReturnDelivery()).isTrue();
         assertThat(decoded.getInsertedAtGameTime()).isEqualTo(987654L);
     }
 
