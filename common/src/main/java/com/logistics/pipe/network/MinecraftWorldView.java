@@ -149,6 +149,7 @@ public class MinecraftWorldView implements IWorldView {
 
     @Override
     public long insertableAmountAt(BlockPos inventoryPos, Direction face, IItemKey item) {
+        if (!level.hasChunkAt(inventoryPos)) return 0;
         IItemStorage storage = ItemStorageLookup.find(level, inventoryPos, face);
         if (storage == null) return 0;
         return storage.insert(item, Long.MAX_VALUE, true);
