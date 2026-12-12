@@ -195,6 +195,38 @@ class NetworkControllerMaintenanceCapacityTest extends MinecraftTestEnvironment 
     }
 
     @Test
+    void maintenanceReplenishmentCanStopAndResumeRepeatedly() {
+        AtomicLong capacity = new AtomicLong(64);
+        NetworkController controller = controller(capacity);
+        maintenanceWarehouses(controller);
+
+        for (int cycle = 0; cycle < 3; cycle++) {
+            capacity.set(64);
+            UUID order = supplierOrder(controller, 4);
+            NetworkController.DispatchCommand initial = controller.nextDispatchable();
+            assertNotNull(initial, "cycle " + cycle + " initial dispatch");
+            controller.recordDispatched(order, initial.amount());
+
+            capacity.set(0);
+            UUID replacement = controller.notifyDeliveryFailed(order, SUPPLIER_A, iron(), 4);
+            assertNotNull(replacement);
+            for (int tick = 0; tick < 100; tick++) {
+                assertNull(controller.nextDispatchable(),
+                        "cycle " + cycle + " dispatched while the destination was full at tick " + tick);
+            }
+            assertTrue(controller.isOrderActive(replacement));
+
+            capacity.set(64);
+            NetworkController.DispatchCommand resumed = controller.nextDispatchable();
+            assertNotNull(resumed, "cycle " + cycle + " did not resume when capacity returned");
+            assertEquals(replacement, resumed.orderId());
+            assertEquals(4, resumed.amount());
+            controller.recordDispatched(replacement, resumed.amount());
+            controller.notifyDelivery(replacement, SUPPLIER_A, iron(), resumed.amount());
+        }
+    }
+
+    @Test
     void ordinaryRequesterDispatchDoesNotUseMaintenanceDestinationCapacityRules() {
         AtomicLong capacity = new AtomicLong(0);
         NetworkController controller = controller(capacity);
