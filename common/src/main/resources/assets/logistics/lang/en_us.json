@@ -779,5 +779,15 @@
   "message.logistics.crash_reporting.more_info_hint": "Open the crash reporting & privacy page",
   "gui.logistics.fluid_supplier.amount": "Amount",
   "gui.logistics.process.satellite": "Satellite",
-  "gui.logistics.process.output": "Output"
+  "gui.logistics.process.output": "Output",
+  "gui.logistics.requester.settings.open_tooltip": "Requester display settings",
+  "gui.logistics.requester.settings.title": "Requester display settings",
+  "gui.logistics.requester.settings.mode.standard": "Standard",
+  "gui.logistics.requester.settings.mode.custom": "Custom",
+  "gui.logistics.requester.settings.mode.fullscreen": "Fullscreen",
+  "gui.logistics.requester.settings.max_width": "Max width",
+  "gui.logistics.requester.settings.max_height": "Max height",
+  "gui.logistics.requester.settings.reset_defaults": "Reset",
+  "gui.logistics.requester.settings.range": "Custom range: width %s-%s, height %s-%s logical px",
+  "gui.logistics.requester.settings.hint": "Changes apply immediately and are saved for this client."
 }

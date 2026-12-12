@@ -41,14 +41,30 @@ public final class RequesterClientData {
     private final LinkedHashMap<RequesterItemIdentity, ItemStack> keys = new LinkedHashMap<>();
     private final List<HistoryLine> history = new ArrayList<>();
     private final List<Preset> presets = new ArrayList<>();
+    private final Path fileOverride;
     private boolean loaded;
     private long mutationVersion;
     private boolean searchPersistenceEnabled = true;
     private String persistedSearch = "";
+    private RequesterLayoutSettings layoutSettings = RequesterLayoutSettings.defaults();
+
+    private RequesterClientData() {
+        this(null);
+    }
+
+    private RequesterClientData(Path fileOverride) {
+        this.fileOverride = fileOverride;
+    }
 
     public static RequesterClientData get() {
         INSTANCE.load();
         return INSTANCE;
+    }
+
+    static RequesterClientData loadForTesting(Path file) {
+        RequesterClientData data = new RequesterClientData(file);
+        data.load();
+        return data;
     }
 
     public boolean isFavorite(RequesterItemIdentity id) { return favoriteAmounts.containsKey(id); }
@@ -59,6 +75,16 @@ public final class RequesterClientData {
     public List<Preset> presets() { return List.copyOf(presets); }
     public boolean searchPersistenceEnabled() { return searchPersistenceEnabled; }
     public String persistedSearch() { return persistedSearch; }
+    public RequesterLayoutSettings layoutSettings() { return layoutSettings; }
+
+    public void setLayoutSettings(RequesterLayoutSettings settings) {
+        layoutSettings = settings == null ? RequesterLayoutSettings.defaults() : settings;
+        save();
+    }
+
+    public void resetLayoutSettings() {
+        setLayoutSettings(RequesterLayoutSettings.defaults());
+    }
 
     public void setSearchPersistenceEnabled(boolean enabled) {
         searchPersistenceEnabled = enabled;
@@ -136,7 +162,7 @@ public final class RequesterClientData {
     }
 
     private Path file() {
-        return Path.of("config", "logistics", "requester-client.json");
+        return fileOverride != null ? fileOverride : Path.of("config", "logistics", "requester-client.json");
     }
 
     private void load() {
@@ -149,6 +175,7 @@ public final class RequesterClientData {
             if (root == null) return;
             searchPersistenceEnabled = !(root.get("searchPersistence") instanceof Boolean b) || b;
             persistedSearch = String.valueOf(root.getOrDefault("search", ""));
+            layoutSettings = readLayoutSettings(root.get("layoutSettings"));
             readKeyed(root.get("favorites"), favoriteAmounts);
             readKeyed(root.get("frequencies"), frequencies);
             Object recentObject = root.get("recents");
@@ -191,6 +218,25 @@ public final class RequesterClientData {
         }
     }
 
+    private static RequesterLayoutSettings readLayoutSettings(Object object) {
+        if (!(object instanceof Map<?, ?> map)) return RequesterLayoutSettings.defaults();
+        return new RequesterLayoutSettings(
+                RequesterLayoutSettings.parseMode(map.get("mode")),
+                readInt(map.get("customMaxWidth"), RequesterLayoutSettings.DEFAULT_MAX_WIDTH),
+                readInt(map.get("customMaxHeight"), RequesterLayoutSettings.DEFAULT_MAX_HEIGHT));
+    }
+
+    private static int readInt(Object value, int fallback) {
+        if (value instanceof Number number) return number.intValue();
+        if (value instanceof String text) {
+            try {
+                return Integer.parseInt(text.trim());
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return fallback;
+    }
+
     private void readKeyed(Object object, LinkedHashMap<RequesterItemIdentity, Integer> target) {
         if (!(object instanceof Map<?, ?> map)) return;
         for (Map.Entry<?, ?> e : map.entrySet()) {
@@ -213,6 +259,11 @@ public final class RequesterClientData {
             Map<String, Object> root = new LinkedHashMap<>();
             root.put("searchPersistence", searchPersistenceEnabled);
             root.put("search", persistedSearch);
+            Map<String, Object> layoutOut = new LinkedHashMap<>();
+            layoutOut.put("mode", layoutSettings.mode().name());
+            layoutOut.put("customMaxWidth", layoutSettings.customMaxWidth());
+            layoutOut.put("customMaxHeight", layoutSettings.customMaxHeight());
+            root.put("layoutSettings", layoutOut);
             root.put("favorites", keyed(favoriteAmounts));
             root.put("frequencies", keyed(frequencies));
             Map<String, Long> recentOut = new LinkedHashMap<>();
