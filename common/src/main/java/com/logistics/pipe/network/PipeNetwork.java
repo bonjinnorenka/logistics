@@ -56,20 +56,32 @@ public class PipeNetwork implements ILogisticsNetwork {
     private boolean cachedPowered;
 
     /** Probe the inventory face a local supplier pipe uses, falling back to the best face for legacy metadata. */
-    private static long maintenanceInsertableAmount(
+    private static DestinationCapacity maintenanceDestinationCapacity(
             IWorldView worldView, BlockPos requester, BlockPos inventory, IItemKey item) {
         Direction pipeToInventory = Direction.fromDelta(
                 inventory.getX() - requester.getX(),
                 inventory.getY() - requester.getY(),
                 inventory.getZ() - requester.getZ());
         if (pipeToInventory != null) {
-            return worldView.insertableAmountAt(inventory, pipeToInventory.getOpposite(), item);
+            Direction face = pipeToInventory.getOpposite();
+            return new DestinationCapacity(
+                    inventory,
+                    worldView.insertableAmountAt(inventory, face, item),
+                    worldView.minimumSlotCapacityAt(inventory, face));
         }
         long best = 0;
+        Direction bestFace = null;
         for (Direction face : Direction.values()) {
-            best = Math.max(best, worldView.insertableAmountAt(inventory, face, item));
+            long amount = worldView.insertableAmountAt(inventory, face, item);
+            if (amount > best) {
+                best = amount;
+                bestFace = face;
+            }
         }
-        return best;
+        return new DestinationCapacity(
+                inventory,
+                best,
+                bestFace == null ? 0 : worldView.minimumSlotCapacityAt(inventory, bestFace));
     }
 
     /**
@@ -83,7 +95,9 @@ public class PipeNetwork implements ILogisticsNetwork {
         this.graph = graph;
         this.worldView = worldView;
         this.controller = new NetworkController(graph::hopDistance,
-                (requester, inventory, item) -> maintenanceInsertableAmount(worldView, requester, inventory, item));
+                (requester, inventory, item) -> inventory != null
+                        ? maintenanceDestinationCapacity(worldView, requester, inventory, item)
+                        : worldView.orderedDestinationCapacity(requester, item));
         this.fluidOrderBook = new FluidOrderBook(graph::hopDistance);
         this.jobCoordinator = new JobCoordinator(controller);
         this.sinkResolver = new SinkResolver(graph, worldView);
@@ -286,6 +300,12 @@ public class PipeNetwork implements ILogisticsNetwork {
     @Override
     public Map<IItemKey, SupplyCapability> getSupplyCapabilities() {
         return controller.getSupplyCapabilities();
+    }
+
+    /** Provider pipe that committed the live in-flight cargo, when known. */
+    @Nullable
+    public BlockPos getOrderProvider(UUID orderId) {
+        return controller.getOrderProvider(orderId);
     }
 
     @Override
@@ -546,7 +566,7 @@ public class PipeNetwork implements ILogisticsNetwork {
         if (worldView == null) return;
         LogisticsProfiler.push("network_dispatch");
         try {
-            tickDispatch();
+            tickDispatch(gameTime);
             tickFluidDispatch();
         } finally {
             LogisticsProfiler.pop();
@@ -554,12 +574,12 @@ public class PipeNetwork implements ILogisticsNetwork {
         syncActiveOrderLedger();
     }
 
-    private void tickDispatch() {
+    private void tickDispatch(long gameTime) {
         controller.clearDeferredProviders();
         // Held for the whole drain: between a command being handed out and its result being recorded
         // the order is still queued at full size, so a stray-packet claim landing in that window
         // could settle the same queued amount a second time. claimStray refuses while it is open.
-        controller.beginDispatchDrain();
+        controller.beginDispatchDrain(gameTime);
         try {
             drainDispatch();
         } finally {
@@ -582,7 +602,7 @@ public class PipeNetwork implements ILogisticsNetwork {
                     NetDbg.out("[Network {}] Shipped: {} | {} items",
                             getNetworkIdShort(id), cmd.orderId().toString().substring(0, 8),
                             result.itemsHandled());
-                    controller.recordDispatched(cmd.orderId(), result.itemsHandled());
+                    controller.recordDispatched(cmd.orderId(), result.itemsHandled(), cmd.provider(), cmd.destinationKey());
                     if (worldView != null) {
                         worldView.orderDispatched(cmd.requester(), cmd.item(), result.itemsHandled(), cmd.orderId());
                     }

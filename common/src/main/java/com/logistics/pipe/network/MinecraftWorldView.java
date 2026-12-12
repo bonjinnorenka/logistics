@@ -3,12 +3,16 @@ package com.logistics.pipe.network;
 import com.logistics.core.lib.block.capability.PipeConnection;
 import com.logistics.core.lib.energy.IEnergyStorage;
 import com.logistics.core.lib.power.NetworkEnergySupplier;
+import com.logistics.core.lib.network.DestinationCapacity;
 import com.logistics.core.lib.network.IWorldView;
 import com.logistics.core.lib.network.NetworkDispatchHandler;
+import com.logistics.core.lib.network.NetworkDeliveryTerminal;
 import com.logistics.core.lib.network.NetworkSinkHandler;
 import com.logistics.core.lib.network.NetworkOrderDispatchObserver;
 import com.logistics.pipe.ItemPipe;
 import com.logistics.core.lib.pipe.PipeContext;
+import com.logistics.core.lib.pipe.RoutePlan;
+import com.logistics.core.lib.pipe.TravelingItem;
 import com.logistics.pipe.block.PipeBlock;
 import com.logistics.pipe.block.entity.PipeBlockEntity;
 import com.logistics.core.lib.pipe.Module;
@@ -17,6 +21,7 @@ import java.util.List;
 import java.util.UUID;
 import com.logistics.core.lib.storage.IItemKey;
 import com.logistics.core.lib.storage.IItemStorage;
+import com.logistics.core.lib.storage.ISlottedItemStorage;
 import com.logistics.core.lib.storage.ItemStorageLookup;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -153,6 +158,81 @@ public class MinecraftWorldView implements IWorldView {
         IItemStorage storage = ItemStorageLookup.find(level, inventoryPos, face);
         if (storage == null) return 0;
         return storage.insert(item, Long.MAX_VALUE, true);
+    }
+
+    @Override
+    public long minimumSlotCapacityAt(BlockPos inventoryPos, Direction face) {
+        if (!level.hasChunkAt(inventoryPos)) return 0;
+        if (!(ItemStorageLookup.find(level, inventoryPos, face) instanceof ISlottedItemStorage slotted)) return 0;
+        long minimum = Long.MAX_VALUE;
+        for (int slot = 0; slot < slotted.slotCount(); slot++) {
+            long capacity = slotted.slotCapacity(slot);
+            if (capacity > 0) minimum = Math.min(minimum, capacity);
+        }
+        return minimum == Long.MAX_VALUE ? 0 : minimum;
+    }
+
+    @Override
+    public DestinationCapacity orderedDestinationCapacity(BlockPos requester, IItemKey item) {
+        if (!level.hasChunkAt(requester)) return new DestinationCapacity(requester, 0);
+        if (!(level.getBlockEntity(requester) instanceof PipeBlockEntity pipeEntity)) {
+            return DestinationCapacity.unknown(null);
+        }
+        BlockState state = level.getBlockState(requester);
+        if (!(state.getBlock() instanceof PipeBlock pipeBlock) || pipeBlock.getPipe() == null) {
+            return DestinationCapacity.unknown(null);
+        }
+
+        ItemPipe pipe = pipeBlock.getPipe();
+        PipeContext ctx = pipeEntity.createContext();
+        List<Direction> inventoryFaces = ctx.getInventoryConnections();
+        if (inventoryFaces.isEmpty()) {
+            // A disconnected endpoint has no physical delivery path. Blocking dispatch is
+            // quiescent backpressure; reconnecting the endpoint makes the next probe pass.
+            return new DestinationCapacity(requester, 0);
+        }
+
+        ItemStack probeStack = item.toStack(1);
+        if (probeStack.isEmpty()) return DestinationCapacity.unknown(null);
+        ItemStack terminalProbeStack = probeStack.copy();
+        terminalProbeStack.setCount(probeStack.getMaxStackSize());
+
+        Direction terminalFace = null;
+        NetworkDeliveryTerminal terminal = null;
+        for (Direction direction : inventoryFaces) {
+            if (level.getBlockEntity(requester.relative(direction)) instanceof NetworkDeliveryTerminal candidate
+                    && candidate.acceptsNetworkDelivery(requester, terminalProbeStack)) {
+                terminalFace = direction;
+                terminal = candidate;
+                break;
+            }
+        }
+
+        TravelingItem probeItem = new TravelingItem(probeStack, Direction.NORTH, 0.0f, requester);
+        RoutePlan plan = pipe.routeOrderDestination(ctx, probeItem, inventoryFaces);
+        Direction planFace = plan.getType() == RoutePlan.Type.REROUTE && plan.getDirections().size() == 1
+                ? plan.getDirections().getFirst() : null;
+        Direction face = pipe.orderDestinationPrecedesNetworkRouting(ctx) && planFace != null
+                ? planFace
+                : terminalFace != null ? terminalFace : planFace;
+        if (face == null) {
+            return new DestinationCapacity(requester, 0);
+        }
+
+        BlockPos inventoryPos = requester.relative(face);
+        long insertable;
+        IItemStorage storage = ItemStorageLookup.find(level, inventoryPos, face.getOpposite());
+        if (storage != null) {
+            insertable = storage.insert(item, Long.MAX_VALUE, true);
+        } else if (terminal != null && requester.relative(terminalFace).equals(inventoryPos)) {
+            insertable = terminal.hasRoomForNetworkDelivery(requester, terminalProbeStack)
+                    ? probeStack.getMaxStackSize() : 0;
+        } else {
+            insertable = 0;
+        }
+        insertable = pipe.insertableForOrder(ctx, probeStack, face, insertable);
+        return new DestinationCapacity(
+                inventoryPos, insertable, minimumSlotCapacityAt(inventoryPos, face.getOpposite()));
     }
 
     @Override

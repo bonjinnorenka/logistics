@@ -3,7 +3,6 @@ package com.logistics.pipe.modules;
 import com.logistics.LogisticsConfigHost;
 import com.logistics.LogisticsPipe;
 
-import com.logistics.core.lib.pipe.RoutingModule;
 import com.logistics.core.lib.pipe.TransferHandlerModule;
 
 import com.logistics.LogisticsPipe;
@@ -70,7 +69,8 @@ import java.util.UUID;
  * ingredient orders for all queued entries are placed immediately so materials arrive in
  * parallel rather than serially.
  */
-public class CraftingModule implements MenuModule, TickingModule, RoutingModule, DispatchableModule, TransferHandlerModule {
+public class CraftingModule implements MenuModule, TickingModule, OrderRoutingModule, DispatchableModule,
+        TransferHandlerModule, OrderCapacityModule {
     // Energy cost per item dispatched (drawn through the Power Junction).
     private static final long RF_PER_ITEM = 20;
 
@@ -953,6 +953,30 @@ public class CraftingModule implements MenuModule, TickingModule, RoutingModule,
     public boolean canAcceptFromNonPipe(PipeContext ctx, Direction from) {
         Direction autocrafterDir = findAutocrafterDirection(ctx);
         return autocrafterDir != null && autocrafterDir == from;
+    }
+
+    /**
+     * Exact ingredient capacity of the autocrafter for one item. Generic container simulation can
+     * count recipe slots configured for a different ingredient; those slots are not usable by the
+     * distribution logic in {@link #onTransferToStorage}.
+     */
+    @Override
+    public long insertableForOrder(PipeContext ctx, ItemStack stack, Direction direction) {
+        Direction autocrafterDir = findAutocrafterDirection(ctx);
+        if (autocrafterDir == null || autocrafterDir != direction || !isIngredient(ctx, stack)) return -1;
+
+        BlockPos autocrafterPos = ctx.pos().relative(autocrafterDir);
+        if (!(ctx.world().getBlockEntity(autocrafterPos) instanceof CrafterBlockEntity crafter)) return 0;
+
+        String itemId = BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
+        long capacity = 0;
+        for (int slot = 0; slot < 9; slot++) {
+            if (!itemId.equals(getIngredientItem(ctx, slot))) continue;
+            ItemStack inSlot = crafter.getItem(slot);
+            if (!inSlot.isEmpty() && !ItemStack.isSameItemSameComponents(inSlot, stack)) continue;
+            capacity += Math.max(0, stack.getMaxStackSize() - inSlot.getCount());
+        }
+        return capacity;
     }
 
     /**

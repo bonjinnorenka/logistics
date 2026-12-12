@@ -3,7 +3,7 @@ package com.logistics.pipe.modules;
 import com.logistics.LogisticsConfigHost;
 import com.logistics.LogisticsPipe;
 
-import com.logistics.core.lib.pipe.RoutingModule;
+import com.logistics.core.lib.pipe.NetworkRoutingModule;
 
 import com.logistics.pipe.network.NetDbg;
 import com.logistics.pipe.network.NetworkRegistry;
@@ -32,7 +32,7 @@ import java.util.List;
  * <p>Add this module to pipes that should participate in smart routing (Provider, Requester, Routing pipes).
  * Regular transport pipes (copper, iron, etc.) should NOT have this module.
  */
-public class NetworkRouterModule implements Module, RoutingModule {
+public class NetworkRouterModule implements Module, NetworkRoutingModule {
     // Energy cost to assign a destination for an unrouted item.
     private static final long RF_PER_ROUTE = 2;
     // Power-status tint: green = powered network link, red = anything else (unpowered, inventory, machine).

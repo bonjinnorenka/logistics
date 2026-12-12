@@ -5,6 +5,7 @@ import com.logistics.pipe.network.NetDbg;
 import com.logistics.core.lib.network.FulfillmentMode;
 import com.logistics.core.lib.network.ILogisticsNetwork;
 import com.logistics.core.lib.pipe.MenuModule;
+import com.logistics.core.lib.pipe.OrderRoutingModule;
 import com.logistics.core.lib.pipe.TickingModule;
 import com.logistics.core.lib.resource.ResourceId;
 import com.logistics.core.lib.compat.NbtCompat;
@@ -14,7 +15,6 @@ import com.logistics.core.lib.storage.ItemStorageLookup;
 import com.logistics.core.lib.pipe.PipeContext;
 import com.logistics.core.lib.pipe.PipeHud;
 import com.logistics.core.lib.pipe.RoutePlan;
-import com.logistics.core.lib.pipe.RoutingModule;
 import com.logistics.core.lib.pipe.TravelingItem;
 import com.logistics.pipe.block.entity.PipeBlockEntity;
 import com.logistics.pipe.network.NetworkRegistry;
@@ -50,7 +50,7 @@ import java.util.stream.Collectors;
  *
  * <p>Energy: costs {@value #RF_PER_REQUEST} RF per order placed (drawn through the Power Junction).
  */
-public class RequesterModule implements MenuModule, TickingModule, RoutingModule {
+public class RequesterModule implements MenuModule, TickingModule, OrderRoutingModule {
     private static final String REQUESTS = "requests";
     private static final String REQUESTER_DIRECTION = "requester_direction";
     private static final String TICKS_SINCE_REQUEST = "ticks_since_request";
