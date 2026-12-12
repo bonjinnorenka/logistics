@@ -10,6 +10,8 @@ import com.logistics.LogisticsPipe;
 import com.logistics.core.lib.network.ILogisticsNetwork;
 import com.logistics.core.lib.pipe.DispatchableModule;
 import com.logistics.core.lib.pipe.MenuModule;
+import com.logistics.core.lib.pipe.OrderRoutingModule;
+import com.logistics.core.lib.pipe.RoutePlan;
 import com.logistics.core.lib.pipe.TickingModule;
 import com.logistics.pipe.network.NetDbg;
 import com.logistics.core.lib.resource.ResourceId;
@@ -93,7 +95,7 @@ import java.util.UUID;
  * is disabled for them and RESERVE/GUARDED behave as SUPPLY rather than silently meaning something
  * else. SEEDED and SAMPLE are per-view and keep working everywhere.
  */
-public class ProviderModule implements MenuModule, TickingModule, DispatchableModule {
+public class ProviderModule implements MenuModule, TickingModule, DispatchableModule, OrderRoutingModule {
     private static final String TICKS_SINCE_SCAN = "ticks_since_scan";
     public static final String MODE = "mode";
     public static final String FILTER_ITEMS = "filter_items";
@@ -393,6 +395,33 @@ public class ProviderModule implements MenuModule, TickingModule, DispatchableMo
     /** Items pulled from a neighboring inventory: the amount and where it came from (for refunds/routing). */
     private record Extraction(long amount, Direction dir, IItemStorage storage) {
         static final Extraction NONE = new Extraction(0, null, null);
+    }
+
+    /**
+     * Cargo explicitly returned to a provider pipe must re-enter one of that provider's inventories.
+     * Default pipe routing only knows pipe exits, so without this terminal rule a multi-exit provider
+     * can send returned stock into another pipe run and eventually drop it.
+     */
+    @Override
+    public RoutePlan route(PipeContext ctx, TravelingItem item, List<Direction> options) {
+        BlockPos destination = item.getDestination();
+        if (destination == null || !destination.equals(ctx.pos())) return RoutePlan.pass();
+
+        IItemKey key = ItemStorageLookup.of(item.getStack());
+        Direction bestDirection = null;
+        long bestInsertable = 0;
+        for (Direction direction : ctx.getInventoryConnections()) {
+            if (!options.contains(direction)) continue;
+            BlockPos targetPos = ctx.pos().relative(direction);
+            IItemStorage storage = ItemStorageLookup.find(ctx.world(), targetPos, direction.getOpposite());
+            if (storage == null) continue;
+            long insertable = storage.insert(key, item.getStack().getCount(), true);
+            if (insertable > bestInsertable) {
+                bestInsertable = insertable;
+                bestDirection = direction;
+            }
+        }
+        return bestDirection != null ? RoutePlan.reroute(bestDirection) : RoutePlan.pass();
     }
 
     /**
