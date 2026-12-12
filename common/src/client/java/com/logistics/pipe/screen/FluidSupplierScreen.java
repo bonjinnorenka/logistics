@@ -112,7 +112,7 @@ public class FluidSupplierScreen extends AbstractContainerScreen<FluidSupplierSc
         pendingMinThreshold = menu.getMinThresholdOrdinal();
 
         amountField = new EditBox(
-                this.font, leftPos + FIELD_X, topPos + FIELD_Y, FIELD_WIDTH, FIELD_HEIGHT, Component.literal("Amount"));
+                this.font, leftPos + FIELD_X, topPos + FIELD_Y, FIELD_WIDTH, FIELD_HEIGHT, Component.translatable("gui.logistics.fluid_supplier.amount"));
         amountField.setMaxLength(6);
         amountField.setValue(String.valueOf(menu.getTargetMb()));
         addRenderableWidget(amountField);
