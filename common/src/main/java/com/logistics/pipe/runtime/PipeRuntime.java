@@ -12,6 +12,7 @@ import com.logistics.core.lib.network.ILogisticsNetwork;
 import com.logistics.core.lib.network.NetworkSinkHandler;
 import com.logistics.pipe.ItemPipe;
 import com.logistics.pipe.modules.NetworkRouterModule;
+import com.logistics.pipe.modules.VoidModule;
 import com.logistics.core.lib.pipe.PipeContext;
 import com.logistics.pipe.block.PipeBlock;
 import com.logistics.pipe.block.entity.PipeBlockEntity;
@@ -743,12 +744,13 @@ public final class PipeRuntime {
             EscapeState state = pending.pop();
             if (!visited.add(state)) continue;
             BlockPos pipePos = state.pos();
-            if (!(world.getBlockEntity(pipePos) instanceof PipeBlockEntity)) {
+            if (!(world.getBlockEntity(pipePos) instanceof PipeBlockEntity pipeEntity)) {
                 // A connected non-pipe is an inventory-like endpoint; an unloaded pipe is not evidence
                 // that the branch terminates anywhere useful.
                 if (!(world.getBlockState(pipePos).getBlock() instanceof PipeBlock)) return true;
                 continue;
             }
+            if (isVoidPipe(pipeEntity)) return true;
             if (!(world.getBlockState(pipePos).getBlock() instanceof PipeBlock pipeBlock)) continue;
 
             for (Direction exit : Direction.values()) {
@@ -761,12 +763,18 @@ public final class PipeRuntime {
                     if (!(world.getBlockState(targetPos).getBlock() instanceof PipeBlock)) return true;
                     continue;
                 }
-                if (targetPipe.canAcceptFrom(exit.getOpposite(), item.getStack())) {
-                    pending.push(new EscapeState(targetPos, exit.getOpposite()));
-                }
+                if (!targetPipe.canAcceptFrom(exit.getOpposite(), item.getStack())) continue;
+                if (isVoidPipe(targetPipe)) return true;
+                pending.push(new EscapeState(targetPos, exit.getOpposite()));
             }
         }
         return false;
+    }
+
+    private static boolean isVoidPipe(PipeBlockEntity pipeEntity) {
+        if (!(pipeEntity.getBlockState().getBlock() instanceof PipeBlock pipeBlock)) return false;
+        ItemPipe pipe = pipeBlock.getPipe();
+        return pipe != null && pipe.getModule(VoidModule.class, pipeEntity) != null;
     }
 
     private record EscapeState(BlockPos pos, Direction backDirection) {}

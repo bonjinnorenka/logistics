@@ -222,6 +222,12 @@ public final class PipeFlowGameTestRegistration {
         PipeFlowGameTestBody.testMergerOutputDeadEndBranchDoesNotShuttle(context);
     }
 
+    /** A void pipe is a valid terminal for cargo reversing out of a dead end. */
+    @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 60)
+    public static void testDeadEndReverseCanTerminateInVoidPipe(GameTestHelper context) {
+        PipeFlowGameTestBody.testDeadEndReverseCanTerminateInVoidPipe(context);
+    }
+
     /** Misrouted cargo in a dead-end pipe reverses out instead of being dropped. */
     @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 60)
     public static void testDeadEndPipeCargoReversesOut(GameTestHelper context) {

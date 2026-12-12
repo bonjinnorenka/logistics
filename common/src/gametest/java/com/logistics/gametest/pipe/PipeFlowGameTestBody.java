@@ -1270,6 +1270,45 @@ public class PipeFlowGameTestBody {
         });
     }
 
+    /** A void pipe is a valid terminal for cargo reversing out of a dead end. */
+    public static void testDeadEndReverseCanTerminateInVoidPipe(GameTestHelper context) {
+        BlockPos voidPos = new BlockPos(0, 1, 4);
+        BlockPos junctionPos = new BlockPos(1, 1, 4);
+        BlockPos leafPos = new BlockPos(2, 1, 4);
+
+        context.setBlock(voidPos, LogisticsPipe.BLOCK.ITEM_VOID_PIPE);
+        context.setBlock(junctionPos, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        context.setBlock(leafPos, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+
+        PipeBlockEntity leaf = (PipeBlockEntity) context.getBlockEntity(leafPos);
+        TravelingItem diamond = new TravelingItem(new ItemStack(Items.DIAMOND), Direction.EAST, 0.2f);
+        if (!leaf.forceAddItem(diamond, Direction.WEST)) {
+            context.fail("Void-terminal dead end should accept the injected diamond");
+            return;
+        }
+
+        context.runAfterDelay(35, () -> {
+            PipeBlockEntity junction = (PipeBlockEntity) context.getBlockEntity(junctionPos);
+            PipeBlockEntity voidPipe = (PipeBlockEntity) context.getBlockEntity(voidPos);
+            if (!leaf.getTravelingItems().isEmpty()
+                    || !junction.getTravelingItems().isEmpty()
+                    || !voidPipe.getTravelingItems().isEmpty()) {
+                context.fail("Cargo did not terminate in the void pipe: leaf=" + describeItems(leaf)
+                        + ", junction=" + describeItems(junction) + ", void=" + describeItems(voidPipe));
+                return;
+            }
+            AABB around = new AABB(context.absolutePos(junctionPos)).inflate(3.0);
+            long dropped = context.getLevel().getEntitiesOfClass(ItemEntity.class, around,
+                    entity -> entity.getItem().is(Items.DIAMOND)).stream()
+                    .mapToLong(entity -> entity.getItem().getCount()).sum();
+            if (dropped != 0) {
+                context.fail("Void-terminal cargo should be discarded by the pipe, not dropped; dropped=" + dropped);
+                return;
+            }
+            context.succeed();
+        });
+    }
+
     /**
      * Cargo misrouted into a dead-end pipe may reverse out through the only connected arm.
      *
