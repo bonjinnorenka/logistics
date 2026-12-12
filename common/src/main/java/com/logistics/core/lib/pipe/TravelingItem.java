@@ -59,6 +59,7 @@ public class TravelingItem {
                     Codec.INT.optionalFieldOf("ttl", ITEM_TTL).forGetter(t -> t.remainingTtl),
                     Codec.BOOL.optionalFieldOf("remoteOrderDelivery", false).forGetter(t -> t.remoteOrderDelivery),
                     Codec.BOOL.optionalFieldOf("fallbackSinkDelivery", false).forGetter(t -> t.fallbackSinkDelivery),
+                    Codec.BOOL.optionalFieldOf("providerReturnDelivery", false).forGetter(t -> t.providerReturnDelivery),
                     Codec.STRING.xmap(java.util.UUID::fromString, java.util.UUID::toString)
                             .optionalFieldOf("deliveryId")
                             .forGetter(t -> java.util.Optional.ofNullable(t.deliveryId)),
@@ -68,7 +69,8 @@ public class TravelingItem {
     private static TravelingItem fromCodec(
             ItemStack stack, Direction direction, float speed, float progress, boolean routed,
             java.util.Optional<BlockPos> destination, int remainingTtl, boolean remoteOrderDelivery,
-            boolean fallbackSinkDelivery, java.util.Optional<java.util.UUID> deliveryId, long insertedAtGameTime) {
+            boolean fallbackSinkDelivery, boolean providerReturnDelivery,
+            java.util.Optional<java.util.UUID> deliveryId, long insertedAtGameTime) {
         TravelingItem item = new TravelingItem(stack, direction, speed);
         item.progress = progress;
         item.routed = routed;
@@ -76,6 +78,7 @@ public class TravelingItem {
         item.remainingTtl = remainingTtl;
         item.remoteOrderDelivery = remoteOrderDelivery;
         item.fallbackSinkDelivery = fallbackSinkDelivery;
+        item.providerReturnDelivery = providerReturnDelivery;
         item.deliveryId = deliveryId.orElse(null);
         item.insertedAtGameTime = insertedAtGameTime;
         item.persistedCargo = true;
@@ -106,6 +109,8 @@ public class TravelingItem {
     private boolean remoteOrderDelivery;
     /** Whether {@code destination} denotes a fallback sink endpoint rather than an order/requester. */
     private boolean fallbackSinkDelivery;
+    /** Whether {@code destination} is the provider pipe chosen for rejected ordered cargo. */
+    private boolean providerReturnDelivery;
     /** Transient evidence that this packet came out of storage during this boot and still needs reconciliation. */
     private transient boolean persistedCargo;
 
@@ -225,6 +230,7 @@ public class TravelingItem {
      */
     public void setDestination(@Nullable BlockPos destination) {
         this.destination = destination;
+        providerReturnDelivery = false;
     }
 
     /**
@@ -286,6 +292,15 @@ public class TravelingItem {
 
     public void clearFallbackSinkDelivery() {
         this.fallbackSinkDelivery = false;
+    }
+
+    /** Mark that this packet is being returned to the provider pipe that committed it. */
+    public void markProviderReturnDelivery() {
+        this.providerReturnDelivery = true;
+    }
+
+    public boolean isProviderReturnDelivery() {
+        return providerReturnDelivery;
     }
 
     public boolean isPersistedCargo() {

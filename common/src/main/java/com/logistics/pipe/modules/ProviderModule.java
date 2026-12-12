@@ -405,7 +405,9 @@ public class ProviderModule implements MenuModule, TickingModule, DispatchableMo
     @Override
     public RoutePlan route(PipeContext ctx, TravelingItem item, List<Direction> options) {
         BlockPos destination = item.getDestination();
-        if (destination == null || !destination.equals(ctx.pos())) return RoutePlan.pass();
+        if (!item.isProviderReturnDelivery() || destination == null || !destination.equals(ctx.pos())) {
+            return RoutePlan.pass();
+        }
 
         IItemKey key = ItemStorageLookup.of(item.getStack());
         Direction bestDirection = null;

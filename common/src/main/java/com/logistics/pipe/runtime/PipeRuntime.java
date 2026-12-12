@@ -605,6 +605,7 @@ public final class PipeRuntime {
                     Direction refusedTowardProvider = item.getDirection();
                     Deliveries.abandon(network, item);
                     item.setDestination(provider);
+                    item.markProviderReturnDelivery();
                     item.resetTtl();
                     ctx.blockEntity().forceAddItem(item, refusedTowardProvider);
                     return true;

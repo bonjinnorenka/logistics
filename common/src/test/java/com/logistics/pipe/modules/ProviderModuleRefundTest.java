@@ -128,12 +128,25 @@ class ProviderModuleRefundTest extends MinecraftTestEnvironment {
         chest.setItem(0, new ItemStack(Items.IRON_INGOT, 1));
         TravelingItem returned = new TravelingItem(
                 new ItemStack(Items.IRON_INGOT, 4), Direction.WEST, 0.05f, PIPE_POS);
+        returned.markProviderReturnDelivery();
 
         RoutePlan plan = new ProviderModule(64, 4).route(
                 ctx, returned, List.of(Direction.NORTH, Direction.EAST, Direction.SOUTH));
 
         assertThat(plan.getType()).isEqualTo(RoutePlan.Type.REROUTE);
         assertThat(plan.getDirections()).containsExactly(Direction.EAST);
+    }
+
+    @Test
+    @DisplayName("ordinary cargo ordered to the same pipe is not claimed as a provider return")
+    void ordinaryCargoAtProviderPipe_isNotClaimedAsReturn() {
+        TravelingItem ordered = new TravelingItem(
+                new ItemStack(Items.IRON_INGOT, 4), Direction.WEST, 0.05f, PIPE_POS);
+
+        RoutePlan plan = new ProviderModule(64, 4).route(
+                ctx, ordered, List.of(Direction.NORTH, Direction.EAST, Direction.SOUTH));
+
+        assertThat(plan.getType()).isEqualTo(RoutePlan.Type.PASS);
     }
 
     // ==================== Helpers ====================
