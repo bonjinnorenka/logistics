@@ -28,8 +28,10 @@ import com.logistics.pipe.network.LogisticsWorldData;
 import com.logistics.pipe.network.NetworkRegistry;
 import com.logistics.pipe.network.PipeNetwork;
 import com.logistics.pipe.runtime.PipeRuntime;
+import com.logistics.pipe.render.PipeStaticVisualState;
 import com.logistics.core.lib.pipe.TravelingItem;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -78,6 +80,10 @@ public class PipeBlockEntity extends BaseBlockEntity
     private final PipeConnection.Type[] connectionTypes = new PipeConnection.Type[6];
     private boolean connectionCacheDirty = true;
 
+    // Immutable client-render snapshot. Written on the client thread after sync; read by chunk mesh workers.
+    private volatile PipeStaticVisualState staticVisualState;
+    private ItemStaticVisualInputs staticVisualInputs;
+
     // Energy storage (only created for pipes with energy capability)
     @Nullable
     private final EnergyComponent energy;
@@ -97,6 +103,72 @@ public class PipeBlockEntity extends BaseBlockEntity
             this.energy = new EnergyComponent(1000, 100, 0, this::setChanged);
         } else {
             this.energy = null;
+        }
+    }
+
+    @Override
+    public void setLevel(Level level) {
+        super.setLevel(level);
+        refreshStaticVisualState();
+    }
+
+    /** Current immutable static-geometry snapshot, or null before the first client sync is applied. */
+    @Nullable
+    public PipeStaticVisualState getStaticVisualState() {
+        return staticVisualState;
+    }
+
+    /** Recomputes the client visual snapshot when blockstate-driven inputs may have changed. */
+    public void refreshStaticVisualStateIfStale() {
+        if (level != null
+                && level.isClientSide()
+                && (staticVisualState == null || staticVisualState.sourceState() != getBlockState())) {
+            refreshStaticVisualState();
+        }
+    }
+
+    private void refreshStaticVisualStateAfterSync() {
+        if (level != null
+                && level.isClientSide()
+                && (staticVisualState == null
+                        || staticVisualInputs == null
+                        || !staticVisualInputs.matches(connectionTypes, poweredArmMask, moduleState)
+                        || staticVisualState.sourceState() != getBlockState())) {
+            refreshStaticVisualState();
+        }
+    }
+
+    private static final class ItemStaticVisualInputs {
+        private final PipeConnection.Type[] connectionTypes;
+        private final int poweredArmMask;
+        private final net.minecraft.nbt.CompoundTag moduleState;
+
+        private ItemStaticVisualInputs(
+                PipeConnection.Type[] connectionTypes, int poweredArmMask, net.minecraft.nbt.CompoundTag moduleState) {
+            this.connectionTypes = Arrays.copyOf(connectionTypes, connectionTypes.length);
+            this.poweredArmMask = poweredArmMask;
+            this.moduleState = moduleState.copy();
+        }
+
+        private boolean matches(
+                PipeConnection.Type[] currentConnections, int currentPoweredArmMask, net.minecraft.nbt.CompoundTag currentModuleState) {
+            return poweredArmMask == currentPoweredArmMask
+                    && Arrays.equals(connectionTypes, currentConnections)
+                    && moduleState.equals(currentModuleState);
+        }
+    }
+
+    private void refreshStaticVisualState() {
+        if (level == null || !level.isClientSide()) {
+            return;
+        }
+        PipeStaticVisualState previous = staticVisualState;
+        PipeStaticVisualState next = PipeStaticVisualState.forItemPipe(this);
+        staticVisualState = next;
+        staticVisualInputs = new ItemStaticVisualInputs(connectionTypes, poweredArmMask, moduleState);
+        if (!next.equals(previous)) {
+            BlockState state = getBlockState();
+            level.sendBlockUpdated(worldPosition, state, state, net.minecraft.world.level.block.Block.UPDATE_ALL);
         }
     }
 
@@ -403,6 +475,8 @@ public class PipeBlockEntity extends BaseBlockEntity
             energy.readNbt(pipeData, "Energy");
         }
 
+        refreshStaticVisualStateAfterSync();
+
         long durationMs = (System.nanoTime() - readStart) / 1_000_000L;
         if (durationMs >= 2L && Boolean.getBoolean("logistics.timing")) {
             com.logistics.LogisticsMod.LOGGER.debug(
@@ -415,6 +489,7 @@ public class PipeBlockEntity extends BaseBlockEntity
 
     public static void tick(
             Level world, BlockPos pos, BlockState state, PipeBlockEntity blockEntity) {
+        blockEntity.refreshStaticVisualStateIfStale();
         if (!world.isClientSide()) {
             blockEntity.restorePersistedDeliveries(world, pos);
         }

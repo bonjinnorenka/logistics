@@ -1,48 +1,27 @@
 package com.logistics.pipe.render;
 
-import com.logistics.LogisticsMod;
+import com.logistics.core.config.ClientRenderSettings;
 import com.logistics.core.lib.client.render.FluidBoxRenderer;
-import com.logistics.core.lib.client.render.VanillaQuadBaker;
-import com.logistics.core.lib.pipe.CoreDecoration;
 import com.logistics.core.lib.pipe.FluidColumnGeometry;
-import com.logistics.core.lib.pipe.PipeContext;
-import com.logistics.core.lib.resource.ResourceId;
-import com.logistics.pipe.FluidPipe;
 import com.logistics.pipe.block.FluidConnection;
 import com.logistics.pipe.block.entity.FluidPipeBlockEntity;
-import com.logistics.pipe.render.model.PipeGeometry;
-import com.logistics.pipe.render.model.PipeModelResolver;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
-import com.mojang.math.Axis;
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
-import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderType;
-import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.client.renderer.blockentity.BlockEntityRenderer;
 import net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider;
-import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.core.Direction;
 import net.minecraft.world.level.Level;
-import org.jetbrains.annotations.Nullable;
+import net.minecraft.world.phys.Vec3;
 
 /**
- * Renders fluid pipes: the pipe body (core + connection arms) via the shared code-baked geometry
- * pipeline, and the contained fluid using the fluid's own still sprite/tint (via the shared
- * {@link FluidBoxRenderer}), filled in the central node proportional to the buffer level.
- *
- * <p>MC 1.21.1 uses the classic {@link BlockEntityRenderer} API (no render-state / SubmitNodeCollector):
- * geometry is drawn directly into {@link MultiBufferSource} buffers via {@code putBulkData}, mirroring the
- * item {@code PipeBlockEntityRenderer}.
+ * Renders only the fluid contained in fluid pipes. Static pipe bodies and connection arms are
+ * rendered by the NeoForge chunk mesh model; this renderer performs no body-model collection,
+ * sprite lookup, or buffer acquisition for empty pipes.
  */
 public class FluidPipeBlockEntityRenderer implements BlockEntityRenderer<FluidPipeBlockEntity> {
-
-    private static final String MODEL_PREFIX = "block/pipe/";
 
     // Pipe geometry in block units: the core spans 4..12 px (0.25..0.75); arms run from the core face
     // to the block edge. The fluid is inset 0.1 px from the inner walls on all four longitudinal sides.
@@ -64,17 +43,17 @@ public class FluidPipeBlockEntityRenderer implements BlockEntityRenderer<FluidPi
     // A pipe with less display fill than this reads as empty (the eased fill decays toward 0 but never hits it).
     private static final float EMPTY_EPSILON = 0.004F;
 
-    // Body geometry never changes at runtime — cache built quads by model id and sprites by texture base.
-    private final Map<ResourceId, List<BakedQuad>> codeQuadCache = new HashMap<>();
-    private final Map<String, TextureAtlasSprite> spriteCache = new HashMap<>();
-
     public FluidPipeBlockEntityRenderer(BlockEntityRendererProvider.Context ctx) {}
 
-    /** A body model part (core or directional arm) with an optional ARGB tint. */
-    private record ModelRenderInfo(ResourceId modelId, int color, @Nullable Direction armDirection) {
-        ModelRenderInfo(ResourceId modelId, @Nullable Direction armDirection) {
-            this(modelId, 0xFFFFFFFF, armDirection);
-        }
+    @Override
+    public boolean shouldRender(FluidPipeBlockEntity entity, Vec3 cameraPos) {
+        double distance = ClientRenderSettings.dynamicRenderDistance();
+        double dx = entity.getBlockPos().getX() + 0.5 - cameraPos.x;
+        double dy = entity.getBlockPos().getY() + 0.5 - cameraPos.y;
+        double dz = entity.getBlockPos().getZ() + 0.5 - cameraPos.z;
+        return ClientRenderSettings.renderTransportFluids()
+                && entity.hasDisplayFluidForRender()
+                && dx * dx + dy * dy + dz * dz <= distance * distance;
     }
 
     @Override
@@ -86,122 +65,25 @@ public class FluidPipeBlockEntityRenderer implements BlockEntityRenderer<FluidPi
             int packedLight,
             int packedOverlay) {
 
-        FluidPipe def = entity.fluidPipe();
-        Level level = entity.getLevel();
-        if (level == null) return;
-
-        List<ModelRenderInfo> models = collectModels(entity, def);
-        boolean[] connectedArms = new boolean[6];
-        for (Direction direction : Direction.values()) {
-            connectedArms[direction.get3DDataValue()] = entity.connection(direction) != FluidConnection.NONE;
-        }
-
-        VertexConsumer body = bufferSource.getBuffer(RenderType.cutout());
-        for (ModelRenderInfo info : models) {
-            renderCodeModel(info.modelId(), info.armDirection(), info.color(), poseStack, body, packedLight, packedOverlay);
-        }
-
-        renderFluid(entity, connectedArms, poseStack, bufferSource, packedLight, level, partialTick);
-    }
-
-    /** Build the ordered list of body parts (core, decorations, arms) for this pipe's current state. */
-    private List<ModelRenderInfo> collectModels(FluidPipeBlockEntity entity, @Nullable FluidPipe def) {
-        List<ModelRenderInfo> models = new ArrayList<>();
-        String base = def != null ? def.modelBase() : "";
-        // The merger (output) and extractor (pull) mark their single feature face with the arrow texture,
-        // like the item Merger/Extractor pipes.
-        Direction feature = def != null && def.usesFeatureFace() ? entity.featureDirection() : null;
-
-        // Hosted modules may override the core/arm model (e.g. weathering) and add core overlays (e.g.
-        // markings). Most kinds compose only a transport module, so these return defaults/empty.
-        PipeContext ctx = def != null ? entity.createContext() : null;
-
-        ResourceId coreOverride = ctx != null ? def.coreModelOverride(ctx) : null;
-        models.add(coreOverride != null
-                ? new ModelRenderInfo(coreOverride, null)
-                : modelInfo(base + "_core", null));
-        if (ctx != null) {
-            for (CoreDecoration decoration : def.getCoreDecorations(ctx)) {
-                models.add(new ModelRenderInfo(decoration.modelId(), decoration.color(), null));
+        RenderBenchmark.recordFluidBerCall();
+        long benchmarkStart = RenderBenchmark.start();
+        boolean renderedFluid = false;
+        try {
+            Level level = entity.getLevel();
+            if (level == null
+                    || !ClientRenderSettings.renderTransportFluids()
+                    || !ClientRenderSettings.withinDynamicRenderDistance(entity.getBlockPos())) {
+                return;
             }
-        }
-        for (Direction direction : Direction.values()) {
-            if (entity.connection(direction) == FluidConnection.NONE) {
-                continue;
-            }
-            ResourceId armOverride = ctx != null ? def.armModelOverride(ctx, direction) : null;
-            if (armOverride != null) {
-                models.add(new ModelRenderInfo(armOverride, direction));
-            } else {
-                String armBase = direction == feature ? base + "_feature" : base + "_arm";
-                models.add(modelInfo(armBase, direction));
-            }
-        }
-        return models;
-    }
 
-    private static ModelRenderInfo modelInfo(String base, @Nullable Direction armDirection) {
-        return new ModelRenderInfo(LogisticsMod.modId(MODEL_PREFIX + base), armDirection);
-    }
-
-    /** Build (and cache) the code-generated quads for a fluid pipe part model id. */
-    private List<BakedQuad> codeQuads(ResourceId modelId) {
-        return codeQuadCache.computeIfAbsent(modelId, id -> {
-            // Same contract the item pipe renderer enforces: ids are produced as
-            // logistics:block/pipe/<name>. Module is a public extension seam, so a foreign id would
-            // otherwise strip the wrong prefix length — a wrong sprite, or StringIndexOutOfBounds.
-            if (!"logistics".equals(id.getNamespace()) || !id.getPath().startsWith(MODEL_PREFIX)) {
-                throw new IllegalStateException("Unexpected pipe model id (expected logistics:block/pipe/...): " + id);
-            }
-            String base = id.getPath().substring(MODEL_PREFIX.length());
-            List<BakedQuad> out = new ArrayList<>();
-            for (PipeModelResolver.Layer layer : PipeModelResolver.resolve(base)) {
-                TextureAtlasSprite sprite = sprite(layer.textureBase());
-                VanillaQuadBaker baker = new VanillaQuadBaker(sprite, layer.tintIndex(), true, 0);
-                PipeGeometry.emit(baker::quad, layer.shape(), sprite);
-                out.addAll(baker.toQuads());
-            }
-            return out;
-        });
-    }
-
-    private TextureAtlasSprite sprite(String textureBase) {
-        return spriteCache.computeIfAbsent(textureBase, b -> Minecraft.getInstance()
-                .getTextureAtlas(TextureAtlas.LOCATION_BLOCKS)
-                .apply(LogisticsMod.modId(MODEL_PREFIX + b).toIdentifier()));
-    }
-
-    /** Draw code-generated quads, reusing the same rotation + putBulkData path as the item pipe renderer. */
-    private void renderCodeModel(ResourceId modelId, @Nullable Direction armDirection, int tintColor,
-            PoseStack poseStack, VertexConsumer buffer, int packedLight, int packedOverlay) {
-        List<BakedQuad> quads = codeQuads(modelId);
-        if (quads.isEmpty()) return;
-
-        if (armDirection != null) {
-            poseStack.pushPose();
-            poseStack.translate(0.5, 0.5, 0.5);
-            applyDirectionRotation(poseStack, armDirection);
-            poseStack.translate(-0.5, -0.5, -0.5);
-        }
-
-        float r = (tintColor >> 16 & 0xFF) / 255.0f;
-        float g = (tintColor >> 8 & 0xFF) / 255.0f;
-        float b = (tintColor & 0xFF) / 255.0f;
-        for (BakedQuad quad : quads) {
-            float qr = quad.isTinted() ? r : 1.0f;
-            float qg = quad.isTinted() ? g : 1.0f;
-            float qb = quad.isTinted() ? b : 1.0f;
-            buffer.putBulkData(poseStack.last(), quad, qr, qg, qb, 1.0f, packedLight, packedOverlay);
-        }
-
-        if (armDirection != null) {
-            poseStack.popPose();
+            renderedFluid = renderFluid(entity, poseStack, bufferSource, packedLight, level, partialTick);
+        } finally {
+            RenderBenchmark.endFluidPipe(benchmarkStart, renderedFluid);
         }
     }
 
-    private void renderFluid(
+    private boolean renderFluid(
             FluidPipeBlockEntity entity,
-            boolean[] connectedArms,
             PoseStack poseStack,
             MultiBufferSource bufferSource,
             int light,
@@ -214,13 +96,18 @@ public class FluidPipeBlockEntityRenderer implements BlockEntityRenderer<FluidPi
         float nowTicks = level.getGameTime() + partialTick;
         float ratio = entity.advanceDisplayFill(target, nowTicks);
         if (ratio <= EMPTY_EPSILON) {
-            return;
+            return false;
+        }
+
+        boolean[] connectedArms = new boolean[6];
+        for (Direction direction : Direction.values()) {
+            connectedArms[direction.get3DDataValue()] = entity.connection(direction) != FluidConnection.NONE;
         }
 
         FluidBoxRenderer.Appearance appearance =
                 FluidBoxRenderer.resolve(entity.advanceDisplayFluid().getFluid(), level, entity.getBlockPos());
         if (appearance == null) {
-            return;
+            return false;
         }
         TextureAtlasSprite sprite = appearance.sprite();
         int color = FluidBoxRenderer.opaque(appearance.tint());
@@ -276,6 +163,7 @@ public class FluidPipeBlockEntityRenderer implements BlockEntityRenderer<FluidPi
                 renderHorizontalArm(connectedArms, poseStack, buffer, sprite, color, light, Direction.EAST, coreBottom, surface);
             }
         }
+        return true;
     }
 
     private static void renderHorizontalArm(
@@ -298,14 +186,4 @@ public class FluidPipeBlockEntityRenderer implements BlockEntityRenderer<FluidPi
         FluidBoxRenderer.renderBox(poseStack.last(), buffer, sprite, color, light, x0, hBottom, z0, x1, hTop, z1, true, true);
     }
 
-    private static void applyDirectionRotation(PoseStack matrices, Direction direction) {
-        switch (direction) {
-            case SOUTH -> matrices.mulPose(Axis.YP.rotationDegrees(180));
-            case EAST -> matrices.mulPose(Axis.YP.rotationDegrees(-90));
-            case WEST -> matrices.mulPose(Axis.YP.rotationDegrees(90));
-            case UP -> matrices.mulPose(Axis.XP.rotationDegrees(90));
-            case DOWN -> matrices.mulPose(Axis.XP.rotationDegrees(-90));
-            default -> {}
-        }
-    }
 }

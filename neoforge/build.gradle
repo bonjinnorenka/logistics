@@ -58,6 +58,9 @@ neoForge {
         client {
             client()
             gameDirectory = project.file('runs/client')
+            if (project.hasProperty('quickPlayBenchmark')) {
+                programArguments.addAll(['--quickPlaySingleplayer', 'New World'])
+            }
         }
         server {
             server()
@@ -147,6 +150,11 @@ test {
 }
 
 processResources {
+    // NeoForge resources intentionally override same-path common resources (pipe blockstates use
+    // the NeoForge-only dynamic pipe model). The project resources are the first copy spec, so
+    // excluding duplicates keeps the NeoForge variant instead of the common fallback.
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+
     def compatibilityBounds = rootProject.minecraft_compatibility_versions.split(',').collect { it.trim() }
     if (compatibilityBounds.size() != 2 || compatibilityBounds.any { it.isEmpty() }) {
         throw new GradleException("minecraft_compatibility_versions must be formatted as '<min>,<next>'")
@@ -164,6 +172,11 @@ processResources {
         expand expandProps
     }
     inputs.properties(expandProps)
+}
+
+tasks.named('sourcesJar') {
+    // Matches processResources: NeoForge pipe blockstates intentionally override the common fallback.
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
 }
 
 tasks.withType(JavaCompile).configureEach {
