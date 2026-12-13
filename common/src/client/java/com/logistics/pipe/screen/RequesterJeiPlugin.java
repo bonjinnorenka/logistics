@@ -4,12 +4,17 @@ import com.logistics.LogisticsMod;
 import mezz.jei.api.IModPlugin;
 import mezz.jei.api.JeiPlugin;
 import mezz.jei.api.constants.VanillaTypes;
+import mezz.jei.api.gui.builder.IClickableIngredientFactory;
 import mezz.jei.api.gui.handlers.IGhostIngredientHandler;
+import mezz.jei.api.gui.handlers.IGuiContainerHandler;
+import mezz.jei.api.gui.handlers.IGuiProperties;
 import mezz.jei.api.ingredients.ITypedIngredient;
 import mezz.jei.api.recipe.IFocus;
 import mezz.jei.api.recipe.RecipeIngredientRole;
 import mezz.jei.api.registration.IGuiHandlerRegistration;
+import mezz.jei.api.runtime.IClickableIngredient;
 import mezz.jei.api.runtime.IJeiRuntime;
+import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.Rect2i;
 import net.minecraft.resources.ResourceLocation;
@@ -17,6 +22,7 @@ import net.minecraft.world.item.ItemStack;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 /** Optional JEI bridge for the requester. Everything in the screen works when this class is absent. */
 @JeiPlugin
@@ -31,6 +37,8 @@ public class RequesterJeiPlugin implements IModPlugin {
     @Override
     public void registerGuiHandlers(IGuiHandlerRegistration registration) {
         registration.addGhostIngredientHandler(RequesterScreen.class, new GhostHandler());
+        registration.addGuiContainerHandler(RequesterScreen.class, new RequesterGuiHandler());
+        registration.addGuiScreenHandler(RequesterScreen.class, RequesterGuiProperties::new);
     }
 
     @Override
@@ -41,6 +49,16 @@ public class RequesterJeiPlugin implements IModPlugin {
     @Override
     public void onRuntimeUnavailable() {
         runtime = null;
+    }
+
+    public static boolean isShowRecipeKey(int keyCode, int scanCode) {
+        return runtime != null && runtime.getKeyMappings().getShowRecipe()
+                .isActiveAndMatches(InputConstants.getKey(keyCode, scanCode));
+    }
+
+    public static boolean isShowUsesKey(int keyCode, int scanCode) {
+        return runtime != null && runtime.getKeyMappings().getShowUses()
+                .isActiveAndMatches(InputConstants.getKey(keyCode, scanCode));
     }
 
     public static boolean showRecipes(ItemStack stack) {
@@ -57,6 +75,77 @@ public class RequesterJeiPlugin implements IModPlugin {
                 .createFocus(role, VanillaTypes.ITEM_STACK, stack.copy());
         runtime.getRecipesGui().show(List.of(focus));
         return true;
+    }
+
+    public static boolean hasKeyboardFocus() {
+        return runtime != null && runtime.getIngredientListOverlay().hasKeyboardFocus();
+    }
+
+    public static ItemStack itemStackUnderMouse() {
+        if (runtime == null) return ItemStack.EMPTY;
+        Optional<ITypedIngredient<?>> ingredient = runtime.getIngredientListOverlay().getIngredientUnderMouse();
+        if (ingredient.isEmpty()) ingredient = runtime.getBookmarkOverlay().getIngredientUnderMouse();
+        return ingredient
+                .flatMap(typed -> typed.getIngredient(VanillaTypes.ITEM_STACK))
+                .map(ItemStack::copy)
+                .orElse(ItemStack.EMPTY);
+    }
+
+    private static final class RequesterGuiHandler implements IGuiContainerHandler<RequesterScreen> {
+        @Override
+        public List<Rect2i> getGuiExtraAreas(RequesterScreen screen) {
+            return screen.jeiExtraAreas();
+        }
+
+        @Override
+        public Optional<? extends IClickableIngredient<?>> getClickableIngredientUnderMouse(
+                IClickableIngredientFactory factory, RequesterScreen screen, double mouseX, double mouseY) {
+            return screen.jeiIngredientAt(mouseX, mouseY)
+                    .flatMap(hit -> factory.createBuilder(hit.stack().copy()).buildWithArea(hit.area()));
+        }
+    }
+
+    private static final class RequesterGuiProperties implements IGuiProperties {
+        private final RequesterScreen screen;
+
+        private RequesterGuiProperties(RequesterScreen screen) {
+            this.screen = screen;
+        }
+
+        @Override
+        public Class<? extends net.minecraft.client.gui.screens.Screen> screenClass() {
+            return RequesterScreen.class;
+        }
+
+        @Override
+        public int guiLeft() {
+            return screen.jeiGuiLeft();
+        }
+
+        @Override
+        public int guiTop() {
+            return screen.jeiGuiTop();
+        }
+
+        @Override
+        public int guiXSize() {
+            return screen.jeiGuiWidth();
+        }
+
+        @Override
+        public int guiYSize() {
+            return screen.jeiGuiHeight();
+        }
+
+        @Override
+        public int screenWidth() {
+            return screen.jeiScreenWidth();
+        }
+
+        @Override
+        public int screenHeight() {
+            return screen.jeiScreenHeight();
+        }
     }
 
     private static final class GhostHandler implements IGhostIngredientHandler<RequesterScreen> {

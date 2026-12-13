@@ -789,5 +789,22 @@
   "gui.logistics.requester.settings.max_height": "最大縦幅",
   "gui.logistics.requester.settings.reset_defaults": "初期化",
   "gui.logistics.requester.settings.range": "カスタム範囲: 幅%s～%s、高さ%s～%s logical px",
-  "gui.logistics.requester.settings.hint": "変更は即時反映され、このクライアントに保存されます。"
+  "gui.logistics.requester.settings.hint": "変更は即時反映され、このクライアントに保存されます。",
+  "gui.logistics.requester.filter.standard.all": "全て",
+  "gui.logistics.requester.filter.standard.stock": "在庫",
+  "gui.logistics.requester.filter.standard.craftable": "作成",
+  "gui.logistics.requester.filter.standard.favorites": "お気",
+  "gui.logistics.requester.sort.standard.name": "名前",
+  "gui.logistics.requester.sort.standard.stock": "在庫",
+  "gui.logistics.requester.sort.standard.mod": "Mod",
+  "gui.logistics.requester.sort.standard.registry_id": "ID",
+  "gui.logistics.requester.sort.standard.recent": "最近",
+  "gui.logistics.requester.sort.standard.frequency": "頻度",
+  "gui.logistics.requester.content_standard": "材料",
+  "gui.logistics.requester.refresh_standard": "更新",
+  "gui.logistics.requester.presets_standard": "プリセット",
+  "gui.logistics.requester.more_standard": "他",
+  "gui.logistics.requester.jei_item_unavailable": "%sはこのネットワークで供給できません",
+  "key.categories.logistics": "Logistics",
+  "key.logistics.requester.select_jei_item": "JEIのアイテムをRequesterで選択"
 }

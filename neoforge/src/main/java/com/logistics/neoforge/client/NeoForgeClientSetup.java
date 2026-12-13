@@ -38,6 +38,7 @@ import com.logistics.pipe.screen.ItemFilterScreen;
 import com.logistics.pipe.screen.ModSinkScreen;
 import com.logistics.pipe.screen.ProcessScreen;
 import com.logistics.pipe.screen.ProviderScreen;
+import com.logistics.pipe.screen.RequesterKeybinds;
 import com.logistics.pipe.screen.RequesterScreen;
 import com.logistics.pipe.screen.SatelliteScreen;
 import com.logistics.pipe.screen.SinkScreen;
@@ -78,6 +79,7 @@ import net.neoforged.neoforge.client.extensions.common.IClientFluidTypeExtension
 import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
 import net.neoforged.neoforge.client.event.EntityRenderersEvent;
 import net.neoforged.neoforge.client.event.RegisterColorHandlersEvent;
+import net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent;
 import net.neoforged.neoforge.client.event.RegisterMenuScreensEvent;
 import net.neoforged.neoforge.client.event.ViewportEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
@@ -106,6 +108,7 @@ public final class NeoForgeClientSetup {
         NeoForgePacketRegistration.registerConfigSyncHandler(ClientConfigSync::accept);
         modBus.addListener(NeoForgeClientSetup::onClientSetup);
         modBus.addListener(NeoForgeClientSetup::registerScreens);
+        modBus.addListener(NeoForgeClientSetup::registerKeyMappings);
         modBus.addListener(NeoForgeClientSetup::registerRenderers);
         modBus.addListener(NeoForgeClientSetup::registerItemColors);
         modBus.addListener(NeoForgeClientSetup::registerFluidExtensions);
@@ -212,6 +215,10 @@ public final class NeoForgeClientSetup {
                     .apply(still);
             return new FluidBoxRenderer.Appearance(sprite, ext.getTintColor());
         });
+    }
+
+    private static void registerKeyMappings(RegisterKeyMappingsEvent event) {
+        event.register(RequesterKeybinds.SELECT_JEI_ITEM);
     }
 
     private static void registerScreens(RegisterMenuScreensEvent event) {

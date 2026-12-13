@@ -11,35 +11,53 @@ import org.junit.jupiter.api.Test;
 @DisplayName("Requester layout")
 class RequesterLayoutTest {
     @Test
-    @DisplayName("FHD auto-scale logical space uses the compact layout and shows over 100 types per page")
-    void fullHdAutoScaleCapacity() {
-        RequesterLayout.Metrics layout = RequesterLayout.compute(480, 270, false);
+    @DisplayName("Standard uses the large-chest footprint, vanilla spacing, and 54 visible types")
+    void standardUsesLargeChestFootprintAndCapacity() {
+        RequesterLayout.Metrics layout = RequesterLayout.compute(960, 540, false, standard());
 
-        assertThat(layout.style).isEqualTo(RequesterLayout.Style.COMPACT);
-        assertThat(layout.cols).isGreaterThanOrEqualTo(20);
-        assertThat(layout.rows).isGreaterThanOrEqualTo(6);
-        assertThat(layout.cols * layout.rows).isGreaterThanOrEqualTo(100);
+        assertThat(layout.style).isEqualTo(RequesterLayout.Style.STANDARD);
+        assertThat(layout.imageWidth).isEqualTo(176);
+        assertThat(layout.imageHeight).isEqualTo(222);
+        assertThat(layout.cols).isEqualTo(9);
+        assertThat(layout.rows).isEqualTo(6);
+        assertThat(layout.cellSize).isEqualTo(18);
+        assertThat(layout.cols * layout.rows).isEqualTo(54);
     }
 
     @Test
-    @DisplayName("FHD at GUI scale 3 keeps the spacious legacy layout and is not capped at eight rows")
-    void fullHdScaleThreeKeepsLegacyLayout() {
-        RequesterLayout.Metrics layout = RequesterLayout.compute(640, 360, false);
-
-        assertThat(layout.style).isEqualTo(RequesterLayout.Style.SPACIOUS);
-        assertThat(layout.rows).isGreaterThan(8);
-        assertThat(layout.cols * layout.rows).isGreaterThan(160);
+    @DisplayName("Standard keeps 54 types at every FHD GUI scale when space is sufficient")
+    void standardKeepsCapacityAcrossFullHdGuiScales() {
+        for (int scale = 2; scale <= 4; scale++) {
+            RequesterLayout.Metrics layout = RequesterLayout.compute(
+                    ceilDiv(1920, scale), ceilDiv(1080, scale), false, standard());
+            assertThat(layout.cols).as("scale " + scale + " cols").isEqualTo(9);
+            assertThat(layout.rows).as("scale " + scale + " rows").isEqualTo(6);
+            assertThat(layout.cols * layout.rows).as("scale " + scale + " capacity").isEqualTo(54);
+        }
     }
 
     @Test
-    @DisplayName("closing the additional panel returns its vertical space to the item grid")
-    void closedPopupDoesNotReserveSpace() {
-        RequesterLayout.Metrics closed = RequesterLayout.compute(480, 270, false);
-        RequesterLayout.Metrics open = RequesterLayout.compute(480, 270, true);
+    @DisplayName("opening the Standard additional panel uses the allowed taller size without reducing capacity")
+    void standardPopupUsesAllowedHeightWithoutReducingCapacity() {
+        RequesterLayout.Metrics closed = RequesterLayout.compute(480, 270, false, standard());
+        RequesterLayout.Metrics open = RequesterLayout.compute(480, 270, true, standard());
 
-        assertThat(closed.footerHeight).isLessThan(open.footerHeight);
-        assertThat(closed.rows).isGreaterThanOrEqualTo(open.rows);
-        assertThat(closed.cols * closed.rows).isGreaterThan(open.cols * open.rows);
+        assertThat(closed.imageHeight).isEqualTo(222);
+        assertThat(open.imageHeight).isEqualTo(240);
+        assertThat(open.cols * open.rows).isEqualTo(54);
+        assertLayoutUsable("standard popup", open);
+    }
+
+    @Test
+    @DisplayName("Standard degrades by reducing rows and columns instead of leaving the screen")
+    void standardDegradesOnSmallScreens() {
+        RequesterLayout.Metrics layout = RequesterLayout.compute(150, 188, false, standard());
+
+        assertThat(layout.imageWidth).isLessThanOrEqualTo(146);
+        assertThat(layout.imageHeight).isLessThanOrEqualTo(184);
+        assertThat(layout.cols).isLessThan(9);
+        assertThat(layout.rows).isLessThan(6);
+        assertLayoutUsable("small standard", layout);
     }
 
     @Test
@@ -89,25 +107,28 @@ class RequesterLayoutTest {
             {480, 270}
         };
         for (int[] size : sizes) {
-            assertLayoutUsable(size[0] + "x" + size[1], RequesterLayout.compute(size[0], size[1], false));
-            assertLayoutUsable(size[0] + "x" + size[1] + " popup", RequesterLayout.compute(size[0], size[1], true));
+            for (RequesterLayoutSettings.Mode mode : RequesterLayoutSettings.Mode.values()) {
+                RequesterLayoutSettings settings = new RequesterLayoutSettings(mode, 640, 400);
+                assertLayoutUsable(size[0] + "x" + size[1] + " " + mode,
+                        RequesterLayout.compute(size[0], size[1], false, settings));
+                assertLayoutUsable(size[0] + "x" + size[1] + " popup " + mode,
+                        RequesterLayout.compute(size[0], size[1], true, settings));
+            }
         }
     }
 
     @Test
-    @DisplayName("narrow layout exposes selection details through a tooltip without reducing wider layout capacity")
+    @DisplayName("narrow dynamic layout exposes selection details through a tooltip")
     void narrowSelectionDetailsUseTooltipFallback() {
-        RequesterLayout.Metrics narrow = RequesterLayout.compute(260, 240, false);
-        RequesterLayout.Metrics compact = RequesterLayout.compute(480, 270, false);
-        RequesterLayout.Metrics spacious = RequesterLayout.compute(640, 360, false);
+        RequesterLayout.Metrics narrow = RequesterLayout.compute(260, 240, false, custom(640, 400));
+        RequesterLayout.Metrics compact = RequesterLayout.compute(480, 270, false, fullscreen());
+        RequesterLayout.Metrics spacious = RequesterLayout.compute(640, 360, false, fullscreen());
 
         assertThat(narrow.style).isEqualTo(RequesterLayout.Style.NARROW);
         assertThat(narrow.selectionText.width()).isLessThanOrEqualTo(0);
         assertThat(narrow.selectionInfoMode).isEqualTo(RequesterLayout.SelectionInfoMode.TOOLTIP);
         assertThat(compact.selectionInfoMode).isEqualTo(RequesterLayout.SelectionInfoMode.TEXT);
         assertThat(spacious.selectionInfoMode).isEqualTo(RequesterLayout.SelectionInfoMode.TEXT);
-        assertThat(compact.cols * compact.rows).isGreaterThanOrEqualTo(100);
-        assertThat(spacious.rows).isGreaterThan(8);
     }
 
     @Test
@@ -123,47 +144,11 @@ class RequesterLayoutTest {
         assertThat(RequesterLayout.currentPage(itemCount, cols, rows, 0)).isEqualTo(1);
     }
 
-
-    @Test
-    @DisplayName("Standard mode caps FHD GUI scale 2 at 640x400 and keeps 360 types visible")
-    void standardModeCapsFullHdScaleTwo() {
-        RequesterLayout.Metrics layout = RequesterLayout.compute(
-                960, 540, false, new RequesterLayoutSettings(
-                        RequesterLayoutSettings.Mode.STANDARD,
-                        RequesterLayoutSettings.DEFAULT_MAX_WIDTH,
-                        RequesterLayoutSettings.DEFAULT_MAX_HEIGHT));
-
-        assertThat(layout.imageWidth).isEqualTo(640);
-        assertThat(layout.imageHeight).isEqualTo(400);
-        assertThat(layout.style).isEqualTo(RequesterLayout.Style.SPACIOUS);
-        assertThat(layout.cols).isEqualTo(30);
-        assertThat(layout.rows).isEqualTo(12);
-        assertThat(layout.cols * layout.rows).isEqualTo(360);
-    }
-
-    @Test
-    @DisplayName("Standard mode does not reduce the PR13 capacities at FHD GUI scales 3 and 4")
-    void standardModeKeepsScaleThreeAndFourCapacity() {
-        RequesterLayout.Metrics scaleFour = RequesterLayout.compute(480, 270, false);
-        RequesterLayout.Metrics scaleThree = RequesterLayout.compute(640, 360, false);
-
-        assertThat(scaleFour.cols).isEqualTo(22);
-        assertThat(scaleFour.rows).isEqualTo(7);
-        assertThat(scaleFour.cols * scaleFour.rows).isEqualTo(154);
-        assertThat(scaleThree.cols).isEqualTo(29);
-        assertThat(scaleThree.rows).isEqualTo(9);
-        assertThat(scaleThree.cols * scaleThree.rows).isEqualTo(261);
-    }
-
     @Test
     @DisplayName("Fullscreen mode preserves the uncapped dynamic layout")
     void fullscreenModePreservesUncappedLayout() {
-        RequesterLayoutSettings fullscreen = new RequesterLayoutSettings(
-                RequesterLayoutSettings.Mode.FULLSCREEN,
-                RequesterLayoutSettings.DEFAULT_MAX_WIDTH,
-                RequesterLayoutSettings.DEFAULT_MAX_HEIGHT);
-        RequesterLayout.Metrics scaleTwo = RequesterLayout.compute(960, 540, false, fullscreen);
-        RequesterLayout.Metrics scaleOne = RequesterLayout.compute(1920, 1080, false, fullscreen);
+        RequesterLayout.Metrics scaleTwo = RequesterLayout.compute(960, 540, false, fullscreen());
+        RequesterLayout.Metrics scaleOne = RequesterLayout.compute(1920, 1080, false, fullscreen());
 
         assertThat(scaleTwo.imageWidth).isEqualTo(948);
         assertThat(scaleTwo.imageHeight).isEqualTo(528);
@@ -176,12 +161,21 @@ class RequesterLayoutTest {
     }
 
     @Test
+    @DisplayName("closing the additional panel returns its vertical space to the dynamic item grid")
+    void closedPopupDoesNotReserveSpaceInDynamicLayouts() {
+        RequesterLayout.Metrics closed = RequesterLayout.compute(480, 270, false, fullscreen());
+        RequesterLayout.Metrics open = RequesterLayout.compute(480, 270, true, fullscreen());
+
+        assertThat(closed.footerHeight).isLessThan(open.footerHeight);
+        assertThat(closed.rows).isGreaterThanOrEqualTo(open.rows);
+        assertThat(closed.cols * closed.rows).isGreaterThan(open.cols * open.rows);
+    }
+
+    @Test
     @DisplayName("Custom mode applies width and height limits independently")
     void customModeAppliesIndependentLimits() {
-        RequesterLayout.Metrics narrow = RequesterLayout.compute(960, 540, false,
-                new RequesterLayoutSettings(RequesterLayoutSettings.Mode.CUSTOM, 500, 400));
-        RequesterLayout.Metrics shortLayout = RequesterLayout.compute(960, 540, false,
-                new RequesterLayoutSettings(RequesterLayoutSettings.Mode.CUSTOM, 640, 300));
+        RequesterLayout.Metrics narrow = RequesterLayout.compute(960, 540, false, custom(500, 400));
+        RequesterLayout.Metrics shortLayout = RequesterLayout.compute(960, 540, false, custom(640, 300));
 
         assertThat(narrow.imageWidth).isEqualTo(500);
         assertThat(narrow.imageHeight).isEqualTo(400);
@@ -200,22 +194,9 @@ class RequesterLayoutTest {
             {500, 300}
         };
         for (int[] size : sizes) {
-            RequesterLayout.Metrics layout = RequesterLayout.compute(5000, 5000, false,
-                    new RequesterLayoutSettings(RequesterLayoutSettings.Mode.CUSTOM, size[0], size[1]));
+            RequesterLayout.Metrics layout = RequesterLayout.compute(5000, 5000, false, custom(size[0], size[1]));
             assertThat(layout.imageWidth).as("custom width " + size[0] + "x" + size[1]).isEqualTo(size[0]);
             assertThat(layout.imageHeight).as("custom height " + size[0] + "x" + size[1]).isEqualTo(size[1]);
-        }
-    }
-
-    @Test
-    @DisplayName("small screens keep the same capacity in every size mode")
-    void smallScreensAreNotReducedBySizeModes() {
-        for (RequesterLayoutSettings.Mode mode : RequesterLayoutSettings.Mode.values()) {
-            RequesterLayout.Metrics layout = RequesterLayout.compute(320, 240, false,
-                    new RequesterLayoutSettings(mode, 4096, 4096));
-            assertThat(layout.imageWidth).isEqualTo(308);
-            assertThat(layout.imageHeight).isEqualTo(228);
-            assertLayoutUsable("small " + mode, layout);
         }
     }
 
@@ -235,17 +216,29 @@ class RequesterLayoutTest {
         }
     }
 
+    private static RequesterLayoutSettings standard() {
+        return new RequesterLayoutSettings(RequesterLayoutSettings.Mode.STANDARD, 640, 400);
+    }
+
+    private static RequesterLayoutSettings custom(int width, int height) {
+        return new RequesterLayoutSettings(RequesterLayoutSettings.Mode.CUSTOM, width, height);
+    }
+
+    private static RequesterLayoutSettings fullscreen() {
+        return new RequesterLayoutSettings(RequesterLayoutSettings.Mode.FULLSCREEN, 640, 400);
+    }
+
     private static void assertLayoutUsable(String label, RequesterLayout.Metrics layout) {
         assertThat(layout.imageWidth).as(label + " width").isPositive();
         assertThat(layout.imageHeight).as(label + " height").isPositive();
-        assertThat(layout.cols).as(label + " cols").isGreaterThanOrEqualTo(2);
+        assertThat(layout.cols).as(label + " cols").isGreaterThanOrEqualTo(1);
         assertThat(layout.rows).as(label + " rows").isGreaterThanOrEqualTo(1);
-        assertThat(layout.listX + layout.cols * RequesterLayout.CELL)
+        assertThat(layout.listX + layout.cols * layout.cellSize)
                 .as(label + " grid right")
-                .isLessThanOrEqualTo(layout.imageWidth - 8);
-        assertThat(layout.listY + layout.rows * RequesterLayout.CELL)
+                .isLessThanOrEqualTo(layout.imageWidth - 4);
+        assertThat(layout.listY + layout.rows * layout.cellSize)
                 .as(label + " grid bottom")
-                .isLessThanOrEqualTo(layout.imageHeight - layout.footerHeight + RequesterLayout.CELL);
+                .isLessThanOrEqualTo(layout.imageHeight - layout.footerHeight + layout.cellSize);
 
         List<Map.Entry<RequesterLayout.Control, RequesterLayout.Rect>> controls =
                 new ArrayList<>(layout.controls().entrySet());

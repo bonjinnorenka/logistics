@@ -380,6 +380,45 @@ class RequesterScreenStateTest extends MinecraftTestEnvironment {
         assertThat(getBoolean(screen, "orderInFlight")).isFalse();
     }
 
+    @Test
+    @DisplayName("JEI item acceptance selects stocked items without ordering them")
+    void jeiAcceptedStockedItemSelectsWithoutOrdering() throws Exception {
+        RequesterScreen screen = screen(1);
+        selectDiamond(screen);
+        setField(screen, "cols", 9);
+        setField(screen, "rows", 6);
+        Button button = button();
+        setField(screen, "requestButton", button);
+        setField(screen, "amountBox", amountBox("1"));
+
+        screen.acceptJeiItem(new ItemStack(Items.DIAMOND));
+
+        assertThat(getField(screen, "selected")).isEqualTo(RequesterItemIdentity.of(new ItemStack(Items.DIAMOND)));
+        assertThat(getBoolean(screen, "selectedUnavailable")).isFalse();
+        assertThat(getBoolean(screen, "orderInFlight")).isFalse();
+        assertThat(button.active).isTrue();
+    }
+
+    @Test
+    @DisplayName("JEI item acceptance keeps unavailable items visible as unavailable and disables ordering")
+    void jeiUnavailableItemIsSelectedButNotOrderable() throws Exception {
+        RequesterScreen screen = screen(1);
+        selectDiamond(screen);
+        setField(screen, "cols", 9);
+        setField(screen, "rows", 6);
+        Button button = button();
+        button.active = true;
+        setField(screen, "requestButton", button);
+
+        screen.acceptJeiItem(new ItemStack(Items.EMERALD));
+
+        assertThat(getField(screen, "selected")).isEqualTo(RequesterItemIdentity.of(new ItemStack(Items.EMERALD)));
+        assertThat(getBoolean(screen, "selectedUnavailable")).isTrue();
+        assertThat((String) getField(screen, "status")).isNotEmpty();
+        assertThat(button.active).isFalse();
+        assertThat(getBoolean(screen, "orderInFlight")).isFalse();
+    }
+
     private static RequesterScreen screen(int containerId) {
         return new RequesterScreen(
                 new RequesterScreenHandler(containerId, new SimpleContainer(36)),

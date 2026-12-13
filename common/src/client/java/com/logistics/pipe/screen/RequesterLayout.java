@@ -7,6 +7,10 @@ import java.util.Map;
 /** Pure layout calculation for the requester screen, kept independent from Minecraft client state. */
 public final class RequesterLayout {
     public static final int CELL = 20;
+    public static final int STANDARD_CELL = 18;
+    public static final int STANDARD_WIDTH = 176;
+    public static final int STANDARD_HEIGHT = 222;
+    public static final int STANDARD_POPUP_HEIGHT = 240;
 
     private static final int SCREEN_MARGIN = 6;
     private static final int CONTROL_HEIGHT = 16;
@@ -18,7 +22,7 @@ public final class RequesterLayout {
 
     private RequesterLayout() {}
 
-    public enum Style { SPACIOUS, COMPACT, NARROW }
+    public enum Style { STANDARD, SPACIOUS, COMPACT, NARROW }
 
     public enum SelectionInfoMode { TEXT, TOOLTIP }
 
@@ -79,6 +83,7 @@ public final class RequesterLayout {
         public final int listY;
         public final int cols;
         public final int rows;
+        public final int cellSize;
         public final int contentBottom;
         public final int bottomY;
         public final int footerHeight;
@@ -95,6 +100,7 @@ public final class RequesterLayout {
                 int listY,
                 int cols,
                 int rows,
+                int cellSize,
                 int contentBottom,
                 int bottomY,
                 int footerHeight,
@@ -109,6 +115,7 @@ public final class RequesterLayout {
             this.listY = listY;
             this.cols = cols;
             this.rows = rows;
+            this.cellSize = cellSize;
             this.contentBottom = contentBottom;
             this.bottomY = bottomY;
             this.footerHeight = footerHeight;
@@ -133,6 +140,9 @@ public final class RequesterLayout {
 
     public static Metrics compute(
             int screenWidth, int screenHeight, boolean popupOpen, RequesterLayoutSettings settings) {
+        if (settings.mode() == RequesterLayoutSettings.Mode.STANDARD) {
+            return buildStandard(screenWidth, screenHeight, popupOpen);
+        }
         int availableWidth = Math.min(Math.max(200, screenWidth - SCREEN_MARGIN * 2), screenWidth - 4);
         int availableHeight = Math.min(Math.max(160, screenHeight - SCREEN_MARGIN * 2), screenHeight - 4);
         int imageWidth = Math.min(availableWidth, settings.effectiveMaxWidth());
@@ -144,6 +154,88 @@ public final class RequesterLayout {
         return build(Style.NARROW, imageWidth, imageHeight, popupOpen);
     }
 
+    /**
+     * Vanilla-container-sized layout. The upper half follows a large chest grid (9 columns at
+     * 18 px spacing), while the lower half is reserved for requester-specific search and ordering.
+     */
+    private static Metrics buildStandard(int screenWidth, int screenHeight, boolean popupOpen) {
+        int maxWidth = Math.max(1, screenWidth - 4);
+        int maxHeight = Math.max(1, screenHeight - 4);
+        int availableWidth = Math.min(maxWidth, Math.max(120, screenWidth - SCREEN_MARGIN * 2));
+        int availableHeight = Math.min(maxHeight, Math.max(120, screenHeight - SCREEN_MARGIN * 2));
+        int imageWidth = Math.min(STANDARD_WIDTH, availableWidth);
+        int preferredHeight = popupOpen ? STANDARD_POPUP_HEIGHT : STANDARD_HEIGHT;
+        int imageHeight = Math.min(preferredHeight, availableHeight);
+
+        int listY = 18;
+        int footerReserve = 96 + (popupOpen ? 18 : 0);
+        int cols = Math.max(1, Math.min(9, (imageWidth - 14) / STANDARD_CELL));
+        int rows = Math.max(1, Math.min(6, (imageHeight - listY - footerReserve) / STANDARD_CELL));
+        int listX = Math.max(4, (imageWidth - cols * STANDARD_CELL) / 2);
+        int contentBottom = listY + rows * STANDARD_CELL;
+        int bottomY = contentBottom + 20;
+
+        EnumMap<Control, Rect> controls = new EnumMap<>(Control.class);
+        controls.put(Control.BACK, new Rect(6, 4, 16, 13));
+        controls.put(Control.SETTINGS, new Rect(24, 4, 16, 13));
+        controls.put(Control.PAGE_PREVIOUS, new Rect(imageWidth - 46, 4, 16, 13));
+        controls.put(Control.PAGE_NEXT, new Rect(imageWidth - 28, 4, 16, 13));
+        controls.put(Control.SEARCH, new Rect(listX, contentBottom + 3,
+                Math.max(40, imageWidth - listX * 2), 15));
+
+        int innerX = Math.max(5, listX - 1);
+        int innerWidth = imageWidth - innerX * 2;
+        addRow(controls, innerX, bottomY, innerWidth, 162, List.of(
+                new Segment(Control.FILTER, 0, 38),
+                new Segment(Control.SORT, 40, 52),
+                new Segment(Control.SORT_DIRECTION, 94, 16),
+                new Segment(Control.CONTENT, 112, 50)));
+        addRow(controls, innerX, bottomY + 18, innerWidth, 162, List.of(
+                new Segment(Control.AMOUNT_MINUS_HUGE, 0, 20),
+                new Segment(Control.AMOUNT_MINUS_LARGE, 22, 20),
+                new Segment(Control.AMOUNT_MINUS, 44, 16),
+                new Segment(Control.AMOUNT_BOX, 62, 36),
+                new Segment(Control.AMOUNT_PLUS, 100, 16),
+                new Segment(Control.AMOUNT_PLUS_SMALL, 118, 20),
+                new Segment(Control.AMOUNT_PLUS_LARGE, 140, 22)));
+
+        int selectionY = bottomY + 36;
+        Rect selectionSlot = new Rect(innerX, selectionY, 20, 20);
+        int requestWidth = Math.max(42, Math.min(59, innerWidth * 59 / 162));
+        Rect request = new Rect(innerX + innerWidth - requestWidth, selectionY, requestWidth, 20);
+        controls.put(Control.REQUEST, request);
+        int selectionTextX = selectionSlot.right() + 4;
+        Rect selectionText = new Rect(selectionTextX, selectionY + 1,
+                Math.max(0, request.x() - selectionTextX - 4), 19);
+
+        if (popupOpen) {
+            addRow(controls, innerX, bottomY + 58, innerWidth, 162, List.of(
+                    new Segment(Control.MORE, 0, 22),
+                    new Segment(Control.POPUP_CART, 24, 30),
+                    new Segment(Control.POPUP_ORDERS, 56, 36),
+                    new Segment(Control.POPUP_HISTORY, 94, 42),
+                    new Segment(Control.POPUP_FAVORITE, 138, 20)));
+            addRow(controls, innerX, bottomY + 76, innerWidth, 162, List.of(
+                    new Segment(Control.POPUP_ADD_CART, 0, 20),
+                    new Segment(Control.POPUP_PRESET_NAME, 22, 58),
+                    new Segment(Control.POPUP_SUBMIT_CART, 82, 46),
+                    new Segment(Control.POPUP_SAVE, 130, 32)));
+        } else {
+            addRow(controls, innerX, bottomY + 58, innerWidth, 162, List.of(
+                    new Segment(Control.QUICK_ONE, 0, 18),
+                    new Segment(Control.QUICK_MAX, 20, 30),
+                    new Segment(Control.REFRESH, 52, 34),
+                    new Segment(Control.PRESETS, 88, 48),
+                    new Segment(Control.MORE, 138, 24)));
+        }
+
+        SelectionInfoMode selectionInfoMode = selectionText.width() >= 44
+                ? SelectionInfoMode.TEXT : SelectionInfoMode.TOOLTIP;
+        return new Metrics(Style.STANDARD, imageWidth, imageHeight, listX, listY, cols, rows,
+                STANDARD_CELL, contentBottom, bottomY, footerReserve, selectionSlot, selectionText,
+                selectionInfoMode, controls);
+    }
+
     private static Metrics build(Style style, int imageWidth, int imageHeight, boolean popupOpen) {
         int listX = style == Style.SPACIOUS ? SPACIOUS_LIST_X : COMPACT_LIST_X;
         int listY = style == Style.SPACIOUS ? SPACIOUS_LIST_Y : COMPACT_LIST_Y;
@@ -153,6 +245,7 @@ public final class RequesterLayout {
             case SPACIOUS -> 28 + 84 + (popupOpen ? 20 : 0) + 6;
             case COMPACT -> 23 + 54 + (popupOpen ? 18 : 0) + 6;
             case NARROW -> 22 + 52 + (popupOpen ? 18 : 0) + 6;
+            case STANDARD -> throw new IllegalStateException("Standard has a dedicated layout");
         };
         int rows = Math.max(1, (imageHeight - listY - footerHeight) / CELL);
         int contentBottom = listY + rows * CELL;
@@ -160,6 +253,7 @@ public final class RequesterLayout {
             case SPACIOUS -> 28;
             case COMPACT -> 23;
             case NARROW -> 22;
+            case STANDARD -> throw new IllegalStateException("Standard has a dedicated layout");
         };
 
         EnumMap<Control, Rect> controls = new EnumMap<>(Control.class);
@@ -193,10 +287,11 @@ public final class RequesterLayout {
             case SPACIOUS -> 88;
             case COMPACT -> 56;
             case NARROW -> 54;
+            case STANDARD -> throw new IllegalStateException("Standard has a dedicated layout");
         });
 
         SelectionInfoMode selectionInfoMode = style == Style.NARROW ? SelectionInfoMode.TOOLTIP : SelectionInfoMode.TEXT;
-        return new Metrics(style, imageWidth, imageHeight, listX, listY, cols, rows, contentBottom, bottomY,
+        return new Metrics(style, imageWidth, imageHeight, listX, listY, cols, rows, CELL, contentBottom, bottomY,
                 footerHeight, selectionSlot, selectionText, selectionInfoMode, controls);
     }
 
@@ -310,7 +405,11 @@ public final class RequesterLayout {
     }
 
     private static void addPopupControls(EnumMap<Control, Rect> controls, int imageWidth, int y) {
-        addRow(controls, 12, y, imageWidth - 24, POPUP_ROW_WIDTH, List.of(
+        addPopupControls(controls, 12, y, imageWidth - 24);
+    }
+
+    private static void addPopupControls(EnumMap<Control, Rect> controls, int x, int y, int width) {
+        addRow(controls, x, y, width, POPUP_ROW_WIDTH, List.of(
                 new Segment(Control.POPUP_ADD_CART, 0, 20),
                 new Segment(Control.POPUP_CART, 22, 34),
                 new Segment(Control.POPUP_ORDERS, 58, 42),
