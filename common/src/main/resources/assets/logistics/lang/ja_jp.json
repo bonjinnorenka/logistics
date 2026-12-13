@@ -804,7 +804,7 @@
   "gui.logistics.requester.refresh_standard": "更新",
   "gui.logistics.requester.presets_standard": "プリセット",
   "gui.logistics.requester.more_standard": "他",
-  "gui.logistics.requester.jei_item_unavailable": "%sはこのネットワークで供給できません",
+  "gui.logistics.requester.jei_item_unavailable": "供給不可",
   "key.categories.logistics": "Logistics",
   "key.logistics.requester.select_jei_item": "JEIのアイテムをRequesterで選択"
 }

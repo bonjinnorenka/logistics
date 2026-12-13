@@ -38,7 +38,11 @@ public class RequesterJeiPlugin implements IModPlugin {
     public void registerGuiHandlers(IGuiHandlerRegistration registration) {
         registration.addGhostIngredientHandler(RequesterScreen.class, new GhostHandler());
         registration.addGuiContainerHandler(RequesterScreen.class, new RequesterGuiHandler());
-        registration.addGuiScreenHandler(RequesterScreen.class, RequesterGuiProperties::new);
+        // JEI can query before Screen.init assigns dimensions; invalid properties poison the first overlay update.
+        registration.addGuiScreenHandler(RequesterScreen.class, screen ->
+                screen.jeiScreenWidth() <= 1 || screen.jeiScreenHeight() <= 1
+                        || screen.jeiGuiWidth() <= 1 || screen.jeiGuiHeight() <= 1
+                        ? null : new RequesterGuiProperties(screen));
     }
 
     @Override

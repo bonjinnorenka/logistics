@@ -169,6 +169,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         addRenderableWidget(Button.builder(Component.translatable(layout.style == RequesterLayout.Style.STANDARD
                         ? "gui.logistics.requester.more_standard" : "gui.logistics.requester.more"),
                         b -> { popupOpen = !popupOpen; init(minecraft, width, height); })
+                .tooltip(Tooltip.create(Component.translatable("gui.logistics.requester.more")))
                 .bounds(more.x(), more.y(), more.width(), more.height()).build());
         RequesterLayout.Rect filterRect = controlRect(RequesterLayout.Control.FILTER);
         addRenderableWidget(Button.builder(filterLabel(), b -> cycleFilter())
@@ -182,7 +183,9 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
             RequesterLayout.Rect refresh = controlRect(RequesterLayout.Control.REFRESH);
             addRenderableWidget(Button.builder(Component.translatable(layout.style == RequesterLayout.Style.STANDARD
                             ? "gui.logistics.requester.refresh_standard" : "gui.logistics.requester.refresh"),
-                    b -> refresh()).bounds(refresh.x(), refresh.y(), refresh.width(), refresh.height()).build());
+                    b -> refresh())
+                    .tooltip(Tooltip.create(Component.translatable("gui.logistics.requester.refresh")))
+                    .bounds(refresh.x(), refresh.y(), refresh.width(), refresh.height()).build());
         }
 
         RequesterLayout.Rect sortRect = controlRect(RequesterLayout.Control.SORT);
@@ -732,6 +735,18 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         if (keyCode == 261) { // delete clears focused search
             if (browserControlsVisible && searchBox != null && searchBox.isFocused()) searchBox.setValue("");
         }
+        if (RequesterKeybinds.SELECT_JEI_ITEM.matches(keyCode, scanCode)) {
+            try {
+                ItemStack hovered = RequesterJeiPlugin.hasKeyboardFocus()
+                        ? ItemStack.EMPTY : RequesterJeiPlugin.itemStackUnderMouse();
+                if (!hovered.isEmpty()) {
+                    acceptJeiItem(hovered);
+                    return true;
+                }
+            } catch (NoClassDefFoundError ignored) {
+                // JEI is optional.
+            }
+        }
         boolean editing = (browserControlsVisible && searchBox != null && searchBox.isFocused())
                 || (browserControlsVisible && amountBox != null && amountBox.isFocused())
                 || (browserControlsVisible && presetNameBox != null && presetNameBox.isFocused())
@@ -756,18 +771,6 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
                                 : RequesterJeiPlugin.showUses(target));
                         if (shown) return true;
                     }
-                }
-            } catch (NoClassDefFoundError ignored) {
-                // JEI is optional.
-            }
-        }
-        if (!editing && RequesterKeybinds.SELECT_JEI_ITEM.matches(keyCode, scanCode)) {
-            try {
-                ItemStack hovered = RequesterJeiPlugin.hasKeyboardFocus()
-                        ? ItemStack.EMPTY : RequesterJeiPlugin.itemStackUnderMouse();
-                if (!hovered.isEmpty()) {
-                    acceptJeiItem(hovered);
-                    return true;
                 }
             } catch (NoClassDefFoundError ignored) {
                 // JEI is optional.
@@ -1087,7 +1090,9 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         if (!selectedStack.isEmpty() && tooltipMode && mouseX >= slot.x() && mouseX < slot.right()
                 && mouseY >= slot.y() && mouseY < slot.bottom()) {
             RequesterItemEntry selectedEntry = selected == null ? null : getMenu().syncState().get(selected);
-            String stock = selectedEntry == null ? "-" : String.format("%,d", selectedEntry.stock());
+            String stock = selectedEntry == null
+                    ? (selectedUnavailable ? tr("gui.logistics.requester.jei_item_unavailable") : "-")
+                    : String.format("%,d", selectedEntry.stock());
             graphics.renderComponentTooltip(font, List.of(
                     selectedStack.getHoverName(),
                     Component.translatable("gui.logistics.requester.tooltip_stock", stock)), mouseX, mouseY);
@@ -1109,8 +1114,11 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         graphics.drawString(font, clippedName, info.x(), info.y(), 0x333333, false);
         if (!selectedStack.isEmpty() && info.height() >= 18) {
             RequesterItemEntry selectedEntry = selected == null ? null : getMenu().syncState().get(selected);
-            String stock = selectedEntry == null ? "-" : String.format("%,d", selectedEntry.stock());
-            graphics.drawString(font, font.plainSubstrByWidth(stock, info.width()), info.x(), info.y() + 9, 0x555555, false);
+            String stock = selectedEntry == null
+                    ? (selectedUnavailable ? tr("gui.logistics.requester.jei_item_unavailable") : "-")
+                    : String.format("%,d", selectedEntry.stock());
+            graphics.drawString(font, font.plainSubstrByWidth(stock, info.width()), info.x(), info.y() + 9,
+                    selectedUnavailable ? 0x8B1A1A : 0x555555, false);
         }
         if (!selectedStack.isEmpty() && !clippedName.equals(name) && mouseX >= info.x() && mouseX < info.right()
                 && mouseY >= info.y() && mouseY < info.bottom()) {
@@ -1204,7 +1212,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         selectedUnavailable = entry == null;
         mode = Mode.BROWSE;
         if (entry == null) {
-            status = tr("gui.logistics.requester.jei_item_unavailable", stack.getHoverName().getString());
+            status = tr("gui.logistics.requester.jei_item_unavailable");
             lastResultAccepted = false;
             lastResultTime = System.currentTimeMillis();
         } else {

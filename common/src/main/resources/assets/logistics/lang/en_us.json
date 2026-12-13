@@ -801,10 +801,10 @@
   "gui.logistics.requester.sort.standard.recent": "Recent",
   "gui.logistics.requester.sort.standard.frequency": "Freq",
   "gui.logistics.requester.content_standard": "Craft",
-  "gui.logistics.requester.refresh_standard": "Reload",
+  "gui.logistics.requester.refresh_standard": "Sync",
   "gui.logistics.requester.presets_standard": "Preset",
-  "gui.logistics.requester.more_standard": "More",
-  "gui.logistics.requester.jei_item_unavailable": "%s is not available in this network",
+  "gui.logistics.requester.more_standard": "...",
+  "gui.logistics.requester.jei_item_unavailable": "Unavailable",
   "key.categories.logistics": "Logistics",
   "key.logistics.requester.select_jei_item": "Select JEI item in Requester"
 }

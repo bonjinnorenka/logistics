@@ -212,9 +212,9 @@ public final class RequesterLayout {
             addRow(controls, innerX, bottomY + 58, innerWidth, 162, List.of(
                     new Segment(Control.MORE, 0, 22),
                     new Segment(Control.POPUP_CART, 24, 30),
-                    new Segment(Control.POPUP_ORDERS, 56, 36),
-                    new Segment(Control.POPUP_HISTORY, 94, 42),
-                    new Segment(Control.POPUP_FAVORITE, 138, 20)));
+                    new Segment(Control.POPUP_ORDERS, 56, 40),
+                    new Segment(Control.POPUP_HISTORY, 98, 42),
+                    new Segment(Control.POPUP_FAVORITE, 142, 20)));
             addRow(controls, innerX, bottomY + 76, innerWidth, 162, List.of(
                     new Segment(Control.POPUP_ADD_CART, 0, 20),
                     new Segment(Control.POPUP_PRESET_NAME, 22, 58),
