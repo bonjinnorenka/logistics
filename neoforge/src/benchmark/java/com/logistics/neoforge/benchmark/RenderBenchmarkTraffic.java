@@ -31,7 +31,7 @@ import net.minecraft.world.level.storage.LevelResource;
 
 /**
  * Optional deterministic world/traffic generator for the pipe render benchmark. Layout generation is
- * enabled with {@code -Dlogistics.renderBenchmarkScale=empty|100|1000|5000}; traffic is enabled with
+ * enabled with {@code -Dlogistics.renderBenchmarkScale=empty|100|1000|5000|10000}; traffic is enabled with
  * {@code -Dlogistics.renderBenchmarkTraffic=true}. Item ingress is forced so every pipe stays occupied
  * without source machines; downstream transport behavior is the real simulation. Fluid uses the normal
  * acceptance method.
@@ -107,8 +107,12 @@ public final class RenderBenchmarkTraffic {
             }
             return;
         }
-        for (int x = -49; x <= 50; x++) {
-            for (int z = -25; z < 0; z++) {
+        int[] grid = pipeGridBounds(SCALE);
+        if (grid == null) {
+            return;
+        }
+        for (int x = grid[0]; x <= grid[1]; x++) {
+            for (int z = grid[2]; z <= grid[3]; z++) {
                 BlockEntity blockEntity = level.getBlockEntity(new BlockPos(x, 101, z));
                 if (blockEntity instanceof PipeBlockEntity pipe && pipe.getTravelingItems().isEmpty()) {
                     pipe.forceAddItem(
@@ -116,7 +120,7 @@ public final class RenderBenchmarkTraffic {
                             Direction.WEST);
                 }
             }
-            for (int z = 0; z < 25; z++) {
+            for (int z = grid[4]; z <= grid[5]; z++) {
                 BlockEntity blockEntity = level.getBlockEntity(new BlockPos(x, 101, z));
                 if (blockEntity instanceof FluidPipeBlockEntity pipe) {
                     pipe.acceptFluid(SimpleFluidKey.of(Fluids.WATER), FLUID_MB_PER_INJECTION, Direction.WEST);
@@ -268,51 +272,35 @@ public final class RenderBenchmarkTraffic {
         return marked;
     }
 
+    /** Inclusive x/z bounds for the item and fluid grids: x0, x1, item z0/z1, fluid z0/z1. */
+    private static int[] pipeGridBounds(String scale) {
+        return switch (scale) {
+            case "empty" -> new int[]{0, 0, 0, 0, 0, 0};
+            case "100" -> new int[]{-4, 5, -5, -1, 0, 4};
+            case "1000" -> new int[]{-24, 25, -10, -1, 0, 9};
+            case "5000", "powerstress" -> new int[]{-49, 50, -25, -1, 0, 24};
+            case "10000" -> new int[]{-49, 50, -50, -1, 0, 49};
+            default -> null;
+        };
+    }
+
     /** Rebuild the fixed benchmark platform at server tick 1, after the overworld chunks exist. */
     private static void applyScale(ServerLevel level, String scale) {
         if (scale.equals("appearance")) {
             applyAppearanceLayout(level);
             return;
         }
-        int itemX0;
-        int itemX1;
-        int itemZ0;
-        int itemZ1;
-        int fluidZ0;
-        int fluidZ1;
-        switch (scale) {
-            case "empty" -> {
-                itemX0 = itemX1 = itemZ0 = itemZ1 = fluidZ0 = fluidZ1 = 0;
-            }
-            case "100" -> {
-                itemX0 = -4;
-                itemX1 = 5;
-                itemZ0 = -5;
-                itemZ1 = -1;
-                fluidZ0 = 0;
-                fluidZ1 = 4;
-            }
-            case "1000" -> {
-                itemX0 = -24;
-                itemX1 = 25;
-                itemZ0 = -10;
-                itemZ1 = -1;
-                fluidZ0 = 0;
-                fluidZ1 = 9;
-            }
-            case "5000", "powerstress" -> {
-                itemX0 = -49;
-                itemX1 = 50;
-                itemZ0 = -25;
-                itemZ1 = -1;
-                fluidZ0 = 0;
-                fluidZ1 = 24;
-            }
-            default -> {
-                LogisticsMod.LOGGER.warn("Unknown render benchmark scale '{}'", scale);
-                return;
-            }
+        int[] grid = pipeGridBounds(scale);
+        if (grid == null) {
+            LogisticsMod.LOGGER.warn("Unknown render benchmark scale '{}'", scale);
+            return;
         }
+        int itemX0 = grid[0];
+        int itemX1 = grid[1];
+        int itemZ0 = grid[2];
+        int itemZ1 = grid[3];
+        int fluidZ0 = grid[4];
+        int fluidZ1 = grid[5];
 
         fill(level, -55, 55, 99, 105, -55, 55, Blocks.AIR.defaultBlockState());
         fill(level, -55, 55, 100, 100, -55, 55, Blocks.STONE.defaultBlockState());
