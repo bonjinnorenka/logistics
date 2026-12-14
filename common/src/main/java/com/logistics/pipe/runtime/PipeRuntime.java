@@ -515,6 +515,11 @@ public final class PipeRuntime {
         // Pipe-to-pipe: bypass the capability system entirely and hand off directly.
         // This preserves TravelingItem metadata (speed, delivery ID, destination).
         PipeBlockEntity cachedTargetPipe = ctx.blockEntity().getCachedNeighborPipe(direction);
+        if (cachedTargetPipe == null
+                && ctx.blockEntity().getCachedConnectionType(direction) == PipeConnection.Type.PIPE
+                && world.getBlockEntity(targetPos) instanceof PipeBlockEntity reloadedPipe) {
+            cachedTargetPipe = reloadedPipe;
+        }
         if (cachedTargetPipe != null) {
             PipeBlockEntity targetPipe = cachedTargetPipe;
             boolean ingressAccepted = targetPipe.canAcceptFrom(direction.getOpposite(), item.getStack());
