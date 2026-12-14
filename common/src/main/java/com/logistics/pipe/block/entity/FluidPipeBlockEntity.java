@@ -666,27 +666,29 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
                 continue;
             }
             long[] room = scratchRoom;
-            java.util.Arrays.fill(room, 0);
-            for (int i = 0; i < room.length; i++) {
-                if ((outputMask & (1 << i)) != 0) {
-                    room[i] = roomToward(level, Direction.from3DDataValue(i), fluid, rate);
-                }
+            int queriedMask = 0;
+            for (int remainingMask = outputMask; remainingMask != 0; remainingMask &= remainingMask - 1) {
+                int i = Integer.numberOfTrailingZeros(remainingMask);
+                room[i] = roomToward(level, Direction.from3DDataValue(i), fluid, rate);
+                queriedMask |= 1 << i;
             }
             if (def != null && def.destinationPriority() == DestinationPriority.HANDLERS_FIRST) {
                 preferHandlers(outputMask, room);
             }
             long totalRoom = 0;
-            for (long r : room) {
-                totalRoom += r;
+            for (int remainingMask = outputMask; remainingMask != 0; remainingMask &= remainingMask - 1) {
+                totalRoom += room[Integer.numberOfTrailingZeros(remainingMask)];
             }
             long moveTotal = Math.min(Math.min(parcel.amount(), budget), totalRoom);
             if (moveTotal <= 0) {
+                clearScratchRoom(queriedMask);
                 parcel.setBlocked(true);
                 continue;
             }
             long[] alloc = scratchAlloc;
             FluidSplit.splitInto(moveTotal, room, alloc);
-            for (int i = 0; i < room.length; i++) {
+            for (int remainingMask = outputMask; remainingMask != 0; remainingMask &= remainingMask - 1) {
+                int i = Integer.numberOfTrailingZeros(remainingMask);
                 if (alloc[i] <= 0) {
                     continue;
                 }
@@ -695,7 +697,14 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
                 totalMillibuckets -= moved;
                 budget -= moved;
             }
+            clearScratchRoom(queriedMask);
             parcel.setBlocked(parcel.amount() > 0);
+        }
+    }
+
+    private void clearScratchRoom(int mask) {
+        for (int remainingMask = mask; remainingMask != 0; remainingMask &= remainingMask - 1) {
+            scratchRoom[Integer.numberOfTrailingZeros(remainingMask)] = 0;
         }
     }
 
