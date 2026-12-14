@@ -11,6 +11,12 @@ public final class PipeTransitSyncClient {
     private PipeTransitSyncClient() {}
 
     public static void handle(PipeTransitSyncPacket packet) {
+        for (PipeTransitSyncPacket.PipeBatch batch : packet.pipes()) {
+            handleBatch(batch);
+        }
+    }
+
+    private static void handleBatch(PipeTransitSyncPacket.PipeBatch packet) {
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft.level == null
                 || !(minecraft.level.getBlockEntity(packet.pos()) instanceof PipeBlockEntity pipe)) {

@@ -26,6 +26,7 @@ import com.logistics.pipe.modules.WeatheringModule;
 import com.logistics.pipe.item.ModuleItem;
 import com.logistics.pipe.network.LogisticsWorldData;
 import com.logistics.pipe.network.NetworkRegistry;
+import com.logistics.pipe.network.PipeTransitSyncDispatcher;
 import com.logistics.pipe.network.PipeNetwork;
 import com.logistics.pipe.network.packet.PipeTransitSyncPacket;
 import com.logistics.pipe.runtime.PipeRuntime;
@@ -58,7 +59,6 @@ import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
@@ -374,7 +374,7 @@ public class PipeBlockEntity extends BaseBlockEntity
             ensureTransitSyncId(item);
             entries.add(PipeTransitSyncPacket.Entry.from(item));
         }
-        return new PipeTransitSyncPacket(getBlockPos(), true, entries, List.of());
+        return new PipeTransitSyncPacket(List.of(new PipeTransitSyncPacket.PipeBatch(getBlockPos(), true, entries, List.of())));
     }
 
     /** Send queued transit changes once per block-entity tick instead of serializing persistent NBT. */
@@ -386,14 +386,14 @@ public class PipeBlockEntity extends BaseBlockEntity
         if (pendingTransitFullSync) {
             packet = createFullTransitSyncPacket();
         } else {
-            packet = new PipeTransitSyncPacket(
-                    getBlockPos(), false, List.copyOf(pendingTransitUpserts.values()), List.copyOf(pendingTransitRemovals));
+            packet = new PipeTransitSyncPacket(List.of(new PipeTransitSyncPacket.PipeBatch(
+                    getBlockPos(), false, List.copyOf(pendingTransitUpserts.values()), List.copyOf(pendingTransitRemovals))));
         }
         pendingTransitFullSync = false;
         pendingTransitUpserts.clear();
         pendingTransitRemovals.clear();
         if (level instanceof ServerLevel serverLevel) {
-            ServerNetworking.sendToTrackingChunk(serverLevel, new ChunkPos(getBlockPos()), packet);
+            PipeTransitSyncDispatcher.queue(serverLevel, packet.pipes().getFirst());
             // Mixed-version compatibility: clients without the optional compact channel still need
             // the legacy full block-entity representation. This conservative level-wide scan only
             // activates in mixed-version environments; homogeneous upgraded servers avoid it.
