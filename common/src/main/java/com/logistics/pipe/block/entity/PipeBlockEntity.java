@@ -35,7 +35,6 @@ import com.logistics.core.lib.pipe.TravelingItem;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -73,7 +72,7 @@ public class PipeBlockEntity extends BaseBlockEntity
     // Compact client transit sync. Ids are transient per pipe and never persisted; the authoritative
     // simulation remains the server-side TravelingItem list above.
     private int nextTransitSyncId = 1;
-    private final Map<Integer, PipeTransitSyncPacket.Entry> pendingTransitUpserts = new LinkedHashMap<>();
+    private final List<PipeTransitSyncPacket.Entry> pendingTransitUpserts = new ArrayList<>();
     private final List<Integer> pendingTransitRemovals = new ArrayList<>();
     private boolean pendingTransitFullSync;
 
@@ -344,14 +343,14 @@ public class PipeBlockEntity extends BaseBlockEntity
     private void queueTransitUpsert(TravelingItem item, boolean includeStack) {
         if (level == null || level.isClientSide()) return;
         ensureTransitSyncId(item);
-        pendingTransitUpserts.put(item.getSyncId(), PipeTransitSyncPacket.Entry.from(item, includeStack));
+        pendingTransitUpserts.add(PipeTransitSyncPacket.Entry.from(item, includeStack));
         pendingTransitRemovals.remove(Integer.valueOf(item.getSyncId()));
     }
 
     /** Queue removal of cargo that will not naturally age out on the client during a pipe hand-off. */
     public void queueTransitRemoval(TravelingItem item) {
         if (level == null || level.isClientSide() || item.getSyncId() == 0) return;
-        pendingTransitUpserts.remove(item.getSyncId());
+        pendingTransitUpserts.removeIf(entry -> entry.id() == item.getSyncId());
         if (!pendingTransitRemovals.contains(item.getSyncId())) {
             pendingTransitRemovals.add(item.getSyncId());
         }
@@ -384,7 +383,7 @@ public class PipeBlockEntity extends BaseBlockEntity
             packet = createFullTransitSyncPacket();
         } else {
             packet = new PipeTransitSyncPacket(List.of(new PipeTransitSyncPacket.PipeBatch(
-                    getBlockPos(), false, List.copyOf(pendingTransitUpserts.values()), List.copyOf(pendingTransitRemovals))));
+                    getBlockPos(), false, List.copyOf(pendingTransitUpserts), List.copyOf(pendingTransitRemovals))));
         }
         pendingTransitFullSync = false;
         pendingTransitUpserts.clear();
