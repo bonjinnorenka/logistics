@@ -84,6 +84,13 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
 
     /** Fluid parcels currently inside this pipe. One fluid type per pipe (no mixing). */
     private final List<TravelingFluid> parcels = new ArrayList<>();
+    /** Incrementally maintained sum of parcel amounts; recalculated once after persistent state loads. */
+    private long totalMillibuckets;
+    /** Immutable neighbor positions, computed once instead of allocated at every flow probe. */
+    private final BlockPos[] neighbourPositions = new BlockPos[6];
+    private final boolean merger;
+    private final boolean extractor;
+    private final boolean voidPipe;
 
     /** Persisted, client-synced NBT state for hosted modules (weathering, marking, …). */
     private final CompoundTag moduleState = new CompoundTag();
@@ -121,8 +128,12 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
     public FluidPipeBlockEntity(BlockPos pos, BlockState state) {
         super(LogisticsPipe.ENTITY.FLUID_PIPE_BLOCK_ENTITY, pos, state);
         this.def = defOf(state);
+        this.merger = def != null && def.isMerger();
+        this.extractor = def != null && def.isExtractor();
+        this.voidPipe = def != null && def.isVoid();
         for (int i = 0; i < 6; i++) {
             connections[i] = FluidConnection.NONE;
+            neighbourPositions[i] = pos.relative(Direction.from3DDataValue(i));
         }
         this.capacityMb = def != null
                 ? def.capacity()
@@ -148,15 +159,15 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
     }
 
     public boolean isExtractor() {
-        return def != null && def.isExtractor();
+        return extractor;
     }
 
     private boolean isMerger() {
-        return def != null && def.isMerger();
+        return merger;
     }
 
     private boolean isVoid() {
-        return def != null && def.isVoid();
+        return voidPipe;
     }
 
     /** This pipe's transfer rate in mB/tick, from its definition (falls back to the base rate if unbound). */
@@ -168,11 +179,15 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
 
     /** Total fluid held, summed across parcels, in millibuckets. */
     public long totalMillibuckets() {
+        return totalMillibuckets;
+    }
+
+    private void recalculateTotalMillibuckets() {
         long total = 0;
         for (TravelingFluid parcel : parcels) {
             total += parcel.amount();
         }
-        return total;
+        totalMillibuckets = total;
     }
 
     /** The single fluid this pipe currently holds, or a blank key when empty. */
@@ -365,11 +380,13 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
         for (TravelingFluid parcel : parcels) {
             if (parcel.heading() == heading && parcel.countdown() == countdown && fluid.equals(parcel.fluid())) {
                 parcel.add(accepted);
+                totalMillibuckets += accepted;
                 setChanged();
                 return accepted;
             }
         }
         parcels.add(new TravelingFluid(fluid, accepted, heading, countdown));
+        totalMillibuckets += accepted;
         setChanged();
         return accepted;
     }
@@ -604,6 +621,7 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
             }
             long destroyed = Math.min(parcel.amount(), budget);
             parcel.add(-destroyed);
+            totalMillibuckets -= destroyed;
             budget -= destroyed;
         }
     }
@@ -654,6 +672,7 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
                 }
                 long moved = depositToward(level, outs.get(i), fluid, alloc[i]);
                 parcel.add(-moved);
+                totalMillibuckets -= moved;
                 budget -= moved;
             }
             parcel.setBlocked(parcel.amount() > 0);
@@ -710,9 +729,13 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
         }
     }
 
+    private BlockPos neighbourPos(Direction direction) {
+        return neighbourPositions[direction.get3DDataValue()];
+    }
+
     /** How much (mB, capped at {@code cap}) the neighbour or handler in {@code direction} can take of {@code fluid}. */
     private long roomToward(Level level, Direction direction, IFluidKey fluid, long cap) {
-        BlockPos neighbourPos = getBlockPos().relative(direction);
+        BlockPos neighbourPos = neighbourPos(direction);
         if (connection(direction) == FluidConnection.HANDLER) {
             IFluidStorage handler = FluidStorageLookup.find(level, neighbourPos, direction.getOpposite());
             if (handler == null) {
@@ -728,7 +751,7 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
 
     /** Move {@code amountMb} of {@code fluid} into the neighbour/handler in {@code direction}; returns the amount taken. */
     private long depositToward(Level level, Direction direction, IFluidKey fluid, long amountMb) {
-        BlockPos neighbourPos = getBlockPos().relative(direction);
+        BlockPos neighbourPos = neighbourPos(direction);
         if (connection(direction) == FluidConnection.HANDLER) {
             IFluidStorage handler = FluidStorageLookup.find(level, neighbourPos, direction.getOpposite());
             if (handler == null) {
@@ -901,6 +924,7 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
     protected void loadLogisticsData(CompoundTag tag, HolderLookup.Provider registries) {
         super.loadLogisticsData(tag, registries);
         parcels.clear();
+        totalMillibuckets = 0;
         RegistryOps<Tag> ops = registries.createSerializationContext(NbtOps.INSTANCE);
         NbtCompat.ifHasList(tag, "Parcels", list -> {
             for (int i = 0; i < list.size(); i++) {
@@ -910,6 +934,7 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
                 });
             }
         });
+        recalculateTotalMillibuckets();
         disabledMask = NbtCompat.getInt(tag, "Disabled", 0);
         decodeConnections(NbtCompat.getInt(tag, "Conn", 0));
         featureDirection =
