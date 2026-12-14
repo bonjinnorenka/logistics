@@ -365,7 +365,7 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
             return 0;
         }
         IFluidKey contained = containedFluid();
-        if (!contained.isBlank() && !contained.equals(fluid)) {
+        if (!contained.isBlank() && contained != fluid && !contained.equals(fluid)) {
             return 0;
         }
         return Math.max(0, capacityMb - totalMillibuckets());
