@@ -56,6 +56,30 @@ public record PipeTransitSyncPacket(List<PipeBatch> pipes) implements CustomPack
 
     public static final StreamCodec<RegistryFriendlyByteBuf, PipeTransitSyncPacket> CODEC = StreamCodec.of(
             (buf, packet) -> {
+                // Dense networks move the same few stack types through thousands of pipe hops. Encode
+                // distinct item/component identities once per chunk packet; count stays per entry.
+                List<ItemStack> palette = new ArrayList<>();
+                for (PipeBatch pipe : packet.pipes()) {
+                    for (Entry entry : pipe.upserted()) {
+                        ItemStack stack = entry.stack();
+                        if (stack.isEmpty()) continue;
+                        boolean present = false;
+                        for (int i = 0, size = palette.size(); i < size; i++) {
+                            if (ItemStack.isSameItemSameComponents(palette.get(i), stack)) {
+                                present = true;
+                                break;
+                            }
+                        }
+                        if (!present) {
+                            palette.add(stack);
+                        }
+                    }
+                }
+                buf.writeVarInt(palette.size());
+                for (ItemStack stack : palette) {
+                    ItemStack.OPTIONAL_STREAM_CODEC.encode(buf, stack);
+                }
+
                 buf.writeVarInt(packet.pipes().size());
                 for (PipeBatch pipe : packet.pipes()) {
                     buf.writeBlockPos(pipe.pos());
@@ -63,7 +87,23 @@ public record PipeTransitSyncPacket(List<PipeBatch> pipes) implements CustomPack
                     buf.writeVarInt(pipe.upserted().size());
                     for (Entry entry : pipe.upserted()) {
                         buf.writeVarInt(entry.id());
-                        ItemStack.OPTIONAL_STREAM_CODEC.encode(buf, entry.stack());
+                        ItemStack entryStack = entry.stack();
+                        if (entryStack.isEmpty()) {
+                            buf.writeVarInt(0);
+                        } else {
+                            int paletteIndex = -1;
+                            for (int i = 0, size = palette.size(); i < size; i++) {
+                                if (ItemStack.isSameItemSameComponents(palette.get(i), entryStack)) {
+                                    paletteIndex = i;
+                                    break;
+                                }
+                            }
+                            if (paletteIndex < 0) {
+                                throw new IllegalStateException("Transit sync stack missing from packet palette");
+                            }
+                            buf.writeVarInt(paletteIndex + 1);
+                            buf.writeVarInt(entryStack.getCount());
+                        }
                         buf.writeByte(entry.direction().get3DDataValue());
                         buf.writeFloat(entry.speed());
                         buf.writeFloat(entry.progress());
@@ -77,6 +117,12 @@ public record PipeTransitSyncPacket(List<PipeBatch> pipes) implements CustomPack
                 }
             },
             buf -> {
+                int paletteSize = buf.readVarInt();
+                List<ItemStack> palette = new ArrayList<>(paletteSize);
+                for (int i = 0; i < paletteSize; i++) {
+                    palette.add(ItemStack.OPTIONAL_STREAM_CODEC.decode(buf));
+                }
+
                 int pipeCount = buf.readVarInt();
                 List<PipeBatch> pipes = new ArrayList<>(pipeCount);
                 for (int pipeIndex = 0; pipeIndex < pipeCount; pipeIndex++) {
@@ -85,9 +131,18 @@ public record PipeTransitSyncPacket(List<PipeBatch> pipes) implements CustomPack
                     int upsertCount = buf.readVarInt();
                     List<Entry> upserted = new ArrayList<>(upsertCount);
                     for (int i = 0; i < upsertCount; i++) {
+                        int id = buf.readVarInt();
+                        int stackReference = buf.readVarInt();
+                        ItemStack stack = ItemStack.EMPTY;
+                        if (stackReference > 0) {
+                            if (stackReference > palette.size()) {
+                                throw new IllegalStateException("Transit sync palette reference out of range");
+                            }
+                            stack = palette.get(stackReference - 1).copyWithCount(buf.readVarInt());
+                        }
                         upserted.add(new Entry(
-                                buf.readVarInt(),
-                                ItemStack.OPTIONAL_STREAM_CODEC.decode(buf),
+                                id,
+                                stack,
                                 Direction.from3DDataValue(buf.readByte()),
                                 buf.readFloat(),
                                 buf.readFloat(),
