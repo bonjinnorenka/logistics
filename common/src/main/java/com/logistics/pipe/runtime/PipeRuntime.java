@@ -452,7 +452,7 @@ public final class PipeRuntime {
             }
         }
 
-        ctx.blockEntity().setChanged();
+        ctx.blockEntity().markPersistentStateDirty();
     }
 
     /**

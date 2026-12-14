@@ -360,7 +360,14 @@ public class PipeBlockEntity extends BaseBlockEntity
     public void queueTransitFullSync() {
         if (level == null || level.isClientSide()) return;
         pendingTransitFullSync = true;
-        setChanged();
+        markPersistentStateDirty();
+    }
+
+    /** Mark traveling-cargo NBT dirty without treating visual motion as a comparator-output change. */
+    public void markPersistentStateDirty() {
+        if (level instanceof ServerLevel serverLevel) {
+            serverLevel.getChunkAt(getBlockPos()).setUnsaved(true);
+        }
     }
 
     /** Build a full visual snapshot for a player that has just received this chunk. */
