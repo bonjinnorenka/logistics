@@ -140,6 +140,7 @@ public final class NeoForgePipeModel implements IDynamicBakedModel {
             return List.of();
         }
         long benchmarkStart = RenderBenchmark.start();
+        long benchmarkCpuStart = RenderBenchmark.startCpu();
         PipeStaticVisualState visualState = modelData.get(VISUAL_STATE);
         if (Boolean.getBoolean("logistics.pipeRenderDebug")
                 && quadDebugCount.incrementAndGet() % 500 == 1) {
@@ -149,11 +150,12 @@ public final class NeoForgePipeModel implements IDynamicBakedModel {
             return List.of();
         }
         List<BakedQuad> quads = geometryCache.computeIfAbsent(visualState, this::bakeGeometry);
-        RenderBenchmark.endPipeMesh(benchmarkStart, quads.size());
+        RenderBenchmark.endPipeMesh(benchmarkStart, benchmarkCpuStart, quads.size());
         return quads;
     }
 
     private List<BakedQuad> bakeGeometry(PipeStaticVisualState visualState) {
+        RenderBenchmark.recordPipeMeshBake();
         List<BakedQuad> quads = new ArrayList<>();
         for (PipeStaticVisualState.Part part : visualState.parts()) {
             String path = part.modelId().getPath();

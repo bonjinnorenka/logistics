@@ -40,9 +40,6 @@ public class FluidPipeBlockEntityRenderer implements BlockEntityRenderer<FluidPi
     private static final float MIN_FLUID_LEVEL = 1.5F / 16F;
     // Half the inset cross-section — the column's half-width when the pipe is full.
     private static final float MAX_HALF_WIDTH = (B - A) / 2.0F;
-    // A pipe with less display fill than this reads as empty (the eased fill decays toward 0 but never hits it).
-    private static final float EMPTY_EPSILON = 0.004F;
-
     public FluidPipeBlockEntityRenderer(BlockEntityRendererProvider.Context ctx) {}
 
     @Override
@@ -67,6 +64,7 @@ public class FluidPipeBlockEntityRenderer implements BlockEntityRenderer<FluidPi
 
         RenderBenchmark.recordFluidBerCall();
         long benchmarkStart = RenderBenchmark.start();
+        long benchmarkCpuStart = RenderBenchmark.startCpu();
         boolean renderedFluid = false;
         try {
             Level level = entity.getLevel();
@@ -78,7 +76,7 @@ public class FluidPipeBlockEntityRenderer implements BlockEntityRenderer<FluidPi
 
             renderedFluid = renderFluid(entity, poseStack, bufferSource, packedLight, level, partialTick);
         } finally {
-            RenderBenchmark.endFluidPipe(benchmarkStart, renderedFluid);
+            RenderBenchmark.endFluidPipe(benchmarkStart, benchmarkCpuStart, renderedFluid);
         }
     }
 
@@ -95,7 +93,7 @@ public class FluidPipeBlockEntityRenderer implements BlockEntityRenderer<FluidPi
         // Ease toward the (coarsely synced) target so the fill moves fluidly between steps instead of jittering.
         float nowTicks = level.getGameTime() + partialTick;
         float ratio = entity.advanceDisplayFill(target, nowTicks);
-        if (ratio <= EMPTY_EPSILON) {
+        if (ratio <= FluidPipeBlockEntity.DISPLAY_FILL_EMPTY_EPSILON) {
             return false;
         }
 

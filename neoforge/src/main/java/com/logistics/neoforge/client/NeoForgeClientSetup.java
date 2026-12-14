@@ -56,7 +56,6 @@ import com.logistics.pipe.network.packet.SyncOrderMonitorPacket;
 import com.logistics.pipe.network.packet.SyncRequesterInventoryPacket;
 import com.logistics.pipe.render.PipeBlockEntityRenderer;
 import com.logistics.pipe.render.RenderBenchmark;
-import com.logistics.pipe.render.RenderBenchmarkTraffic;
 import com.logistics.power.screen.ReactionEngineScreen;
 import com.logistics.power.screen.MagmaticEngineScreen;
 import com.logistics.power.screen.SteamEngineScreen;
@@ -83,7 +82,6 @@ import net.neoforged.neoforge.client.event.EntityRenderersEvent;
 import net.neoforged.neoforge.client.event.RegisterColorHandlersEvent;
 import net.neoforged.neoforge.client.event.RegisterMenuScreensEvent;
 import net.neoforged.neoforge.client.event.RenderFrameEvent;
-import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import net.neoforged.neoforge.client.event.ViewportEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
@@ -122,9 +120,6 @@ public final class NeoForgeClientSetup {
         if (RenderBenchmark.enabled()) {
             NeoForge.EVENT_BUS.addListener((RenderFrameEvent.Pre event) -> RenderBenchmark.onFrameStart());
             NeoForge.EVENT_BUS.addListener((RenderFrameEvent.Post event) -> RenderBenchmark.onFrameEnd());
-        }
-        if (RenderBenchmarkTraffic.active()) {
-            NeoForge.EVENT_BUS.addListener((ServerTickEvent.Post event) -> RenderBenchmarkTraffic.onServerTick(event.getServer()));
         }
 
         // What gets evicted lives in the shared hooks; only the events below are NeoForge's. This

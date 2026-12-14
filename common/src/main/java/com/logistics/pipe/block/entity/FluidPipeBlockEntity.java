@@ -199,6 +199,8 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
 
     /** Fraction of the gap closed per tick. Convergence is ~10 ticks, whatever the frame rate. */
     private static final float DISPLAY_FILL_RATE_PER_TICK = 0.2F;
+    /** Shared render cutoff: below this the eased fill is visually empty and the BER may stop entirely. */
+    public static final float DISPLAY_FILL_EMPTY_EPSILON = 0.004F;
 
     /**
      * Eases the client display fill toward {@code target} (0..1) and returns it; snaps on the first
@@ -214,9 +216,17 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
         }
         float elapsed = Math.max(0.0F, nowTicks - lastDisplayFillTicks);
         lastDisplayFillTicks = nowTicks;
-        float eased = 1.0F - (float) Math.pow(1.0F - DISPLAY_FILL_RATE_PER_TICK, elapsed);
-        displayFill += (target - displayFill) * eased;
+        displayFill = easedDisplayFill(displayFill, target, elapsed);
         return displayFill;
+    }
+
+    static float easedDisplayFill(float current, float target, float elapsed) {
+        float eased = 1.0F - (float) Math.pow(1.0F - DISPLAY_FILL_RATE_PER_TICK, elapsed);
+        return current + (target - current) * eased;
+    }
+
+    static boolean displayFluidVisible(boolean hasParcels, float displayFill) {
+        return hasParcels || displayFill > DISPLAY_FILL_EMPTY_EPSILON;
     }
 
     /**
@@ -226,7 +236,7 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
      */
     /** Whether the render-only eased fill is still visible after the physical fluid has left. */
     public boolean hasDisplayFluidForRender() {
-        return !parcels.isEmpty() || displayFill > 0.0F;
+        return displayFluidVisible(!parcels.isEmpty(), displayFill);
     }
 
     public IFluidKey advanceDisplayFluid() {

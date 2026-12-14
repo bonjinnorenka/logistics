@@ -15,6 +15,15 @@ if [ -n "${RENDER_BENCH_RESET_WORLD:-}" ]; then
   rm -rf "neoforge/runs/client/saves/New World"
   cp -a "$RENDER_BENCH_RESET_WORLD" "neoforge/runs/client/saves/New World"
 fi
+case " $extra_props " in
+  *renderBenchmarkScale*|*renderBenchmarkTraffic*)
+    marker="neoforge/runs/client/saves/New World/logistics-render-benchmark-world.marker"
+    if [ ! -f "$marker" ]; then
+      echo "refusing destructive benchmark run: $marker is missing; mark only a disposable benchmark world" >&2
+      exit 1
+    fi
+    ;;
+esac
 props="-Dlogistics.renderBenchmark=true -Dlogistics.renderBenchmarkLabel=$label -Dlogistics.renderBenchmarkWarmup=$warmup -Dlogistics.renderBenchmarkFrames=$frames $extra_props"
 setsid env DISPLAY=:0 JAVA_TOOL_OPTIONS="$props" JAVA_HOME="$HOME/.jdk21" PATH="$HOME/.jdk21/bin:$PATH" \
   ./gradlew :neoforge:runClient -PquickPlayBenchmark --no-daemon >/tmp/logistics-render-benchmark-$label.log 2>&1 &

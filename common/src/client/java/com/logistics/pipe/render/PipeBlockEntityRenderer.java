@@ -54,6 +54,7 @@ public class PipeBlockEntityRenderer implements BlockEntityRenderer<PipeBlockEnt
             int packedOverlay) {
         RenderBenchmark.recordItemBerCall();
         long benchmarkStart = RenderBenchmark.start();
+        long benchmarkCpuStart = RenderBenchmark.startCpu();
         int benchmarkItemCount = 0;
         try {
             if (!ClientRenderSettings.renderTransportItems()
@@ -84,7 +85,7 @@ public class PipeBlockEntityRenderer implements BlockEntityRenderer<PipeBlockEnt
 
             if (debugRender) profiler.endSubmit(t0);
         } finally {
-            RenderBenchmark.endItemPipe(benchmarkStart, benchmarkItemCount);
+            RenderBenchmark.endItemPipe(benchmarkStart, benchmarkCpuStart, benchmarkItemCount);
         }
     }
 

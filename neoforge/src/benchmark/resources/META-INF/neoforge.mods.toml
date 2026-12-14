@@ -1,0 +1,26 @@
+modLoader="javafml"
+loaderVersion="[0,)"
+license="MIT"
+
+[[mods]]
+modId="logistics_renderbenchmark"
+version="1.0.0"
+displayName="Logistics Render Benchmark"
+description='''
+Development-only render benchmark world generation and traffic injection. This source set is not included in the shipped logistics jar.
+'''
+authors="Logistics Contributors"
+
+[[dependencies.'logistics_renderbenchmark']]
+modId="logistics"
+type="required"
+versionRange="[0,)"
+ordering="AFTER"
+side="BOTH"
+
+[[dependencies.'logistics_renderbenchmark']]
+modId="minecraft"
+type="required"
+versionRange="[1,)"
+ordering="NONE"
+side="BOTH"

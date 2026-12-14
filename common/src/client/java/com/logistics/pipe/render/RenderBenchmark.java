@@ -34,13 +34,18 @@ public final class RenderBenchmark {
     private static final AtomicLong itemRenderNanos = new AtomicLong();
     private static final AtomicLong fluidRenderNanos = new AtomicLong();
     private static final AtomicLong pipeMeshNanos = new AtomicLong();
+    private static final AtomicLong itemRenderCpuNanos = new AtomicLong();
+    private static final AtomicLong fluidRenderCpuNanos = new AtomicLong();
+    private static final AtomicLong pipeMeshCpuNanos = new AtomicLong();
+    private static final AtomicInteger pipeMeshInvalidations = new AtomicInteger();
+    private static final AtomicInteger pipeMeshBakes = new AtomicInteger();
 
     private static Writer writer;
     private static int frameIndex = -1;
     private static long frameStartNanos;
     private static long frameCpuStartNanos;
     private static long frameAllocationStartBytes;
-    private static int firstServerTick = -1;
+    private static int measurementStartServerTick = -1;
     private static boolean finished;
 
     private RenderBenchmark() {}
@@ -62,9 +67,6 @@ public final class RenderBenchmark {
             return;
         }
         frameIndex++;
-        if (frameIndex == 0) {
-            firstServerTick = server == null ? -1 : server.getTickCount();
-        }
         frameStartNanos = System.nanoTime();
         frameCpuStartNanos = currentThreadCpuTime();
         frameAllocationStartBytes = currentThreadAllocatedBytes();
@@ -76,6 +78,11 @@ public final class RenderBenchmark {
         itemRenderNanos.set(0);
         fluidRenderNanos.set(0);
         pipeMeshNanos.set(0);
+        itemRenderCpuNanos.set(0);
+        fluidRenderCpuNanos.set(0);
+        pipeMeshCpuNanos.set(0);
+        pipeMeshInvalidations.set(0);
+        pipeMeshBakes.set(0);
     }
 
     public static void onFrameEnd() {
@@ -94,18 +101,24 @@ public final class RenderBenchmark {
             return;
         }
         IntegratedServer server = Minecraft.getInstance().getSingleplayerServer();
+        if (server != null && measurementStartServerTick < 0) {
+            measurementStartServerTick = server.getTickCount();
+        }
         if (MEASURE_SERVER_TICKS > 0
                 && server != null
-                && firstServerTick >= 0
-                && server.getTickCount() - firstServerTick >= MEASURE_SERVER_TICKS) {
+                && measurementStartServerTick >= 0
+                && server.getTickCount() - measurementStartServerTick >= MEASURE_SERVER_TICKS) {
             finish();
             return;
         }
         try {
             writer().write(LABEL + ',' + measured + ',' + frameNanos + ',' + frameCpuNanos + ',' + allocatedBytes + ','
-                    + itemRenderNanos.get() + ',' + fluidRenderNanos.get() + ',' + pipeMeshNanos.get() + ','
+                    + itemRenderNanos.get() + ',' + itemRenderCpuNanos.get() + ','
+                    + fluidRenderNanos.get() + ',' + fluidRenderCpuNanos.get() + ','
+                    + pipeMeshNanos.get() + ',' + pipeMeshCpuNanos.get() + ','
                     + itemBerCalls.get() + ',' + fluidBerCalls.get() + ',' + travelingItems.get() + ','
-                    + nonEmptyFluidPipes.get() + ',' + meshQuadCount.get() + ',' + heapUsedBytes() + ','
+                    + nonEmptyFluidPipes.get() + ',' + meshQuadCount.get() + ',' + pipeMeshInvalidations.get() + ','
+                    + pipeMeshBakes.get() + ',' + heapUsedBytes() + ','
                     + gcCount() + ',' + gcTimeMillis() + ',' + serverTickNanos() + '\n');
             writer.flush();
         } catch (IOException e) {
@@ -126,25 +139,40 @@ public final class RenderBenchmark {
         return ENABLED ? System.nanoTime() : 0L;
     }
 
-    public static void endItemPipe(long start, int itemCount) {
+    public static long startCpu() {
+        return ENABLED ? currentThreadCpuTime() : 0L;
+    }
+
+    public static void endItemPipe(long start, long cpuStart, int itemCount) {
         if (ENABLED) {
             itemRenderNanos.addAndGet(System.nanoTime() - start);
+            itemRenderCpuNanos.addAndGet(currentThreadCpuTime() - cpuStart);
             travelingItems.addAndGet(itemCount);
         }
     }
 
-    public static void endFluidPipe(long start, boolean renderedFluid) {
+    public static void endFluidPipe(long start, long cpuStart, boolean renderedFluid) {
         if (ENABLED) {
             fluidRenderNanos.addAndGet(System.nanoTime() - start);
+            fluidRenderCpuNanos.addAndGet(currentThreadCpuTime() - cpuStart);
             if (renderedFluid) nonEmptyFluidPipes.incrementAndGet();
         }
     }
 
-    public static void endPipeMesh(long start, int quadCount) {
+    public static void endPipeMesh(long start, long cpuStart, int quadCount) {
         if (ENABLED) {
             pipeMeshNanos.addAndGet(System.nanoTime() - start);
+            pipeMeshCpuNanos.addAndGet(currentThreadCpuTime() - cpuStart);
             meshQuadCount.addAndGet(quadCount);
         }
+    }
+
+    public static void recordPipeMeshInvalidations(int count) {
+        if (ENABLED) pipeMeshInvalidations.addAndGet(count);
+    }
+
+    public static void recordPipeMeshBake() {
+        if (ENABLED) pipeMeshBakes.incrementAndGet();
     }
 
     private static Writer writer() throws IOException {
@@ -152,8 +180,8 @@ public final class RenderBenchmark {
             if (OUTPUT.getParent() != null) Files.createDirectories(OUTPUT.getParent());
             writer = Files.newBufferedWriter(OUTPUT);
             writer.write("label,frame,frame_nanos,render_thread_cpu_nanos,render_thread_allocated_bytes,"
-                    + "item_ber_nanos,fluid_ber_nanos,pipe_mesh_nanos,"
-                    + "item_ber_calls,fluid_ber_calls,traveling_items,nonempty_fluid_pipes,mesh_quads,"
+                    + "item_ber_nanos,item_ber_cpu_nanos,fluid_ber_nanos,fluid_ber_cpu_nanos,pipe_mesh_nanos,pipe_mesh_cpu_nanos,"
+                    + "item_ber_calls,fluid_ber_calls,traveling_items,nonempty_fluid_pipes,mesh_quads,pipe_mesh_invalidations,pipe_mesh_bakes,"
                     + "heap_used_bytes,gc_count,gc_time_ms,server_avg_tick_nanos\n");
             LogisticsMod.LOGGER.info("Writing render benchmark raw frames to {}", OUTPUT.toAbsolutePath());
         }

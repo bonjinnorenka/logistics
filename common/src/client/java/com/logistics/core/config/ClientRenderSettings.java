@@ -7,15 +7,23 @@ import com.google.gson.JsonParser;
 import com.logistics.LogisticsCore;
 import com.logistics.LogisticsMod;
 import com.logistics.core.lib.platform.PlatformService;
+import com.logistics.pipe.block.entity.FluidPipeBlockEntity;
+import com.logistics.pipe.block.entity.PipeBlockEntity;
+import com.logistics.pipe.render.RenderBenchmark;
 import java.io.IOException;
 import java.io.Reader;
 import java.io.Writer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.HashSet;
+import java.util.Set;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.SectionPos;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.phys.Vec3;
 
 /**
@@ -153,9 +161,31 @@ public final class ClientRenderSettings {
 
     private static void refreshChunkMeshes() {
         Minecraft minecraft = Minecraft.getInstance();
-        if (minecraft.levelRenderer != null) {
-            minecraft.levelRenderer.allChanged();
+        ClientLevel level = minecraft.level;
+        if (minecraft.levelRenderer == null || level == null) {
+            return;
         }
+
+        int chunkRadius = minecraft.options.getEffectiveRenderDistance();
+        BlockPos cameraPos = minecraft.gameRenderer.getMainCamera().getBlockPosition();
+        int centerChunkX = SectionPos.blockToSectionCoord(cameraPos.getX());
+        int centerChunkZ = SectionPos.blockToSectionCoord(cameraPos.getZ());
+        Set<Long> pipeSections = new HashSet<>();
+        for (int dx = -chunkRadius; dx <= chunkRadius; dx++) {
+            for (int dz = -chunkRadius; dz <= chunkRadius; dz++) {
+                LevelChunk chunk = level.getChunkSource().getChunkNow(centerChunkX + dx, centerChunkZ + dz);
+                if (chunk == null) {
+                    continue;
+                }
+                chunk.getBlockEntities().values().stream()
+                        .filter(blockEntity -> blockEntity instanceof PipeBlockEntity || blockEntity instanceof FluidPipeBlockEntity)
+                        .forEach(blockEntity -> pipeSections.add(SectionPos.asLong(blockEntity.getBlockPos())));
+            }
+        }
+        for (long section : pipeSections) {
+            minecraft.levelRenderer.setSectionDirty(SectionPos.x(section), SectionPos.y(section), SectionPos.z(section));
+        }
+        RenderBenchmark.recordPipeMeshInvalidations(pipeSections.size());
     }
 
     private static int clampDistance(int value) {

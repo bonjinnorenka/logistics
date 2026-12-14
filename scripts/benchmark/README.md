@@ -1,16 +1,20 @@
 # Pipe render benchmark reproduction
 
-The benchmark uses a fixed overhead camera and a deterministic grid of copper item/fluid pipes. It is designed for the development client on this branch; no production rendering path is enabled unless the benchmark system properties are explicitly present.
+The benchmark uses a fixed overhead camera and a deterministic grid of copper item/fluid pipes. It is designed for the development client on this branch. Destructive world setup and traffic injection live in the separate development-only `logistics_renderbenchmark` mod source set, are not included in the shipped `logistics` jar, and additionally fail closed unless the save contains `logistics-render-benchmark-world.marker`.
 
 ## Prepare a world
 
 1. Create a creative singleplayer world named `New World` in `neoforge/runs/client/saves`.
 2. Enter it once, run `/tp @p 0.5 125 0.5 0 90`, then save and quit. This stores the fixed overhead camera in the player data.
-3. Apply the standardized client options:
+3. Explicitly mark the disposable save as benchmark-owned. Without this marker the development benchmark mod refuses both layout rebuilding and traffic injection:
+   ```sh
+   touch 'neoforge/runs/client/saves/New World/logistics-render-benchmark-world.marker'
+   ```
+4. Apply the standardized client options:
    ```sh
    python3 scripts/benchmark/write_benchmark_options.py neoforge/runs/client
    ```
-4. Copy the world somewhere outside the run directory as a clean backup. Benchmark runs can restore it with `RENDER_BENCH_RESET_WORLD=/path/to/clean-world` because Minecraft saves injected traffic and benchmark layout changes on shutdown.
+5. Copy the world somewhere outside the run directory as a clean backup. Benchmark runs can restore it with `RENDER_BENCH_RESET_WORLD=/path/to/clean-world` because Minecraft saves injected traffic and benchmark layout changes on shutdown.
 
 No datapack is required for the benchmark matrix. `-Dlogistics.renderBenchmarkScale=empty|100|1000|5000` rebuilds the platform and pipe layout server-side at integrated-server tick 1. The 100/1,000 layouts are compact rectangles centered below the camera; the 5,000-pipe layout is 100 columns by 50 adjacent rows. The item half is at negative z and the fluid half at positive z. `create_pipebench_world.py` remains useful when a manually inspectable datapack setup is wanted, but the automatic `#load` tag is not reliable for editing already-generated chunks and should not be used for benchmark measurements.
 

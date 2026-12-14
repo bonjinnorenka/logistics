@@ -16,6 +16,7 @@ import sys
 if len(sys.argv) != 2:
     raise SystemExit(__doc__)
 world = Path(sys.argv[1])
+(world / "logistics-render-benchmark-world.marker").write_text("pipe render benchmark world\n")
 root = world / "datapacks" / "pipebench"
 functions = root / "data" / "pipebench" / "function"
 functions.mkdir(parents=True, exist_ok=True)
