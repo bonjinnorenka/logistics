@@ -539,13 +539,6 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
         return null; // fluid pipes are cellular; no logistics network
     }
 
-    @Override
-    public void setRemoved() {
-        super.setRemoved();
-        // setRemoved also fires on chunk unload; adjacent loaded pipes must not retain a stale neighbor.
-        invalidateConnectionsAndNeighbours();
-    }
-
     // ==================== Server tick ====================
 
     public static void tick(Level level, BlockPos pos, BlockState state, FluidPipeBlockEntity be) {
@@ -766,6 +759,25 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
         return neighbourPositions[direction.get3DDataValue()];
     }
 
+    /**
+     * Cached pipe neighbor, with one fallback lookup for a chunk reloaded after this pipe refreshed its
+     * connection cache. Removed block entities are never reused: {@code setRemoved} also marks unload.
+     */
+    @Nullable
+    private FluidPipeBlockEntity neighbourPipe(Level level, Direction direction) {
+        int index = direction.get3DDataValue();
+        FluidPipeBlockEntity neighbour = neighbourPipes[index];
+        if (neighbour != null && !neighbour.isRemoved()) {
+            return neighbour;
+        }
+        if (connection(direction) == FluidConnection.PIPE
+                && level.getBlockEntity(neighbourPositions[index]) instanceof FluidPipeBlockEntity reloaded) {
+            neighbourPipes[index] = reloaded;
+            return reloaded;
+        }
+        return null;
+    }
+
     /** How much (mB, capped at {@code cap}) the neighbour or handler in {@code direction} can take of {@code fluid}. */
     private long roomToward(Level level, Direction direction, IFluidKey fluid, long cap) {
         BlockPos neighbourPos = neighbourPos(direction);
@@ -776,8 +788,8 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
             }
             return FluidUnits.toMillibuckets(handler.insert(fluid, FluidUnits.mb(cap), true));
         }
-        FluidPipeBlockEntity neighbour = neighbourPipes[direction.get3DDataValue()];
-        return neighbour != null && !neighbour.isRemoved() ? neighbour.roomFor(fluid, direction.getOpposite()) : 0;
+        FluidPipeBlockEntity neighbour = neighbourPipe(level, direction);
+        return neighbour != null ? neighbour.roomFor(fluid, direction.getOpposite()) : 0;
     }
 
     /** Move {@code amountMb} of {@code fluid} into the neighbour/handler in {@code direction}; returns the amount taken. */
@@ -790,10 +802,8 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
             }
             return FluidUnits.toMillibucketsCeil(handler.insert(fluid, FluidUnits.mb(amountMb), false));
         }
-        FluidPipeBlockEntity neighbour = neighbourPipes[direction.get3DDataValue()];
-        return neighbour != null && !neighbour.isRemoved()
-                ? neighbour.acceptFluid(fluid, amountMb, direction.getOpposite())
-                : 0;
+        FluidPipeBlockEntity neighbour = neighbourPipe(level, direction);
+        return neighbour != null ? neighbour.acceptFluid(fluid, amountMb, direction.getOpposite()) : 0;
     }
 
 
