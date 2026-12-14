@@ -58,7 +58,8 @@ public final class PipeRuntime {
             if (state.getBlock() instanceof PipeBlock pipeBlock && pipeBlock.getPipe() != null) {
                 pipe = pipeBlock.getPipe();
                 pipeContext = blockEntity.createContext();
-                fixedSpeed = pipe.getMaxSpeed(pipeContext);
+                // Cargo speed is resolved lazily only when the pipe actually has work this tick.
+                fixedSpeed = 0.0F;
             }
 
             return new TickContext(world, pos, state, blockEntity, pipe, pipeContext, fixedSpeed);
@@ -74,6 +75,10 @@ public final class PipeRuntime {
 
         boolean isServer() {
             return !world.isClientSide();
+        }
+
+        TickContext withFixedSpeed(float speed) {
+            return new TickContext(world, pos, state, blockEntity, pipe, pipeContext, speed);
         }
     }
 
@@ -126,11 +131,27 @@ public final class PipeRuntime {
         TickContext ctx = TickContext.create(world, pos, state, blockEntity);
         ItemTickState itemState = new ItemTickState();
 
-        // Update connection cache and notify modules of topology changes
+        boolean hasCargo = !blockEntity.getTravelingItems().isEmpty();
+        boolean hasTickingModules = ctx.hasPipe() && ctx.pipe().hasTickingModules(blockEntity);
+
+        // Topology and smart-pipe power indicators must stay live even when a pipe is empty.
         if (ctx.hasPipe()) {
             updateConnections(ctx, itemState);
             updatePoweredArmMask(ctx, itemState);
+        }
+
+        // Empty plain transport pipes have no per-tick behavior at all. Keep them entity-ticking so
+        // topology/visual invalidation remains immediate, but do not resolve config or scan empty cargo.
+        if (!hasCargo && !hasTickingModules) {
+            syncIfNeeded(ctx, itemState);
+            return;
+        }
+
+        if (ctx.hasPipe()) {
+            ctx = ctx.withFixedSpeed(ctx.pipe().getMaxSpeed(ctx.pipeContext()));
             ctx.pipe().onTick(ctx.pipeContext());
+        } else {
+            ctx = ctx.withFixedSpeed(LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_MAX_SPEED));
         }
 
         // Process all traveling items

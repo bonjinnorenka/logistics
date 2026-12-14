@@ -36,6 +36,8 @@ import org.jetbrains.annotations.Nullable;
 public class ItemPipe extends Pipe {
     private boolean staticFiltersPipeIngressComputed;
     private boolean staticFiltersPipeIngress;
+    private boolean staticTickingModulesComputed;
+    private boolean staticTickingModules;
 
     public ItemPipe(Module... modules) {
         super(modules);
@@ -183,6 +185,28 @@ public class ItemPipe extends Pipe {
     }
 
     /** Whether any installed module can reject pipe-to-pipe ingress for {@code entity}. */
+    /** Whether any installed module requires the pipe's cargo-processing tick while empty. */
+    public boolean hasTickingModules(PipeBlockEntity entity) {
+        List<Module> modules = getModules(entity);
+        if (modules == getStaticModules()) {
+            if (!staticTickingModulesComputed) {
+                staticTickingModules = scansTickingModules(modules);
+                staticTickingModulesComputed = true;
+            }
+            return staticTickingModules;
+        }
+        return scansTickingModules(modules);
+    }
+
+    private static boolean scansTickingModules(List<Module> modules) {
+        for (int i = 0, size = modules.size(); i < size; i++) {
+            if (modules.get(i) instanceof TickingModule) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public boolean filtersPipeIngress(PipeBlockEntity entity) {
         List<Module> modules = getModules(entity);
         if (modules == getStaticModules()) {
