@@ -306,7 +306,7 @@ public class PipeInfrastructureGameTestBody {
             Map<ChunkPos, List<PipeTransitSyncPacket.PipeBatch>> byChunk =
                     (Map<ChunkPos, List<PipeTransitSyncPacket.PipeBatch>>) byLevel.get(context.getLevel());
             if (byChunk == null) return List.of();
-            return byChunk.getOrDefault(new ChunkPos(pos), List.of());
+            return byChunk.getOrDefault(new ChunkPos(context.absolutePos(pos)), List.of());
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException("cannot inspect transit sync test queue", e);
         }
