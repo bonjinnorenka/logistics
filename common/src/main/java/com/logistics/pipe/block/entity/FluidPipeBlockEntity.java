@@ -68,6 +68,7 @@ import org.jetbrains.annotations.Nullable;
 public class FluidPipeBlockEntity extends BaseBlockEntity
         implements HasFluidStorage, HasEnergyStorage, AcceptsLowTierEnergy, DirectEnergyReceiver, IModuleHost {
 
+    private static final Direction[] DIRECTIONS = Direction.values();
     private static final long ENERGY_CAPACITY = 20;
     private static final int SYNC_STEPS = 16;
     private static final float DWELL_MULTIPLIER = 2.0F;
@@ -293,7 +294,7 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
      */
     private List<Direction> featureCandidates() {
         List<Direction> result = new ArrayList<>(6);
-        for (Direction direction : Direction.values()) {
+        for (Direction direction : DIRECTIONS) {
             FluidConnection conn = connection(direction);
             if (conn == FluidConnection.NONE) {
                 continue;
@@ -437,7 +438,7 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
         if (disabledMask != 0) {
             disabledMask = 0;
             invalidateConnectionCache();
-            for (Direction direction : Direction.values()) {
+            for (Direction direction : DIRECTIONS) {
                 invalidateNeighbour(direction);
             }
             markDirtyAndSync();
@@ -460,7 +461,7 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
     /** Invalidate this pipe's connection cache and all six neighbours' (used after a marking change). */
     public void invalidateConnectionsAndNeighbours() {
         invalidateConnectionCache();
-        for (Direction direction : Direction.values()) {
+        for (Direction direction : DIRECTIONS) {
             invalidateNeighbour(direction);
         }
     }
@@ -707,7 +708,7 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
         }
         int result = 0;
         Direction incoming = parcel.heading().getOpposite();
-        for (Direction direction : Direction.values()) {
+        for (Direction direction : DIRECTIONS) {
             if (connection(direction) == FluidConnection.NONE) {
                 continue;
             }
@@ -878,7 +879,7 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
         }
         FluidPipeBlock block = (FluidPipeBlock) getBlockState().getBlock();
         boolean changed = false;
-        for (Direction direction : Direction.values()) {
+        for (Direction direction : DIRECTIONS) {
             int index = direction.get3DDataValue();
             FluidConnection now = block.computeConnection(level, pos, direction, disabledMask);
             neighbourPipes[index] = now == FluidConnection.PIPE
@@ -1005,7 +1006,7 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
 
     private int encodeConnections() {
         int code = 0;
-        for (Direction direction : Direction.values()) {
+        for (Direction direction : DIRECTIONS) {
             int i = direction.get3DDataValue();
             code |= (connections[i].ordinal() & 0x3) << (i * 2);
         }
@@ -1013,7 +1014,7 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
     }
 
     private void decodeConnections(int code) {
-        for (Direction direction : Direction.values()) {
+        for (Direction direction : DIRECTIONS) {
             int i = direction.get3DDataValue();
             connections[i] = FluidConnection.byOrdinal((code >> (i * 2)) & 0x3);
         }
