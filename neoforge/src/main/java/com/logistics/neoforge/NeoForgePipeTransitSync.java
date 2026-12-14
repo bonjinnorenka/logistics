@@ -13,12 +13,20 @@ public final class NeoForgePipeTransitSync {
 
     public static void register(IEventBus eventBus) {
         eventBus.addListener((ChunkWatchEvent.Sent event) -> {
-            if (!ServerNetworking.canSend(event.getPlayer(), PipeTransitSyncPacket.TYPE)) {
-                return;
-            }
+            boolean compact = ServerNetworking.canSend(event.getPlayer(), PipeTransitSyncPacket.TYPE);
             for (BlockEntity blockEntity : event.getChunk().getBlockEntities().values()) {
-                if (blockEntity instanceof PipeBlockEntity pipe && !pipe.getTravelingItems().isEmpty()) {
+                if (!(blockEntity instanceof PipeBlockEntity pipe) || pipe.getTravelingItems().isEmpty()) {
+                    continue;
+                }
+                if (compact) {
                     ServerNetworking.send(event.getPlayer(), pipe.createFullTransitSyncPacket());
+                } else {
+                    event.getPlayer()
+                            .connection
+                            .send(net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket.create(
+                                    pipe,
+                                    (entity, registries) -> pipe.createLegacyTransitUpdateTag(
+                                            event.getPlayer().serverLevel().registryAccess())));
                 }
             }
         });
