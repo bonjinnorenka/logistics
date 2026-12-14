@@ -102,6 +102,7 @@ class RequesterLayoutTest {
         List<LogicalScreen> screens = new ArrayList<>();
         int[][] resolutions = {
             {1280, 720},
+            {1600, 900},
             {1920, 1080},
             {2560, 1440},
             {3840, 2160},
