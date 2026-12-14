@@ -61,6 +61,10 @@ public final class ServerBenchmarkMetrics {
     private static long windowChunkPacketsStart;
     private static long windowGcCountStart;
     private static long windowGcTimeStart;
+    private static long windowRepresentativeDrainedStart;
+    private static long windowRepresentativeCompletedStart;
+    private static long windowRepresentativeFailedStart;
+    private static long windowRepresentativeLatencyStart;
     private static final List<Double> windowWallMs = new ArrayList<>();
     private static final List<Double> windowCpuMs = new ArrayList<>();
     private static boolean writtenHeader;
@@ -102,6 +106,7 @@ public final class ServerBenchmarkMetrics {
             windowChunkPacketsStart = outboundChunkPackets.get();
             windowGcCountStart = gcCount();
             windowGcTimeStart = gcTimeMs();
+            resetRepresentativeWindowStarts();
             windowAllocatedBytes = allocatedDelta >= 0 ? allocatedDelta : 0;
         } else if (allocatedDelta >= 0) {
             windowAllocatedBytes += allocatedDelta;
@@ -127,6 +132,7 @@ public final class ServerBenchmarkMetrics {
             windowChunkPacketsStart = outboundChunkPackets.get();
             windowGcCountStart = gcCount();
             windowGcTimeStart = gcTimeMs();
+            resetRepresentativeWindowStarts();
         }
     }
 
@@ -176,6 +182,9 @@ public final class ServerBenchmarkMetrics {
         long gcTimeEnd = gcTimeMs();
         double wallMean = mean(windowWallMs);
         double cpuMean = mean(windowCpuMs);
+        long representativeCompletedDelta = RenderBenchmarkTraffic.representativeProbeCompleted() - windowRepresentativeCompletedStart;
+        long representativeFailedDelta = RenderBenchmarkTraffic.representativeProbeFailed() - windowRepresentativeFailedStart;
+        long representativeFinishedDelta = representativeCompletedDelta + representativeFailedDelta;
         String json = "{"
                 + "\"label\":\"" + escape(LABEL) + "\","
                 + "\"finalWindow\":" + finalWindow + ","
@@ -203,6 +212,11 @@ public final class ServerBenchmarkMetrics {
                 + "\"activeItemPipes\":" + contents[1] + ","
                 + "\"fluidMillibuckets\":" + contents[2] + ","
                 + "\"activeFluidPipes\":" + contents[3] + ","
+                + "\"representativeTransportedItems\":" + (RenderBenchmarkTraffic.representativeDrainedItems() - windowRepresentativeDrainedStart)  + ","
+                + "\"representativeOrdersCompleted\":" + representativeCompletedDelta  + ","
+                + "\"representativeOrdersFailed\":" + representativeFailedDelta  + ","
+                + "\"representativeOrderCompletionRate\":" + (representativeFinishedDelta == 0 ? Double.NaN : representativeCompletedDelta / (double) representativeFinishedDelta)  + ","
+                + "\"representativeMeanDeliveryLatencyTicks\":" + (representativeCompletedDelta == 0 ? Double.NaN : (RenderBenchmarkTraffic.representativeProbeLatencyTicks() - windowRepresentativeLatencyStart) / (double) representativeCompletedDelta)  + ","
                 + "\"heapUsedBytes\":" + ManagementFactory.getMemoryMXBean().getHeapMemoryUsage().getUsed()
                 + "}\n";
         try {
@@ -215,6 +229,14 @@ public final class ServerBenchmarkMetrics {
         } catch (IOException e) {
             throw new IllegalStateException("Could not write dedicated-server benchmark metrics", e);
         }
+    }
+
+
+    private static void resetRepresentativeWindowStarts() {
+        windowRepresentativeDrainedStart = RenderBenchmarkTraffic.representativeDrainedItems();
+        windowRepresentativeCompletedStart = RenderBenchmarkTraffic.representativeProbeCompleted();
+        windowRepresentativeFailedStart = RenderBenchmarkTraffic.representativeProbeFailed();
+        windowRepresentativeLatencyStart = RenderBenchmarkTraffic.representativeProbeLatencyTicks();
     }
 
     /** Sample the fixed render-benchmark rectangle. Kept cheap: one scan per output window. */
