@@ -263,6 +263,24 @@ public class PipeInfrastructureGameTestBody {
         context.succeed();
     }
 
+
+    /** Persistent cargo serialization does not depend on the end-of-tick compact network flush. */
+    public static void cargoSavedBeforeNetworkFlushSurvivesReload(GameTestHelper context) {
+        BlockPos pos = new BlockPos(0, 1, 0);
+        context.setBlock(pos, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        PipeBlockEntity pipe = (PipeBlockEntity) context.getBlockEntity(pos);
+        pipe.forceAddItem(new TravelingItem(new ItemStack(Items.DIAMOND, 7), Direction.EAST, 0.16F), Direction.WEST);
+
+        CompoundTag saved = pipe.saveWithFullMetadata(context.getLevel().registryAccess());
+        pipe.loadCustomOnly(saved, context.getLevel().registryAccess());
+
+        context.assertTrue(pipe.getTravelingItems().size() == 1
+                        && pipe.getTravelingItems().getFirst().getStack().is(Items.DIAMOND)
+                        && pipe.getTravelingItems().getFirst().getStack().getCount() == 7,
+                "cargo saved before network flush should reload exactly once");
+        context.succeed();
+    }
+
     /** A broken pipe must clear client cargo even if it queued movement deltas earlier in that tick. */
     public static void pipeRemovalAndReplacementQueueAuthoritativeSync(GameTestHelper context) {
         BlockPos pos = new BlockPos(0, 1, 0);
