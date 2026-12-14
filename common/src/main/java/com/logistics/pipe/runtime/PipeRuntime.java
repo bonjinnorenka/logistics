@@ -35,6 +35,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import org.jetbrains.annotations.Nullable;
 
 public final class PipeRuntime {
+    private static final Direction[] DIRECTIONS = Direction.values();
     private PipeRuntime() {}
 
     /**
@@ -156,7 +157,7 @@ public final class PipeRuntime {
 
     private static void updateConnectionCache(TickContext ctx) {
         if (ctx.state().getBlock() instanceof PipeBlock pipeBlock) {
-            for (Direction direction : Direction.values()) {
+            for (Direction direction : DIRECTIONS) {
                 PipeConnection.Type type = pipeBlock.getDynamicConnectionType(ctx.world(), ctx.pos(), direction);
                 ctx.blockEntity().setConnectionType(direction, type);
                 BlockPos neighborPos = ctx.blockEntity().getNeighborPos(direction);
@@ -195,7 +196,7 @@ public final class PipeRuntime {
         if (network == null || !network.isPowered()) return 0;
 
         int mask = 0;
-        for (Direction dir : Direction.values()) {
+        for (Direction dir : DIRECTIONS) {
             if (isArmPowered(ctx, dir)) {
                 mask |= (1 << dir.get3DDataValue());
             }
@@ -419,17 +420,13 @@ public final class PipeRuntime {
             ctx.blockEntity().noteTravelingItemsRemoved(itemState.toRemove);
             ctx.blockEntity().noteTravelingItemsRemoved(itemState.toDiscard);
             ctx.blockEntity().noteTravelingItemsRemoved(itemState.toReplace);
-            items.removeAll(itemState.toRemove);
-            items.removeAll(itemState.toDiscard);
-            items.removeAll(itemState.toReplace);
+            removeTickedItems(items, itemState.toRemove, itemState.toDiscard, itemState.toReplace);
             items.addAll(itemState.toAdd);
         } else {
             ctx.blockEntity().noteTravelingItemsRemoved(itemState.toRoute);
             ctx.blockEntity().noteTravelingItemsRemoved(itemState.toDiscard);
             ctx.blockEntity().noteTravelingItemsRemoved(itemState.toReplace);
-            items.removeAll(itemState.toRoute);
-            items.removeAll(itemState.toDiscard);
-            items.removeAll(itemState.toReplace);
+            removeTickedItems(items, itemState.toRoute, itemState.toDiscard, itemState.toReplace);
             items.addAll(itemState.toAdd);
         }
         ctx.blockEntity().noteTravelingItemsAdded(itemState.toAdd);
@@ -460,6 +457,44 @@ public final class PipeRuntime {
 
         ctx.blockEntity().setChanged();
         ctx.world().sendBlockUpdated(ctx.pos(), ctx.state(), ctx.state(), 3);
+    }
+
+    /**
+     * Remove items marked during this tick in one pass. ItemTickState is private to this runtime and
+     * appends structural marks in traveling-list order, so cursor matches are constant-time.
+     */
+    private static void removeTickedItems(
+            List<TravelingItem> items,
+            List<TravelingItem> first,
+            List<TravelingItem> second,
+            List<TravelingItem> third) {
+        int firstIndex = 0;
+        int secondIndex = 0;
+        int thirdIndex = 0;
+        int write = 0;
+        for (int read = 0, size = items.size(); read < size; read++) {
+            TravelingItem item = items.get(read);
+            boolean remove = false;
+            if (firstIndex < first.size() && first.get(firstIndex) == item) {
+                firstIndex++;
+                remove = true;
+            } else if (secondIndex < second.size() && second.get(secondIndex) == item) {
+                secondIndex++;
+                remove = true;
+            } else if (thirdIndex < third.size() && third.get(thirdIndex) == item) {
+                thirdIndex++;
+                remove = true;
+            }
+            if (!remove) {
+                if (write != read) {
+                    items.set(write, item);
+                }
+                write++;
+            }
+        }
+        for (int i = items.size() - 1; i >= write; i--) {
+            items.remove(i);
+        }
     }
 
     /**
@@ -720,7 +755,7 @@ public final class PipeRuntime {
         }
 
         boolean oppositeConnected = false;
-        for (Direction direction : Direction.values()) {
+        for (Direction direction : DIRECTIONS) {
             PipeConnection.Type type = pipeBlock.getConnectionType(world, pos, direction);
             // POWER connections (batteries) are rendered as arms but never carry items.
             if (type == PipeConnection.Type.NONE || type == PipeConnection.Type.POWER) {
@@ -784,7 +819,7 @@ public final class PipeRuntime {
             if (isVoidPipe(pipeEntity)) return true;
             if (!(world.getBlockState(pipePos).getBlock() instanceof PipeBlock pipeBlock)) continue;
 
-            for (Direction exit : Direction.values()) {
+            for (Direction exit : DIRECTIONS) {
                 if (exit == state.backDirection()) continue;
                 PipeConnection.Type type = pipeBlock.getConnectionType(world, pipePos, exit);
                 if (type == PipeConnection.Type.NONE || type == PipeConnection.Type.POWER) continue;
@@ -816,7 +851,7 @@ public final class PipeRuntime {
             return connected;
         }
 
-        for (Direction direction : Direction.values()) {
+        for (Direction direction : DIRECTIONS) {
             PipeConnection.Type type = pipeBlock.getConnectionType(world, pos, direction);
             if (type != PipeConnection.Type.NONE) {
                 connected.add(direction);
