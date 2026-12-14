@@ -113,6 +113,8 @@ public class TravelingItem {
     private boolean providerReturnDelivery;
     /** Transient evidence that this packet came out of storage during this boot and still needs reconciliation. */
     private transient boolean persistedCargo;
+    /** Transient per-pipe id used only by compact client transit sync; never persisted. */
+    private transient int syncId;
 
     public TravelingItem(ItemStack stack, Direction direction, float speed) {
         this.stack = stack.copy();
@@ -313,6 +315,14 @@ public class TravelingItem {
 
     public void copyPersistedCargoFrom(TravelingItem source) {
         persistedCargo = source.persistedCargo;
+    }
+
+    public int getSyncId() {
+        return syncId;
+    }
+
+    public void setSyncId(int syncId) {
+        this.syncId = syncId;
     }
 
     public long getInsertedAtGameTime() {

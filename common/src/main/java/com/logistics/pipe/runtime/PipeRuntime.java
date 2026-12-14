@@ -98,14 +98,12 @@ public final class PipeRuntime {
         void markForDiscard(TravelingItem item) {
             toDiscard.add(item);
             toRoute.remove(item);
-            needsSync = true;
         }
 
         void markForReplacement(TravelingItem item, List<TravelingItem> replacements) {
             toReplace.add(item);
             toRoute.remove(item);
             toAdd.addAll(replacements);
-            needsSync = true;
         }
 
         void markNeedsSync() {
@@ -138,11 +136,10 @@ public final class PipeRuntime {
         // Apply item list changes
         applyItemChanges(ctx, itemState);
 
-        // Sync to clients if needed
+        // Sync static block-entity state if needed, then route completed items (server only).
         syncIfNeeded(ctx, itemState);
-
-        // Route completed items (server only)
         transferCompletedItems(ctx, itemState);
+        ctx.blockEntity().flushTransitSync();
     }
 
     private static void updateConnections(TickContext ctx, ItemTickState itemState) {
@@ -344,6 +341,7 @@ public final class PipeRuntime {
                 notifyDeliveryFailed(ctx.world(), ctx.pos(), item, item.getStack().getCount());
             }
             PipeBlockEntity.dropItem(ctx.world(), ctx.pos(), item);
+            ctx.blockEntity().queueTransitRemoval(item);
         }
         itemState.markForDiscard(item);
     }
@@ -356,6 +354,7 @@ public final class PipeRuntime {
     private static void discardItem(TickContext ctx, TravelingItem item, ItemTickState itemState) {
         if (ctx.isServer()) {
             notifyDeliveryFailed(ctx.world(), ctx.pos(), item, item.getStack().getCount());
+            ctx.blockEntity().queueTransitRemoval(item);
         }
         itemState.markForDiscard(item);
     }
@@ -372,7 +371,7 @@ public final class PipeRuntime {
         item.setRouted(true);
 
         if (ctx.isServer()) {
-            itemState.markNeedsSync();
+            ctx.blockEntity().queueTransitUpsert(item);
         }
     }
 
@@ -383,7 +382,7 @@ public final class PipeRuntime {
         if (routed.size() == 1 && routed.getFirst() == item) {
             item.setRouted(true);
             if (ctx.isServer()) {
-                itemState.markNeedsSync();
+                ctx.blockEntity().queueTransitUpsert(item);
             }
             return;
         }
@@ -399,6 +398,9 @@ public final class PipeRuntime {
             replacements.add(routedItem);
         }
         itemState.markForReplacement(item, replacements);
+        if (ctx.isServer()) {
+            ctx.blockEntity().queueTransitFullSync();
+        }
     }
 
     /**
@@ -444,23 +446,24 @@ public final class PipeRuntime {
         }
 
         for (TravelingItem item : itemState.toRoute) {
-            transferItem(ctx, item);
+            boolean naturalPipeHandoff = transferItem(ctx, item);
+            if (!naturalPipeHandoff) {
+                ctx.blockEntity().queueTransitRemoval(item);
+            }
         }
 
         ctx.blockEntity().setChanged();
-        ctx.world().sendBlockUpdated(ctx.pos(), ctx.state(), ctx.state(), 3);
     }
 
     /**
-     * Transfer an item to the next pipe or inventory at the end of this segment.
-     * Direction was already determined at the pipe center (ROUTE_POINT).
+     * Transfer an item onward at the end of this segment. Direction was already determined at the
+     * pipe center. Non-pipe storages are consulted through {@link com.logistics.pipe.Pipe#handleTransfer}
+     * before the default generic insertion.
      *
-     * <p>For non-pipe storages, modules are consulted first via
-     * {@link com.logistics.pipe.Pipe#handleTransfer} before the default generic insertion.
-     * This allows modules like {@link com.logistics.pipe.modules.CraftingModule} to perform
-     * slot-specific insertion rather than relying on the storage's default ordering.
+     * @return true only for a complete pipe-to-pipe hand-off, where the client intentionally keeps
+     *         its copy briefly so the payload visually overlaps into the next pipe
      */
-    private static void transferItem(TickContext ctx, TravelingItem item) {
+    private static boolean transferItem(TickContext ctx, TravelingItem item) {
         Level world = ctx.world();
         BlockPos pos = ctx.pos();
         Direction direction = item.getDirection();
@@ -482,8 +485,9 @@ public final class PipeRuntime {
                     // Congestion backpressure can retry because the source pipe has just vacated capacity.
                     notifyDropAndDrop(world, pos, item);
                 }
+                return false;
             }
-            return;
+            return true;
         }
 
         // Non-pipe target: use the loader-agnostic storage lookup.
@@ -497,13 +501,13 @@ public final class PipeRuntime {
                         item.getStack().shrink((int) handled);
                         notifyDropAndDrop(world, pos, item);
                     }
-                    return;
+                    return false;
                 }
             }
             // Give modules a chance to handle insertion (e.g., slot-specific insertion into an autocrafter).
             if (ctx.hasPipe()) {
                 TravelingItem remaining = ctx.pipe().handleTransfer(ctx.pipeContext(), item, direction);
-                if (remaining == null) return; // module fully handled it
+                if (remaining == null) return false; // module fully handled it
                 item = remaining;
             }
 
@@ -545,7 +549,7 @@ public final class PipeRuntime {
                         PipeBlockEntity.dropItem(world, pos, item);
                     }
                 }
-                return;
+                return false;
             }
         }
 
@@ -554,17 +558,18 @@ public final class PipeRuntime {
         // buffer here — before dropping. Return null = fully handled; the module calls notifyDelivery itself.
         if (ctx.hasPipe() && FluidStorageLookup.find(world, targetPos, direction.getOpposite()) != null) {
             TravelingItem remaining = ctx.pipe().handleTransfer(ctx.pipeContext(), item, direction);
-            if (remaining == null) return;
+            if (remaining == null) return false;
             item = remaining;
         }
 
         // Nothing here would take it. Try somewhere else before giving up on it.
         if (rehomeRemainder(ctx, item, NetworkRegistry.getNetwork(world, pos))) {
-            return;
+            return false;
         }
 
         // Item could not enter any storage — drop it.
         notifyDropAndDrop(world, pos, item);
+        return false;
     }
 
     /**

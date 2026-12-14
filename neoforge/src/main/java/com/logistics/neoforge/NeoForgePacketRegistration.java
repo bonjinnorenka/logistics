@@ -9,6 +9,7 @@ import com.logistics.power.engine.reaction.jei.ReactionJeiSyncAdapter;
 import com.logistics.core.lib.platform.ServerNetworking;
 import com.logistics.pipe.network.packet.ClickFluidSupplierGaugePacket;
 import com.logistics.pipe.network.packet.OpenChassisSlotPacket;
+import com.logistics.pipe.network.packet.PipeTransitSyncPacket;
 import com.logistics.pipe.network.packet.GatewayActionPacket;
 import com.logistics.pipe.network.packet.RequestItemPacket;
 import com.logistics.pipe.network.packet.RefreshRequesterInventoryPacket;
@@ -41,12 +42,20 @@ public final class NeoForgePacketRegistration {
     private static volatile Consumer<RequesterOrderResultPacket> requesterOrderResultHandler = packet -> {};
     private static volatile Consumer<CraftPreviewResultPacket> craftPreviewResultHandler = packet -> {};
     private static volatile Consumer<MaxAmountResultPacket> maxAmountResultHandler = packet -> {};
+    private static volatile Consumer<PipeTransitSyncPacket> pipeTransitSyncHandler = packet -> {};
 
     private NeoForgePacketRegistration() {}
 
     public static void register(IEventBus modBus) {
         ServerNetworking.register(
                 PacketDistributor::sendToPlayer,
+                (level, chunkPos, packet) -> {
+                    for (ServerPlayer player : level.getChunkSource().chunkMap.getPlayers(chunkPos, false)) {
+                        if (player.connection.hasChannel(packet.type())) {
+                            PacketDistributor.sendToPlayer(player, packet);
+                        }
+                    }
+                },
                 (player, type) -> player.connection.hasChannel(type));
         modBus.addListener(NeoForgePacketRegistration::registerPayloads);
     }
@@ -85,6 +94,10 @@ public final class NeoForgePacketRegistration {
 
     public static void registerSyncMachineRecipesHandler(Consumer<SyncMachineRecipesPacket> handler) {
         syncMachineRecipesHandler = handler;
+    }
+
+    public static void registerPipeTransitSyncHandler(Consumer<PipeTransitSyncPacket> handler) {
+        pipeTransitSyncHandler = handler;
     }
 
     private static void registerPayloads(RegisterPayloadHandlersEvent event) {
@@ -133,5 +146,9 @@ public final class NeoForgePacketRegistration {
                 (packet, context) -> context.enqueueWork(() -> ReactionJeiSyncAdapter.INSTANCE.set(packet)));
         registrar.playToClient(ConfigSyncPacket.TYPE, ConfigSyncPacket.CODEC,
                 (packet, context) -> context.enqueueWork(() -> configSyncHandler.accept(packet)));
+        // This channel is optional so mixed-version clients and servers remain connectable. Servers
+        // fall back to legacy block-entity sync for clients that do not negotiate it.
+        registrar.optional().playToClient(PipeTransitSyncPacket.TYPE, PipeTransitSyncPacket.CODEC,
+                (packet, context) -> context.enqueueWork(() -> pipeTransitSyncHandler.accept(packet)));
     }
 }

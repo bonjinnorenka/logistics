@@ -1,7 +1,9 @@
 package com.logistics.core.lib.platform;
 
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.ChunkPos;
 
 /**
  * Loader-agnostic server-to-client packet sending (Pattern A — SPI).
@@ -26,6 +28,12 @@ public final class ServerNetworking {
         void send(ServerPlayer player, CustomPacketPayload packet);
     }
 
+    /** Sends a payload to players tracking one chunk. */
+    @FunctionalInterface
+    public interface ChunkSender {
+        void send(ServerLevel level, ChunkPos chunkPos, CustomPacketPayload packet);
+    }
+
     /** Reports whether a player's connection has negotiated a given payload type. */
     @FunctionalInterface
     public interface ChannelCheck {
@@ -33,6 +41,7 @@ public final class ServerNetworking {
     }
 
     private static volatile Sender sender;
+    private static volatile ChunkSender chunkSender;
     private static volatile ChannelCheck channelCheck;
 
     private ServerNetworking() {}
@@ -44,9 +53,15 @@ public final class ServerNetworking {
      * @param c the channel-check implementation
      */
     public static void register(Sender s, ChannelCheck c) {
+        register(s, null, c);
+    }
+
+    /** Register the platform-specific implementations, including chunk-scoped distribution. */
+    public static void register(Sender s, ChunkSender chunks, ChannelCheck c) {
         if (s == null) throw new NullPointerException("sender must not be null");
         if (c == null) throw new NullPointerException("channelCheck must not be null");
         sender = s;
+        chunkSender = chunks;
         channelCheck = c;
     }
 
@@ -60,6 +75,13 @@ public final class ServerNetworking {
     public static void send(ServerPlayer player, CustomPacketPayload packet) {
         if (sender == null) throw new IllegalStateException("ServerNetworking sender not registered");
         sender.send(player, packet);
+    }
+
+    /** Send a packet to every player tracking {@code chunkPos} in {@code level}. */
+    public static void sendToTrackingChunk(
+            ServerLevel level, ChunkPos chunkPos, CustomPacketPayload packet) {
+        if (chunkSender == null) throw new IllegalStateException("ServerNetworking chunk sender not registered");
+        chunkSender.send(level, chunkPos, packet);
     }
 
     /**

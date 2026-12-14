@@ -107,6 +107,7 @@ public final class NeoForgeClientSetup {
         NeoForgePacketRegistration.registerSyncFabricatorOutputsHandler(NeoForgeClientSetup::handleSyncFabricatorOutputs);
         NeoForgePacketRegistration.registerSyncMachineRecipesHandler(NeoForgeClientSetup::handleSyncMachineRecipes);
         NeoForgePacketRegistration.registerConfigSyncHandler(ClientConfigSync::accept);
+        NeoForgePacketRegistration.registerPipeTransitSyncHandler(com.logistics.pipe.render.PipeTransitSyncClient::handle);
         modBus.addListener(NeoForgeClientSetup::onClientSetup);
         modBus.addListener(NeoForgeClientSetup::registerScreens);
         modBus.addListener(NeoForgeClientSetup::registerRenderers);
