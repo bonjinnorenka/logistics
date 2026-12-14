@@ -33,9 +33,18 @@ public record PipeTransitSyncPacket(
             long insertedAtGameTime) {
 
         public static Entry from(TravelingItem item) {
+            return from(item, true);
+        }
+
+        /**
+         * Creates an entry. An empty stack marks a direction/progress update for cargo the client
+         * already knows; real traveling stacks are never empty, so this avoids reserializing the
+         * item components for a mid-pipe turn.
+         */
+        public static Entry from(TravelingItem item, boolean includeStack) {
             return new Entry(
                     item.getSyncId(),
-                    item.getStack().copy(),
+                    includeStack ? item.getStack().copy() : ItemStack.EMPTY,
                     item.getDirection(),
                     item.getSpeed(),
                     item.getProgress(),

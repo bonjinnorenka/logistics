@@ -371,7 +371,7 @@ public final class PipeRuntime {
         item.setRouted(true);
 
         if (ctx.isServer()) {
-            ctx.blockEntity().queueTransitUpsert(item);
+            ctx.blockEntity().queueTransitStateUpdate(item);
         }
     }
 
@@ -382,7 +382,7 @@ public final class PipeRuntime {
         if (routed.size() == 1 && routed.getFirst() == item) {
             item.setRouted(true);
             if (ctx.isServer()) {
-                ctx.blockEntity().queueTransitUpsert(item);
+                ctx.blockEntity().queueTransitStateUpdate(item);
             }
             return;
         }

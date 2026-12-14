@@ -332,11 +332,20 @@ public class PipeBlockEntity extends BaseBlockEntity
         return item.getSyncId();
     }
 
-    /** Queue an insertion or authoritative visual-state change for the compact per-tick delta packet. */
+    /** Queue an insertion for the compact per-tick delta packet. */
     public void queueTransitUpsert(TravelingItem item) {
+        queueTransitUpsert(item, true);
+    }
+
+    /** Queue a direction/progress change without reserializing the unchanged item stack. */
+    public void queueTransitStateUpdate(TravelingItem item) {
+        queueTransitUpsert(item, false);
+    }
+
+    private void queueTransitUpsert(TravelingItem item, boolean includeStack) {
         if (level == null || level.isClientSide()) return;
         ensureTransitSyncId(item);
-        pendingTransitUpserts.put(item.getSyncId(), PipeTransitSyncPacket.Entry.from(item));
+        pendingTransitUpserts.put(item.getSyncId(), PipeTransitSyncPacket.Entry.from(item, includeStack));
         pendingTransitRemovals.remove(Integer.valueOf(item.getSyncId()));
         setChanged();
     }

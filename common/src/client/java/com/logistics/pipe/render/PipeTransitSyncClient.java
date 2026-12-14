@@ -27,15 +27,22 @@ public final class PipeTransitSyncClient {
         for (PipeTransitSyncPacket.Entry entry : packet.upserted()) {
             int existingIndex = -1;
             float existingProgress = -1.0F;
+            net.minecraft.world.item.ItemStack stack = entry.stack();
             for (int i = 0; i < items.size(); i++) {
                 if (items.get(i).getSyncId() == entry.id()) {
                     existingIndex = i;
                     existingProgress = items.get(i).getProgress();
+                    if (stack.isEmpty()) {
+                        stack = items.get(i).getStack();
+                    }
                     break;
                 }
             }
+            if (stack.isEmpty()) {
+                continue;
+            }
 
-            TravelingItem synced = new TravelingItem(entry.stack(), entry.direction(), entry.speed());
+            TravelingItem synced = new TravelingItem(stack, entry.direction(), entry.speed());
             synced.setSyncId(entry.id());
             synced.setRouted(entry.routed());
             synced.setInsertedAtGameTime(entry.insertedAtGameTime());
