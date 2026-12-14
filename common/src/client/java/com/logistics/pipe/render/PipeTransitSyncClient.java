@@ -3,17 +3,36 @@ package com.logistics.pipe.render;
 import com.logistics.core.lib.pipe.TravelingItem;
 import com.logistics.pipe.block.entity.PipeBlockEntity;
 import com.logistics.pipe.network.packet.PipeTransitSyncPacket;
+import com.logistics.pipe.network.packet.PipeTransitSyncRequestPacket;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import net.minecraft.client.Minecraft;
+import net.minecraft.core.BlockPos;
 
 /** Applies compact server transit deltas to the client-side render list. */
 public final class PipeTransitSyncClient {
+    private static final int RESYNC_REQUEST_COOLDOWN_TICKS = 20;
+    private static final Map<BlockPos, Long> LAST_RESYNC_REQUEST = new HashMap<>();
+
     private PipeTransitSyncClient() {}
+
 
     public static void handle(PipeTransitSyncPacket packet) {
         for (PipeTransitSyncPacket.PipeBatch batch : packet.pipes()) {
             handleBatch(batch);
         }
+    }
+
+
+    private static void requestFullSync(BlockPos pos, long gameTime) {
+        BlockPos key = pos.immutable();
+        Long last = LAST_RESYNC_REQUEST.get(key);
+        if (last != null && gameTime - last < RESYNC_REQUEST_COOLDOWN_TICKS) {
+            return;
+        }
+        LAST_RESYNC_REQUEST.put(key, gameTime);
+        com.logistics.core.lib.platform.ClientNetworking.send(new PipeTransitSyncRequestPacket(pos));
     }
 
     private static void handleBatch(PipeTransitSyncPacket.PipeBatch packet) {
@@ -26,6 +45,7 @@ public final class PipeTransitSyncClient {
         List<TravelingItem> items = pipe.getTravelingItems();
         if (packet.full()) {
             items.clear();
+            LAST_RESYNC_REQUEST.remove(packet.pos());
         }
         if (!packet.removed().isEmpty()) {
             items.removeIf(item -> packet.removed().contains(item.getSyncId()));
@@ -47,6 +67,10 @@ public final class PipeTransitSyncClient {
                 }
             }
             if (stack.isEmpty()) {
+                // Metadata-only turns normally refer to cargo inserted by an earlier ordered packet.
+                // If that precondition is violated, ignore the corrupt delta and ask the server for
+                // this pipe's authoritative snapshot instead of fabricating a placeholder item.
+                requestFullSync(packet.pos(), minecraft.level.getGameTime());
                 continue;
             }
 

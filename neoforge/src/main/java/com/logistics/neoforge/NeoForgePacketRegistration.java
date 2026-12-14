@@ -10,6 +10,7 @@ import com.logistics.core.lib.platform.ServerNetworking;
 import com.logistics.pipe.network.packet.ClickFluidSupplierGaugePacket;
 import com.logistics.pipe.network.packet.OpenChassisSlotPacket;
 import com.logistics.pipe.network.packet.PipeTransitSyncPacket;
+import com.logistics.pipe.network.packet.PipeTransitSyncRequestPacket;
 import com.logistics.pipe.network.packet.GatewayActionPacket;
 import com.logistics.pipe.network.packet.RequestItemPacket;
 import com.logistics.pipe.network.packet.RefreshRequesterInventoryPacket;
@@ -148,6 +149,8 @@ public final class NeoForgePacketRegistration {
         registrar.playToServer(GatewayActionPacket.TYPE, GatewayActionPacket.CODEC,
                 (packet, context) -> context.enqueueWork(() -> packet.handle((ServerPlayer) context.player())));
         registrar.playToServer(OpenChassisSlotPacket.TYPE, OpenChassisSlotPacket.CODEC,
+                (packet, context) -> context.enqueueWork(() -> packet.handle((ServerPlayer) context.player())));
+        registrar.optional().playToServer(PipeTransitSyncRequestPacket.TYPE, PipeTransitSyncRequestPacket.CODEC,
                 (packet, context) -> context.enqueueWork(() -> packet.handle((ServerPlayer) context.player())));
         registrar.playToServer(ToggleFabricatorSelectionPacket.TYPE, ToggleFabricatorSelectionPacket.CODEC,
                 (packet, context) -> context.enqueueWork(() -> packet.handle((ServerPlayer) context.player())));

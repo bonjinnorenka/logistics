@@ -59,4 +59,28 @@ public final class PipeInfrastructureGameTestRegistration {
     public static void testConnectionCacheOptimization(GameTestHelper context) {
         PipeInfrastructureGameTestBody.testConnectionCacheOptimization(context);
     }
+    /** Static sync must not erase compact-synced cargo. */
+    @GameTest(template = "empty", batch = "pipeinfrastructure")
+    public static void staticSyncWithoutCargoSnapshotPreservesCargo(GameTestHelper context) {
+        PipeInfrastructureGameTestBody.staticSyncWithoutCargoSnapshotPreservesCargo(context);
+    }
+
+    /** Explicit empty legacy snapshots must still clear cargo. */
+    @GameTest(template = "empty", batch = "pipeinfrastructure")
+    public static void legacyEmptyCargoSnapshotClearsCargo(GameTestHelper context) {
+        PipeInfrastructureGameTestBody.legacyEmptyCargoSnapshotClearsCargo(context);
+    }
+
+    /** Cargo acceptance must dirty persistent state before network flush. */
+    @GameTest(template = "empty", batch = "pipeinfrastructure")
+    public static void cargoAcceptanceMarksChunkDirtyBeforeNetworkFlush(GameTestHelper context) {
+        PipeInfrastructureGameTestBody.cargoAcceptanceMarksChunkDirtyBeforeNetworkFlush(context);
+    }
+
+    /** Pipe removal must clear compact cargo before same-position replacement cargo. */
+    @GameTest(template = "empty", batch = "pipeinfrastructure")
+    public static void pipeRemovalAndReplacementQueueAuthoritativeSync(GameTestHelper context) {
+        PipeInfrastructureGameTestBody.pipeRemovalAndReplacementQueueAuthoritativeSync(context);
+    }
+
 }

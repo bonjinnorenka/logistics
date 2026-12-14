@@ -3,10 +3,22 @@ package com.logistics.gametest.pipe;
 import com.logistics.LogisticsPipe;
 import com.logistics.core.lib.block.capability.PipeConnection;
 import com.logistics.pipe.block.entity.PipeBlockEntity;
+import com.logistics.pipe.network.PipeTransitSyncDispatcher;
+import com.logistics.pipe.network.packet.PipeTransitSyncPacket;
+import com.logistics.core.lib.pipe.TravelingItem;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.ChunkPos;
+
+import java.lang.reflect.Field;
+import java.util.List;
+import java.util.Map;
 
 /**
  * Shared pipe-infrastructure GameTest bodies, compiled directly into both loaders' {@code gametest}
@@ -186,4 +198,118 @@ public class PipeInfrastructureGameTestBody {
             });
         });
     }
+    /** Static block-entity metadata sync must not erase cargo maintained by compact transit sync. */
+    public static void staticSyncWithoutCargoSnapshotPreservesCargo(GameTestHelper context) {
+        BlockPos pos = new BlockPos(0, 1, 0);
+        context.setBlock(pos, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        PipeBlockEntity pipe = (PipeBlockEntity) context.getBlockEntity(pos);
+        pipe.forceAddItem(new TravelingItem(new ItemStack(Items.DIAMOND), Direction.EAST, 0.16F), Direction.WEST);
+
+        CompoundTag root = new CompoundTag();
+        CompoundTag logisticsData = new CompoundTag();
+        logisticsData.putInt("PoweredArmMask", 3);
+        CompoundTag connections = new CompoundTag();
+        connections.putString("east", "pipe");
+        logisticsData.put("ConnectionTypes", connections);
+        CompoundTag moduleStates = new CompoundTag();
+        CompoundTag markerState = new CompoundTag();
+        markerState.putString("marker", "updated");
+        moduleStates.put("test-module", markerState);
+        logisticsData.put("ModuleState", moduleStates);
+        root.put("LogisticsData", logisticsData);
+        pipe.loadCustomOnly(root, context.getLevel().registryAccess());
+
+        context.assertTrue(
+                pipe.getTravelingItems().size() == 1
+                        && pipe.getTravelingItems().getFirst().getStack().is(Items.DIAMOND),
+                "static sync without ItemsInTransit must preserve compact-synced cargo");
+        context.assertTrue(pipe.getPoweredArmMask() == 3, "power metadata should still apply");
+        context.assertTrue(pipe.getConnectionType(Direction.EAST) == PipeConnection.Type.PIPE,
+                "connection metadata should still apply");
+        context.assertTrue("updated".equals(pipe.moduleState("test-module").getString("marker")),
+                "module metadata should still apply");
+        context.succeed();
+    }
+
+    /** Legacy cargo sync must still be able to clear cargo when the authoritative snapshot is empty. */
+    public static void legacyEmptyCargoSnapshotClearsCargo(GameTestHelper context) {
+        BlockPos pos = new BlockPos(0, 1, 0);
+        context.setBlock(pos, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        PipeBlockEntity pipe = (PipeBlockEntity) context.getBlockEntity(pos);
+        pipe.forceAddItem(new TravelingItem(new ItemStack(Items.DIAMOND), Direction.EAST, 0.16F), Direction.WEST);
+
+        CompoundTag root = new CompoundTag();
+        CompoundTag logisticsData = new CompoundTag();
+        logisticsData.put("ItemsInTransit", new ListTag());
+        root.put("LogisticsData", logisticsData);
+        pipe.loadCustomOnly(root, context.getLevel().registryAccess());
+
+        context.assertTrue(pipe.getTravelingItems().isEmpty(),
+                "explicit empty ItemsInTransit snapshot must clear legacy client cargo");
+        context.succeed();
+    }
+
+    /** Cargo acceptance is persistent state even before the end-of-tick compact network flush. */
+    public static void cargoAcceptanceMarksChunkDirtyBeforeNetworkFlush(GameTestHelper context) {
+        BlockPos pos = new BlockPos(0, 1, 0);
+        context.setBlock(pos, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        PipeBlockEntity pipe = (PipeBlockEntity) context.getBlockEntity(pos);
+        var chunk = context.getLevel().getChunkAt(pipe.getBlockPos());
+        chunk.setUnsaved(false);
+
+        pipe.forceAddItem(new TravelingItem(new ItemStack(Items.DIAMOND), Direction.EAST, 0.16F), Direction.WEST);
+
+        context.assertTrue(chunk.isUnsaved(), "cargo acceptance must mark persistent state dirty immediately");
+        context.succeed();
+    }
+
+    /** A broken pipe must clear client cargo even if it queued movement deltas earlier in that tick. */
+    public static void pipeRemovalAndReplacementQueueAuthoritativeSync(GameTestHelper context) {
+        BlockPos pos = new BlockPos(0, 1, 0);
+        context.setBlock(pos, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        PipeBlockEntity pipe = (PipeBlockEntity) context.getBlockEntity(pos);
+        pipe.forceAddItem(new TravelingItem(new ItemStack(Items.DIAMOND), Direction.EAST, 0.16F), Direction.WEST);
+        pipe.flushTransitSync();
+
+        context.setBlock(pos, Blocks.AIR);
+        List<PipeTransitSyncPacket.PipeBatch> removalBatches = pendingTransitBatches(context, pos);
+        context.assertTrue(removalBatches.size() == 1,
+                "removal should replace earlier cargo deltas with one authoritative batch");
+        PipeTransitSyncPacket.PipeBatch removal = removalBatches.getFirst();
+        context.assertTrue(removal.full() && removal.upserted().isEmpty() && removal.removed().isEmpty(),
+                "removal batch should be an empty full snapshot");
+
+        context.setBlock(pos, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        PipeBlockEntity replacement = (PipeBlockEntity) context.getBlockEntity(pos);
+        replacement.forceAddItem(new TravelingItem(new ItemStack(Items.EMERALD), Direction.EAST, 0.16F), Direction.WEST);
+        replacement.flushTransitSync();
+        List<PipeTransitSyncPacket.PipeBatch> replacementBatches = pendingTransitBatches(context, pos);
+        context.assertTrue(replacementBatches.size() == 2,
+                "replacement cargo delta should be ordered after the removal snapshot");
+        context.assertTrue(replacementBatches.getFirst().full()
+                        && replacementBatches.getFirst().upserted().isEmpty(),
+                "first replacement batch should still be the empty removal snapshot");
+        context.assertTrue(!replacementBatches.get(1).full()
+                        && replacementBatches.get(1).upserted().size() == 1
+                        && replacementBatches.get(1).upserted().getFirst().stack().is(Items.EMERALD),
+                "second replacement batch should carry the new pipe cargo");
+        PipeTransitSyncDispatcher.clear();
+        context.succeed();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<PipeTransitSyncPacket.PipeBatch> pendingTransitBatches(GameTestHelper context, BlockPos pos) {
+        try {
+            Field field = PipeTransitSyncDispatcher.class.getDeclaredField("PENDING");
+            field.setAccessible(true);
+            Map<?, ?> byLevel = (Map<?, ?>) field.get(null);
+            Map<ChunkPos, List<PipeTransitSyncPacket.PipeBatch>> byChunk =
+                    (Map<ChunkPos, List<PipeTransitSyncPacket.PipeBatch>>) byLevel.get(context.getLevel());
+            if (byChunk == null) return List.of();
+            return byChunk.getOrDefault(new ChunkPos(pos), List.of());
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("cannot inspect transit sync test queue", e);
+        }
+    }
+
 }

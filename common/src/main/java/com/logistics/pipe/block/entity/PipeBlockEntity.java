@@ -439,7 +439,25 @@ public class PipeBlockEntity extends BaseBlockEntity
 
     /** Full legacy visual tag for mixed-version clients; persistence shape with server-only queues removed. */
     public CompoundTag createLegacyTransitUpdateTag(HolderLookup.Provider registries) {
-        return filterProviderDispatchQueuesForSync(saveWithFullMetadata(registries));
+        return ensureLegacyTransitSnapshot(
+                filterProviderDispatchQueuesForSync(saveWithFullMetadata(registries)));
+    }
+
+    /**
+     * Legacy cargo sync is authoritative and must also be able to represent "now empty". Normal
+     * persistence omits an empty ItemsInTransit list, so explicit legacy snapshots add that empty
+     * list back; compact static sync omits the key entirely and therefore preserves predicted cargo.
+     */
+    static CompoundTag ensureLegacyTransitSnapshot(CompoundTag tag) {
+        Tag logisticsTag = tag.get(DATA_KEY);
+        CompoundTag logisticsData = logisticsTag instanceof CompoundTag compound ? shallowCopy(compound) : new CompoundTag();
+        if (logisticsData.contains("ItemsInTransit")) {
+            return tag;
+        }
+        logisticsData.put("ItemsInTransit", new ListTag());
+        CompoundTag copy = shallowCopy(tag);
+        copy.put(DATA_KEY, logisticsData);
+        return copy;
     }
 
     /** Returns {@code tag}, or a copy with provider dispatch queues removed when they are present. */
@@ -552,21 +570,26 @@ public class PipeBlockEntity extends BaseBlockEntity
 
         long readStart = System.nanoTime();
 
-        // Load traveling items
-        travelingItems.clear();
-        NbtCompat.ifHasList(pipeData, "ItemsInTransit", itemsList -> {
-            RegistryOps<Tag> ops = registries.createSerializationContext(NbtOps.INSTANCE);
-            for (int i = 0; i < itemsList.size(); i++) {
-                NbtCompat.ifHasCompoundAt(itemsList, i, itemTag ->
-                    TravelingItem.CODEC.parse(ops, itemTag).result().ifPresentOrElse(
-                        travelingItems::add,
-                        () -> LogisticsMod.LOGGER.warn(
-                                "[Logistics] Skipping unreadable TravelingItem at {}", getBlockPos())));
-            }
-        });
+        // Load traveling items only when this tag carries an authoritative cargo snapshot.
+        // Compact static sync deliberately omits ItemsInTransit; applying that metadata update
+        // must not erase cargo maintained by the separate compact transit channel. Persistence
+        // loads normally deserialize into a fresh block entity, so an absent key still means empty there.
+        if (pipeData.contains("ItemsInTransit")) {
+            travelingItems.clear();
+            NbtCompat.ifHasList(pipeData, "ItemsInTransit", itemsList -> {
+                RegistryOps<Tag> ops = registries.createSerializationContext(NbtOps.INSTANCE);
+                for (int i = 0; i < itemsList.size(); i++) {
+                    NbtCompat.ifHasCompoundAt(itemsList, i, itemTag ->
+                        TravelingItem.CODEC.parse(ops, itemTag).result().ifPresentOrElse(
+                            travelingItems::add,
+                            () -> LogisticsMod.LOGGER.warn(
+                                    "[Logistics] Skipping unreadable TravelingItem at {}", getBlockPos())));
+                }
+            });
 
-        inTransitRestoreEpoch = NbtCompat.getLong(pipeData, "InTransitRestoreEpoch", 0);
-        nextInTransitOrderRestoreAttempt = 0;
+            inTransitRestoreEpoch = NbtCompat.getLong(pipeData, "InTransitRestoreEpoch", 0);
+            nextInTransitOrderRestoreAttempt = 0;
+        }
 
         // Load module state
         // CompoundTag lacks clear() method, so copy keys then remove each
@@ -718,6 +741,9 @@ public class PipeBlockEntity extends BaseBlockEntity
         if (level == null || level.isClientSide()) {
             return;
         }
+        if (level instanceof ServerLevel serverLevel) {
+            PipeTransitSyncDispatcher.queuePipeRemoved(serverLevel, pos);
+        }
         if (getBlockState().getBlock() instanceof PipeBlock pipeBlock) {
             pipeBlock.getPipe().detachModules(this);
         }
@@ -727,6 +753,10 @@ public class PipeBlockEntity extends BaseBlockEntity
                     destination -> NetworkRegistry.getNetwork(level, destination));
             dropItem(level, pos, item);
         }
+        travelingItems.clear();
+        pendingTransitFullSync = false;
+        pendingTransitUpserts.clear();
+        pendingTransitRemovals.clear();
         dropChassisModules(pos);
         NetworkRegistry.removePipe(level, pos);
     }
@@ -962,6 +992,7 @@ public class PipeBlockEntity extends BaseBlockEntity
             newItem.setInsertedAtGameTime(level.getGameTime());
         }
         travelingItems.add(newItem);
+        markPersistentStateDirty();
         queueTransitUpsert(newItem);
     }
 
@@ -986,6 +1017,7 @@ public class PipeBlockEntity extends BaseBlockEntity
         if (source.isProviderReturnDelivery()) newItem.markProviderReturnDelivery();
         newItem.copyPersistedCargoFrom(source);
         travelingItems.add(newItem);
+        markPersistentStateDirty();
         queueTransitUpsert(newItem);
     }
 

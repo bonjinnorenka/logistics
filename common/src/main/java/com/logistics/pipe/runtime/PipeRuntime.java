@@ -261,8 +261,11 @@ public final class PipeRuntime {
             itemState.markForRouting(item);
         }
 
-        // Handle routing decision at pipe center
-        if (progressBefore < TravelingItem.ROUTE_POINT
+        // Handle routing decisions at pipe center on the server only. The compact sync channel
+        // carries the resulting direction turn; client pipes only extrapolate motion for rendering
+        // and must not mutate cargo using incomplete network/module state.
+        if (ctx.isServer()
+                && progressBefore < TravelingItem.ROUTE_POINT
                 && item.getProgress() >= TravelingItem.ROUTE_POINT
                 && !item.isRouted()) {
             routeItem(ctx, item, itemState);

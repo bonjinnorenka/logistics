@@ -2,6 +2,7 @@ package com.logistics.pipe.network.packet;
 
 import com.logistics.test.MinecraftTestEnvironment;
 import io.netty.buffer.Unpooled;
+import io.netty.handler.codec.DecoderException;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.component.DataComponents;
@@ -52,4 +53,56 @@ class PipeTransitSyncPacketTest extends MinecraftTestEnvironment {
         assertTrue(batch.upserted().get(3).insertedAtGameTime() < 0);
         buf.release();
     }
+    @Test
+    void decoderRejectsExcessivePaletteCountBeforeAllocating() {
+        RegistryFriendlyByteBuf buf = new RegistryFriendlyByteBuf(Unpooled.buffer(), registries());
+        buf.writeVarInt(PipeTransitSyncPacket.MAX_ENTRIES_PER_PACKET + 1);
+
+        assertThrows(DecoderException.class, () -> PipeTransitSyncPacket.CODEC.decode(buf));
+        buf.release();
+    }
+
+    @Test
+    void decoderRejectsExcessivePipeCountBeforeAllocating() {
+        RegistryFriendlyByteBuf buf = new RegistryFriendlyByteBuf(Unpooled.buffer(), registries());
+        buf.writeVarInt(0);
+        buf.writeVarInt(PipeTransitSyncPacket.MAX_PIPES_PER_PACKET + 1);
+
+        assertThrows(DecoderException.class, () -> PipeTransitSyncPacket.CODEC.decode(buf));
+        buf.release();
+    }
+
+    @Test
+    void manyComponentSensitivePaletteEntriesRoundTrip() {
+        List<PipeTransitSyncPacket.Entry> entries = new java.util.ArrayList<>();
+        for (int i = 0; i < 256; i++) {
+            ItemStack stack = new ItemStack(Items.EMERALD, 1 + (i % 17));
+            stack.set(DataComponents.CUSTOM_NAME, Component.literal("distinct-" + i));
+            entries.add(new PipeTransitSyncPacket.Entry(i + 1, stack, Direction.EAST, 0.16f, 0.0f, false, -1));
+        }
+        PipeTransitSyncPacket packet = new PipeTransitSyncPacket(List.of(new PipeTransitSyncPacket.PipeBatch(
+                BlockPos.ZERO, false, entries, List.of())));
+
+        RegistryFriendlyByteBuf buf = new RegistryFriendlyByteBuf(Unpooled.buffer(), registries());
+        PipeTransitSyncPacket.CODEC.encode(buf, packet);
+        PipeTransitSyncPacket decoded = PipeTransitSyncPacket.CODEC.decode(buf);
+
+        assertEquals(256, decoded.pipes().getFirst().upserted().size());
+        for (int i = 0; i < 256; i++) {
+            assertEquals(Component.literal("distinct-" + i),
+                    decoded.pipes().getFirst().upserted().get(i).stack().get(DataComponents.CUSTOM_NAME));
+        }
+        buf.release();
+    }
+
+    @Test
+    void resyncRequestRoundTrip() {
+        PipeTransitSyncRequestPacket packet = new PipeTransitSyncRequestPacket(new BlockPos(3, 70, -9));
+        RegistryFriendlyByteBuf buf = new RegistryFriendlyByteBuf(Unpooled.buffer(), registries());
+
+        PipeTransitSyncRequestPacket.CODEC.encode(buf, packet);
+        assertEquals(packet, PipeTransitSyncRequestPacket.CODEC.decode(buf));
+        buf.release();
+    }
+
 }
