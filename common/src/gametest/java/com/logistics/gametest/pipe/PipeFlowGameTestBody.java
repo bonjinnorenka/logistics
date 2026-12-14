@@ -1443,7 +1443,9 @@ public class PipeFlowGameTestBody {
         PipeBlockEntity target = (PipeBlockEntity) context.getBlockEntity(targetPos);
 
         for (int i = 0; i < 19; i++) {
-            target.getTravelingItems().add(new TravelingItem(new ItemStack(Items.COBBLESTONE, 16), Direction.EAST, 0.16F));
+            TravelingItem preload = new TravelingItem(new ItemStack(Items.COBBLESTONE, 16), Direction.EAST, 0.16F);
+            preload.setProgress(-10.0F);
+            target.getTravelingItems().add(preload);
         }
         context.assertTrue(target.totalTravelingItemCount() == 304, "target preload mismatch");
         source.forceAddItem(new TravelingItem(new ItemStack(Items.DIAMOND, 64), Direction.EAST, 0.16F), Direction.WEST);
