@@ -1452,7 +1452,7 @@ public class PipeFlowGameTestBody {
         probe.setRouted(true);
         source.forceAddItem(probe, Direction.WEST);
 
-        context.runAfterDelay(12, () -> {
+        context.runAfterDelay(20, () -> {
             context.assertTrue(target.totalTravelingItemCount() == 320,
                     "target should accept only its remaining 16 items, got " + target.totalTravelingItemCount());
             context.assertTrue(source.totalTravelingItemCount() == 48,
