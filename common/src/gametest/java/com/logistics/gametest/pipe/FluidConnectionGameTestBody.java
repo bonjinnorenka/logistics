@@ -84,6 +84,7 @@ public class FluidConnectionGameTestBody {
 
         context.runAfterDelay(5, () -> {
             target.acceptFluid(water, 230, Direction.WEST);
+            setFluidCountdowns(target, 60);
             source.acceptFluid(water, 200, Direction.WEST);
             context.runAfterDelay(30, () -> {
                 long total = source.totalMillibuckets() + target.totalMillibuckets();
@@ -95,6 +96,22 @@ public class FluidConnectionGameTestBody {
                 context.succeed();
             });
         });
+    }
+
+
+    @SuppressWarnings("unchecked")
+    private static void setFluidCountdowns(FluidPipeBlockEntity pipe, int countdown) {
+        try {
+            Field parcelsField = FluidPipeBlockEntity.class.getDeclaredField("parcels");
+            parcelsField.setAccessible(true);
+            Field countdownField = TravelingFluid.class.getDeclaredField("countdown");
+            countdownField.setAccessible(true);
+            for (TravelingFluid parcel : (List<TravelingFluid>) parcelsField.get(pipe)) {
+                countdownField.setInt(parcel, countdown);
+            }
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError("fluid countdown test setup reflection failed", e);
+        }
     }
 
     @SuppressWarnings("unchecked")
