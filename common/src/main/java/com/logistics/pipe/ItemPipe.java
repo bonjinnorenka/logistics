@@ -180,6 +180,17 @@ public class ItemPipe extends Pipe {
         return false;
     }
 
+    /** Whether any installed module can reject pipe-to-pipe ingress for {@code entity}. */
+    public boolean filtersPipeIngress(PipeBlockEntity entity) {
+        List<Module> modules = getModules(entity);
+        for (int i = 0, size = modules.size(); i < size; i++) {
+            if (modules.get(i).filtersPipeIngress()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public boolean canAcceptFrom(PipeContext ctx, Direction from, ItemStack stack) {
         // Default behavior: pipes only accept items from other pipes (not from inventories/hoppers),
         // preserving the extraction energy cost. Modules may explicitly permit non-pipe insertion.

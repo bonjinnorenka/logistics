@@ -750,13 +750,15 @@ public final class PipeRuntime {
         Direction oppositeDirection = currentDirection.getOpposite();
         BlockPos destination = item.getDestination();
 
-        if (!(state.getBlock() instanceof PipeBlock pipeBlock)) {
+        if (!(state.getBlock() instanceof PipeBlock)) {
             return validDirections;
         }
 
         boolean oppositeConnected = false;
         for (Direction direction : DIRECTIONS) {
-            PipeConnection.Type type = pipeBlock.getConnectionType(world, pos, direction);
+            // The per-tick connection cache is refreshed before cargo routing, so each packet does
+            // not need to rediscover the same six neighbor capabilities at every pipe center.
+            PipeConnection.Type type = sourcePipe.getCachedConnectionType(direction);
             // POWER connections (batteries) are rendered as arms but never carry items.
             if (type == PipeConnection.Type.NONE || type == PipeConnection.Type.POWER) {
                 continue;
@@ -792,7 +794,15 @@ public final class PipeRuntime {
                     ? pipe
                     : null;
         }
-        return targetPipe == null || targetPipe.canAcceptFrom(direction.getOpposite(), item.getStack());
+        if (targetPipe == null) {
+            return true;
+        }
+        if (targetPipe.getBlockState().getBlock() instanceof PipeBlock pipeBlock
+                && pipeBlock.getPipe() instanceof ItemPipe itemPipe
+                && !itemPipe.filtersPipeIngress(targetPipe)) {
+            return true;
+        }
+        return targetPipe.canAcceptFrom(direction.getOpposite(), item.getStack());
     }
 
     /**

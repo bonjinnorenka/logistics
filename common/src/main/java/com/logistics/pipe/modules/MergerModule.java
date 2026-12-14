@@ -76,6 +76,11 @@ public class MergerModule implements Module, RoutingModule {
         return out == null || from != out;
     }
 
+    @Override
+    public boolean filtersPipeIngress() {
+        return true;
+    }
+
     private @Nullable Direction getOutputDirection(PipeContext ctx) {
         CompoundTag state = ctx.moduleState(this);
         String directionStr = NbtCompat.getString(state, OUTPUT_DIRECTION, "");

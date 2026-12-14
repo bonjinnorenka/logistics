@@ -929,7 +929,7 @@ public class PipeBlockEntity extends BaseBlockEntity
         }
 
         if (pipeBlock.getPipe() != null) {
-            PipeContext context = new PipeContext(level, worldPosition, state, this);
+            PipeContext context = createContext();
             return pipeBlock.getPipe().canAcceptFrom(context, fromDirection, stack);
         }
 
@@ -949,7 +949,7 @@ public class PipeBlockEntity extends BaseBlockEntity
         if (pipe == null) {
             return false;
         }
-        PipeContext ctx = new PipeContext(level, getBlockPos(), getBlockState(), this);
+        PipeContext ctx = createContext();
         return pipe.canAcceptFrom(ctx, from, stack);
     }
 
