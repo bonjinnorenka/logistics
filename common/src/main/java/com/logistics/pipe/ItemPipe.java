@@ -104,8 +104,9 @@ public class ItemPipe extends Pipe {
      * fall back to the configured normal transport speed.
      */
     public float getMaxSpeed(PipeContext ctx) {
-        for (Module module : getModules(ctx)) {
-            float max = module.getMaxSpeed(ctx);
+        List<Module> modules = getModules(ctx);
+        for (int i = 0, size = modules.size(); i < size; i++) {
+            float max = modules.get(i).getMaxSpeed(ctx);
             if (max > 0f) {
                 return max;
             }
@@ -114,8 +115,9 @@ public class ItemPipe extends Pipe {
     }
 
     public RoutePlan route(PipeContext ctx, TravelingItem item, List<Direction> options) {
-        for (Module module : getModules(ctx)) {
-            if (module instanceof RoutingModule router) {
+        List<Module> modules = getModules(ctx);
+        for (int i = 0, size = modules.size(); i < size; i++) {
+            if (modules.get(i) instanceof RoutingModule router) {
                 RoutePlan plan = router.route(ctx, item, options);
                 if (plan.getType() != RoutePlan.Type.PASS) {
                     return plan;
@@ -181,10 +183,11 @@ public class ItemPipe extends Pipe {
     public boolean canAcceptFrom(PipeContext ctx, Direction from, ItemStack stack) {
         // Default behavior: pipes only accept items from other pipes (not from inventories/hoppers),
         // preserving the extraction energy cost. Modules may explicitly permit non-pipe insertion.
+        List<Module> modules = getModules(ctx);
         if (!ctx.isNeighborPipe(from)) {
             boolean allowed = false;
-            for (Module module : getModules(ctx)) {
-                if (module.canAcceptFromNonPipe(ctx, from)) {
+            for (int i = 0, size = modules.size(); i < size; i++) {
+                if (modules.get(i).canAcceptFromNonPipe(ctx, from)) {
                     allowed = true;
                     break;
                 }
@@ -192,8 +195,8 @@ public class ItemPipe extends Pipe {
             if (!allowed) return false;
         }
 
-        for (Module module : getModules(ctx)) {
-            if (!module.canAcceptFrom(ctx, from, stack)) {
+        for (int i = 0, size = modules.size(); i < size; i++) {
+            if (!modules.get(i).canAcceptFrom(ctx, from, stack)) {
                 return false;
             }
         }

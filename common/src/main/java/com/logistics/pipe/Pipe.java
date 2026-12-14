@@ -270,7 +270,8 @@ public abstract class Pipe implements ModularPipe {
     }
 
     protected <T extends Module> T getModule(Class<T> moduleClass) {
-        for (Module module : modules) {
+        for (int i = 0, size = modules.size(); i < size; i++) {
+            Module module = modules.get(i);
             if (moduleClass.isInstance(module)) {
                 return moduleClass.cast(module);
             }
