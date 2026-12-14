@@ -77,6 +77,12 @@ public final class PipeInfrastructureGameTestRegistration {
         PipeInfrastructureGameTestBody.cargoAcceptanceMarksChunkDirtyBeforeNetworkFlush(context);
     }
 
+    /** Pre-flush persistent cargo snapshots must reload exactly once. */
+    @GameTest(template = "empty", batch = "pipeinfrastructure")
+    public static void cargoSavedBeforeNetworkFlushSurvivesReload(GameTestHelper context) {
+        PipeInfrastructureGameTestBody.cargoSavedBeforeNetworkFlushSurvivesReload(context);
+    }
+
     /** Pipe removal must clear compact cargo before same-position replacement cargo. */
     @GameTest(template = "empty", batch = "pipeinfrastructure")
     public static void pipeRemovalAndReplacementQueueAuthoritativeSync(GameTestHelper context) {
