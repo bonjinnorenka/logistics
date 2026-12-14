@@ -346,7 +346,6 @@ public class PipeBlockEntity extends BaseBlockEntity
         ensureTransitSyncId(item);
         pendingTransitUpserts.put(item.getSyncId(), PipeTransitSyncPacket.Entry.from(item, includeStack));
         pendingTransitRemovals.remove(Integer.valueOf(item.getSyncId()));
-        setChanged();
     }
 
     /** Queue removal of cargo that will not naturally age out on the client during a pipe hand-off. */
@@ -356,7 +355,6 @@ public class PipeBlockEntity extends BaseBlockEntity
         if (!pendingTransitRemovals.contains(item.getSyncId())) {
             pendingTransitRemovals.add(item.getSyncId());
         }
-        setChanged();
     }
 
     /** Replace the client's list wholesale after structural changes such as item splitting. */
@@ -392,6 +390,10 @@ public class PipeBlockEntity extends BaseBlockEntity
         pendingTransitUpserts.clear();
         pendingTransitRemovals.clear();
         if (level instanceof ServerLevel serverLevel) {
+            // Moving cargo changes persistent block-entity data, but it is not a comparator-output
+            // change. Mark the chunk dirty directly instead of BlockEntity.setChanged(), whose neighbor
+            // update scan dominates large pipe networks when invoked for every hand-off.
+            serverLevel.getChunkAt(getBlockPos()).setUnsaved(true);
             PipeTransitSyncDispatcher.queue(serverLevel, packet.pipes().getFirst());
             // Mixed-version compatibility: only tracking clients without the optional compact channel
             // need the legacy full block-entity representation. Homogeneous upgraded servers skip it.
