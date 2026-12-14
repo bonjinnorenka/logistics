@@ -18,6 +18,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 import net.minecraft.core.BlockPos;
+import net.minecraft.network.protocol.Packet;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.entity.BlockEntity;
@@ -37,6 +38,7 @@ public final class ServerBenchmarkMetrics {
     private static final String LABEL = System.getProperty("logistics.serverBenchmarkLabel", "unlabelled");
 
     private static final AtomicLong outboundPackets = new AtomicLong();
+    private static final AtomicLong outboundByteBufWrites = new AtomicLong();
     private static final AtomicLong outboundBytes = new AtomicLong();
 
     private static long tickStartNanos;
@@ -49,6 +51,7 @@ public final class ServerBenchmarkMetrics {
     private static long windowWallNanos;
     private static long windowAllocatedBytes = -1;
     private static long windowPacketsStart;
+    private static long windowByteBufWritesStart;
     private static long windowBytesStart;
     private static long windowGcCountStart;
     private static long windowGcTimeStart;
@@ -86,6 +89,7 @@ public final class ServerBenchmarkMetrics {
             firstTick = tick;
             windowStartTick = tick;
             windowPacketsStart = outboundPackets.get();
+            windowByteBufWritesStart = outboundByteBufWrites.get();
             windowBytesStart = outboundBytes.get();
             windowGcCountStart = gcCount();
             windowGcTimeStart = gcTimeMs();
@@ -107,6 +111,7 @@ public final class ServerBenchmarkMetrics {
             windowWallNanos = 0;
             windowAllocatedBytes = allocatedDelta >= 0 ? allocatedDelta : 0;
             windowPacketsStart = outboundPackets.get();
+            windowByteBufWritesStart = outboundByteBufWrites.get();
             windowBytesStart = outboundBytes.get();
             windowGcCountStart = gcCount();
             windowGcTimeStart = gcTimeMs();
@@ -117,12 +122,21 @@ public final class ServerBenchmarkMetrics {
         if (!ENABLED || !(event.getEntity() instanceof net.minecraft.server.level.ServerPlayer player)) return;
         Channel channel = player.connection.getConnection().channel();
         if (channel.pipeline().get("logistics_server_benchmark_metrics") == null) {
-            channel.pipeline().addBefore("encoder", "logistics_server_benchmark_metrics", new ChannelOutboundHandlerAdapter() {
+            channel.pipeline().addBefore("encoder", "logistics_server_benchmark_bytes", new ChannelOutboundHandlerAdapter() {
                 @Override
                 public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
                     if (msg instanceof ByteBuf buf) {
-                        outboundPackets.incrementAndGet();
+                        outboundByteBufWrites.incrementAndGet();
                         outboundBytes.addAndGet(buf.readableBytes());
+                    }
+                    super.write(ctx, msg, promise);
+                }
+            });
+            channel.pipeline().addAfter("encoder", "logistics_server_benchmark_packets", new ChannelOutboundHandlerAdapter() {
+                @Override
+                public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
+                    if (msg instanceof Packet<?>) {
+                        outboundPackets.incrementAndGet();
                     }
                     super.write(ctx, msg, promise);
                 }
@@ -160,6 +174,7 @@ public final class ServerBenchmarkMetrics {
                 + "\"gcCount\":" + (gcCountEnd - windowGcCountStart) + ","
                 + "\"gcTimeMs\":" + (gcTimeEnd - windowGcTimeStart) + ","
                 + "\"outboundPackets\":" + (outboundPackets.get() - windowPacketsStart) + ","
+                + "\"outboundByteBufWrites\":" + (outboundByteBufWrites.get() - windowByteBufWritesStart) + ","
                 + "\"outboundBytes\":" + (outboundBytes.get() - windowBytesStart) + ","
                 + "\"travelingItems\":" + contents[0] + ","
                 + "\"activeItemPipes\":" + contents[1] + ","
