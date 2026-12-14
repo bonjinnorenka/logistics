@@ -381,6 +381,48 @@ class RequesterScreenStateTest extends MinecraftTestEnvironment {
     }
 
     @Test
+    @DisplayName("closing and reopening restores browse selection quantity and cart")
+    void closeAndReopenRestoresBrowseState() throws Exception {
+        Field statesField = RequesterScreen.class.getDeclaredField("BROWSE_STATES");
+        statesField.setAccessible(true);
+        java.util.Map<?, ?> states = (java.util.Map<?, ?>) statesField.get(null);
+        states.clear();
+        try {
+            RequesterScreen first = screen(91);
+            selectDiamond(first);
+            setField(first, "amountBox", amountBox("10"));
+            setField(first, "filter", com.logistics.pipe.requester.RequesterItemBrowser.Filter.STOCK);
+            setField(first, "sort", com.logistics.pipe.requester.RequesterItemBrowser.SortMode.RECENT);
+            setField(first, "ascending", false);
+            setField(first, "scrollRow", 3);
+            setField(first, "popupOpen", true);
+            setField(first, "cart", List.of(new RequesterClientData.CartLine(new ItemStack(Items.DIAMOND), 5)));
+
+            invoke(first, "rememberBrowseState()");
+            RequesterScreen second = screen(92);
+            second.handleInventorySync(new SyncRequesterInventoryPacket(
+                    second.getMenu().containerId, BlockPos.ZERO, 1, 0, 1, true,
+                    List.of(new SyncRequesterInventoryPacket.Entry(new ItemStack(Items.DIAMOND), 7, false)), List.of()));
+
+            assertThat(getField(second, "selected")).isEqualTo(RequesterItemIdentity.of(new ItemStack(Items.DIAMOND)));
+            assertThat((ItemStack) getField(second, "selectedStack")).matches(stack -> stack.is(Items.DIAMOND));
+            assertThat(getField(second, "initialAmount")).isEqualTo("10");
+            assertThat(getField(second, "filter")).isEqualTo(com.logistics.pipe.requester.RequesterItemBrowser.Filter.STOCK);
+            assertThat(getField(second, "sort")).isEqualTo(com.logistics.pipe.requester.RequesterItemBrowser.SortMode.RECENT);
+            assertThat(getBoolean(second, "ascending")).isFalse();
+            assertThat(getField(second, "scrollRow")).isEqualTo(3);
+            assertThat(getBoolean(second, "popupOpen")).isTrue();
+            @SuppressWarnings("unchecked")
+            List<RequesterClientData.CartLine> cart = (List<RequesterClientData.CartLine>) getField(second, "cart");
+            assertThat(cart).hasSize(1);
+            assertThat(cart.get(0).amount()).isEqualTo(5);
+            assertThat(cart.get(0).item().is(Items.DIAMOND)).isTrue();
+        } finally {
+            states.clear();
+        }
+    }
+
+    @Test
     @DisplayName("JEI item acceptance selects stocked items without ordering them")
     void jeiAcceptedStockedItemSelectsWithoutOrdering() throws Exception {
         RequesterScreen screen = screen(1);

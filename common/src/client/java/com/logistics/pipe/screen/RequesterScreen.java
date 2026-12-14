@@ -23,13 +23,16 @@ import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.renderer.Rect2i;
+import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.ItemStack;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Random;
@@ -37,6 +40,27 @@ import java.util.Random;
 /** Resolution-independent requester screen with virtualized item rendering and integrated order tools. */
 public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHandler> {
     private enum Mode { BROWSE, CART, ORDERS, PREVIEW, PRESETS, HISTORY, SETTINGS }
+
+    private record BrowseState(
+            RequesterItemBrowser.Filter filter,
+            RequesterItemBrowser.SortMode sort,
+            boolean ascending,
+            RequesterItemIdentity selected,
+            ItemStack selectedStack,
+            boolean selectedUnavailable,
+            int scrollRow,
+            int rowScroll,
+            boolean popupOpen,
+            String amount,
+            List<RequesterClientData.CartLine> cart) {}
+
+    private static final int BROWSE_STATE_LIMIT = 32;
+    private static final Map<BlockPos, BrowseState> BROWSE_STATES = new LinkedHashMap<>() {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<BlockPos, BrowseState> eldest) {
+            return size() > BROWSE_STATE_LIMIT;
+        }
+    };
 
     private final Random random = new Random();
     private EditBox searchBox;
@@ -93,9 +117,53 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
     private long maxInventoryRevision;
     private RequesterLayout.Metrics layout;
     private RequesterSettingsLayout.Metrics settingsLayout;
+    private String initialAmount = "1";
+    private boolean browseStateRestored;
 
     public RequesterScreen(RequesterScreenHandler handler, Inventory inventory, Component title) {
         super(handler, inventory, title);
+    }
+
+    private void restoreBrowseState() {
+        if (browseStateRestored) return;
+        browseStateRestored = true;
+        BrowseState state = BROWSE_STATES.get(getMenu().getPipePos());
+        if (state == null) return;
+        filter = state.filter();
+        sort = state.sort();
+        ascending = state.ascending();
+        selected = state.selected();
+        selectedStack = state.selectedStack().copy();
+        selectedUnavailable = state.selectedUnavailable();
+        scrollRow = state.scrollRow();
+        rowScroll = state.rowScroll();
+        boolean popupChanged = popupOpen != state.popupOpen();
+        popupOpen = state.popupOpen();
+        initialAmount = state.amount();
+        if (amountBox != null) amountBox.setValue(state.amount());
+        cart = copyCart(state.cart());
+        if (popupChanged && minecraft != null) init(minecraft, width, height);
+    }
+
+    private void rememberBrowseState() {
+        String amount = amountBox == null ? initialAmount : amountBox.getValue();
+        BROWSE_STATES.put(getMenu().getPipePos(), new BrowseState(
+                filter, sort, ascending, selected, selectedStack.copy(), selectedUnavailable,
+                scrollRow, rowScroll, popupOpen, amount, copyCart(cart)));
+    }
+
+    private static List<RequesterClientData.CartLine> copyCart(List<RequesterClientData.CartLine> source) {
+        List<RequesterClientData.CartLine> copy = new ArrayList<>();
+        for (RequesterClientData.CartLine line : source) {
+            copy.add(new RequesterClientData.CartLine(line.item().copy(), line.amount()));
+        }
+        return copy;
+    }
+
+    @Override
+    public void removed() {
+        rememberBrowseState();
+        super.removed();
     }
 
     @Override
@@ -112,7 +180,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         String previousSearch = searchBox == null
                 ? (RequesterClientData.get().searchPersistenceEnabled() ? RequesterClientData.get().persistedSearch() : "")
                 : searchBox.getValue();
-        String previousAmount = amountBox == null ? "1" : amountBox.getValue();
+        String previousAmount = amountBox == null ? initialAmount : amountBox.getValue();
         String previousPresetName = presetNameBox == null ? "" : presetNameBox.getValue();
         RequesterLayoutSettings currentLayoutSettings = RequesterClientData.get().layoutSettings();
         String previousMaxWidth = maxWidthBox == null
@@ -1252,6 +1320,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
 
     public void handleInventorySync(SyncRequesterInventoryPacket packet) {
         var result = getMenu().applySync(packet);
+        restoreBrowseState();
         if (result == RequesterInventorySyncState.Result.RESYNC_NEEDED) refresh();
         else if (result == RequesterInventorySyncState.Result.APPLIED) syncing = false;
     }
