@@ -159,6 +159,10 @@ public final class PipeRuntime {
             for (Direction direction : Direction.values()) {
                 PipeConnection.Type type = pipeBlock.getDynamicConnectionType(ctx.world(), ctx.pos(), direction);
                 ctx.blockEntity().setConnectionType(direction, type);
+                BlockPos neighborPos = ctx.blockEntity().getNeighborPos(direction);
+                ctx.blockEntity().setCachedNeighborPipe(
+                        direction,
+                        ctx.world().getBlockEntity(neighborPos) instanceof PipeBlockEntity neighbor ? neighbor : null);
             }
             ctx.blockEntity().markConnectionCacheClean();
         }
@@ -314,7 +318,7 @@ public final class PipeRuntime {
      * empty REROUTE → DROP, empty SPLIT → DISCARD.
      */
     private static RoutePlan resolveRoutePlan(TickContext ctx, TravelingItem item) {
-        List<Direction> validDirections = getValidDirections(ctx.world(), ctx.pos(), ctx.state(), item);
+        List<Direction> validDirections = getValidDirections(ctx.world(), ctx.pos(), ctx.state(), item, ctx.blockEntity());
         RoutePlan defaultPlan = PipeRoutingPlanner.defaultPlan(validDirections);
 
         if (!ctx.hasPipe()) {
@@ -471,11 +475,13 @@ public final class PipeRuntime {
         Level world = ctx.world();
         BlockPos pos = ctx.pos();
         Direction direction = item.getDirection();
-        BlockPos targetPos = pos.relative(direction);
+        BlockPos targetPos = ctx.blockEntity().getNeighborPos(direction);
 
         // Pipe-to-pipe: bypass the capability system entirely and hand off directly.
         // This preserves TravelingItem metadata (speed, delivery ID, destination).
-        if (world.getBlockEntity(targetPos) instanceof PipeBlockEntity targetPipe) {
+        PipeBlockEntity cachedTargetPipe = ctx.blockEntity().getCachedNeighborPipe(direction);
+        if (cachedTargetPipe != null) {
+            PipeBlockEntity targetPipe = cachedTargetPipe;
             boolean ingressAccepted = targetPipe.canAcceptFrom(direction.getOpposite(), item.getStack());
             PipeItemStorage pipeStorage = targetPipe.getItemStorage(direction.getOpposite());
             long inserted = pipeStorage == null ? 0 : pipeStorage.insertTravelingItem(item);
@@ -703,7 +709,7 @@ public final class PipeRuntime {
     }
 
     private static List<Direction> getValidDirections(
-            Level world, BlockPos pos, BlockState state, TravelingItem item) {
+            Level world, BlockPos pos, BlockState state, TravelingItem item, PipeBlockEntity sourcePipe) {
         List<Direction> validDirections = new ArrayList<>();
         Direction currentDirection = item.getDirection();
         Direction oppositeDirection = currentDirection.getOpposite();
@@ -722,7 +728,7 @@ public final class PipeRuntime {
             }
             if (direction == oppositeDirection) {
                 oppositeConnected = true;
-            } else if (neighborPipeAcceptsIngress(world, pos, direction, item)) {
+            } else if (neighborPipeAcceptsIngress(world, pos, direction, item, sourcePipe)) {
                 validDirections.add(direction);
             }
         }
@@ -734,7 +740,7 @@ public final class PipeRuntime {
         if (validDirections.isEmpty()
                 && oppositeConnected
                 && (destination == null || !destination.equals(pos))
-                && neighborPipeAcceptsIngress(world, pos, oppositeDirection, item)
+                && neighborPipeAcceptsIngress(world, pos, oppositeDirection, item, sourcePipe)
                 && canEscapeThroughNeighbor(world, pos, oppositeDirection, item)) {
             validDirections.add(oppositeDirection);
         }
@@ -744,11 +750,14 @@ public final class PipeRuntime {
 
     /** Directional pipe modules can refuse one side even though the physical pipe connection exists. */
     private static boolean neighborPipeAcceptsIngress(
-            Level world, BlockPos pos, Direction direction, TravelingItem item) {
-        if (world.getBlockEntity(pos.relative(direction)) instanceof PipeBlockEntity targetPipe) {
-            return targetPipe.canAcceptFrom(direction.getOpposite(), item.getStack());
+            Level world, BlockPos pos, Direction direction, TravelingItem item, PipeBlockEntity sourcePipe) {
+        PipeBlockEntity targetPipe = sourcePipe.getCachedNeighborPipe(direction);
+        if (targetPipe == null) {
+            targetPipe = world.getBlockEntity(sourcePipe.getNeighborPos(direction)) instanceof PipeBlockEntity pipe
+                    ? pipe
+                    : null;
         }
-        return true;
+        return targetPipe == null || targetPipe.canAcceptFrom(direction.getOpposite(), item.getStack());
     }
 
     /**

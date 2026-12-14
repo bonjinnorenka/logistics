@@ -80,6 +80,9 @@ public class PipeBlockEntity extends BaseBlockEntity
 
     // Connection type cache for rendering (updated when connections change)
     private final PipeConnection.Type[] connectionTypes = new PipeConnection.Type[6];
+    /** Immutable neighbor positions and pipe entities refreshed with the infrequent connection cache. */
+    private final BlockPos[] neighborPositions = new BlockPos[6];
+    private final PipeBlockEntity[] neighborPipes = new PipeBlockEntity[6];
     private boolean connectionCacheDirty = true;
 
     // Immutable client-render snapshot. Written on the client thread after sync; read by chunk mesh workers.
@@ -96,6 +99,7 @@ public class PipeBlockEntity extends BaseBlockEntity
         // Initialize connection types to NONE
         for (int i = 0; i < 6; i++) {
             connectionTypes[i] = PipeConnection.Type.NONE;
+            neighborPositions[i] = pos.relative(Direction.from3DDataValue(i));
         }
 
         // Create energy storage only if pipe has energy capability
@@ -218,6 +222,21 @@ public class PipeBlockEntity extends BaseBlockEntity
 
     public void setConnectionType(Direction direction, PipeConnection.Type type) {
         connectionTypes[direction.ordinal()] = type;
+    }
+
+    public void setCachedNeighborPipe(Direction direction, @Nullable PipeBlockEntity neighbor) {
+        neighborPipes[direction.ordinal()] = neighbor;
+    }
+
+    /** Neighbor pipe resolved during connection-cache refresh, or null when the neighbor is not a pipe. */
+    @Nullable
+    public PipeBlockEntity getCachedNeighborPipe(Direction direction) {
+        PipeBlockEntity neighbor = neighborPipes[direction.ordinal()];
+        return neighbor != null && !neighbor.isRemoved() ? neighbor : null;
+    }
+
+    public BlockPos getNeighborPos(Direction direction) {
+        return neighborPositions[direction.ordinal()];
     }
 
     /** Packed form of all six cached connection types — see {@link PipeConnection.Type#signature}. */
@@ -462,6 +481,7 @@ public class PipeBlockEntity extends BaseBlockEntity
         // Reset all to NONE first
         for (int i = 0; i < 6; i++) {
             connectionTypes[i] = PipeConnection.Type.NONE;
+            neighborPipes[i] = null;
         }
         NbtCompat.ifHasCompound(pipeData, "ConnectionTypes", connectionsNbt -> {
             // Load saved connections
@@ -883,8 +903,11 @@ public class PipeBlockEntity extends BaseBlockEntity
             return false;
         }
 
-        BlockPos sourcePos = worldPosition.relative(fromDirection);
-        BlockState sourceState = level.getBlockState(sourcePos);
+        PipeBlockEntity cached = getCachedNeighborPipe(fromDirection);
+        if (cached != null) {
+            return true;
+        }
+        BlockState sourceState = level.getBlockState(getNeighborPos(fromDirection));
         return sourceState.getBlock() instanceof PipeBlock;
     }
 
