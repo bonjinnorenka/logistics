@@ -12,6 +12,7 @@ if len(sys.argv) != 2:
 path = Path(sys.argv[1]) / "options.txt"
 values = {
     "enableVsync": "false",
+    "onboardAccessibility": "false",
     "maxFps": "260",
     "particles": "2",
     "renderClouds": '"false"',

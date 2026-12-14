@@ -15,6 +15,7 @@ import net.minecraft.client.server.IntegratedServer;
  * Opt-in render benchmark recorder. Enable with {@code -Dlogistics.renderBenchmark=true};
  * raw per-frame CSV rows are written inside the client run directory. The counters cover only
  * Logistics pipe render entry points, so they can be compared before and after renderer changes.
+ * Pipe-mesh counters are cumulative because chunk-worker completion is asynchronous with render frames.
  */
 public final class RenderBenchmark {
     private static final boolean ENABLED = Boolean.getBoolean("logistics.renderBenchmark");
@@ -38,6 +39,7 @@ public final class RenderBenchmark {
     private static final AtomicLong fluidRenderCpuNanos = new AtomicLong();
     private static final AtomicLong pipeMeshCpuNanos = new AtomicLong();
     private static final AtomicInteger pipeMeshInvalidations = new AtomicInteger();
+    private static final AtomicInteger pipeMeshEvaluations = new AtomicInteger();
     private static final AtomicInteger pipeMeshBakes = new AtomicInteger();
 
     private static Writer writer;
@@ -74,15 +76,18 @@ public final class RenderBenchmark {
         fluidBerCalls.set(0);
         travelingItems.set(0);
         nonEmptyFluidPipes.set(0);
-        meshQuadCount.set(0);
         itemRenderNanos.set(0);
         fluidRenderNanos.set(0);
-        pipeMeshNanos.set(0);
         itemRenderCpuNanos.set(0);
         fluidRenderCpuNanos.set(0);
-        pipeMeshCpuNanos.set(0);
-        pipeMeshInvalidations.set(0);
-        pipeMeshBakes.set(0);
+        if (frameIndex == WARMUP_FRAMES) {
+            pipeMeshNanos.set(0);
+            pipeMeshCpuNanos.set(0);
+            meshQuadCount.set(0);
+            pipeMeshInvalidations.set(0);
+            pipeMeshEvaluations.set(0);
+            pipeMeshBakes.set(0);
+        }
     }
 
     public static void onFrameEnd() {
@@ -118,8 +123,8 @@ public final class RenderBenchmark {
                     + pipeMeshNanos.get() + ',' + pipeMeshCpuNanos.get() + ','
                     + itemBerCalls.get() + ',' + fluidBerCalls.get() + ',' + travelingItems.get() + ','
                     + nonEmptyFluidPipes.get() + ',' + meshQuadCount.get() + ',' + pipeMeshInvalidations.get() + ','
-                    + pipeMeshBakes.get() + ',' + heapUsedBytes() + ','
-                    + gcCount() + ',' + gcTimeMillis() + ',' + serverTickNanos() + '\n');
+                    + pipeMeshEvaluations.get() + ',' + pipeMeshBakes.get() + ',' + workerCpuTimeNanos() + ','
+                    + heapUsedBytes() + ',' + gcCount() + ',' + gcTimeMillis() + ',' + serverTickNanos() + '\n');
             writer.flush();
         } catch (IOException e) {
             LogisticsMod.LOGGER.warn("Could not write render benchmark row", e);
@@ -171,6 +176,10 @@ public final class RenderBenchmark {
         if (ENABLED) pipeMeshInvalidations.addAndGet(count);
     }
 
+    public static void recordPipeMeshEvaluation() {
+        if (ENABLED) pipeMeshEvaluations.incrementAndGet();
+    }
+
     public static void recordPipeMeshBake() {
         if (ENABLED) pipeMeshBakes.incrementAndGet();
     }
@@ -180,8 +189,8 @@ public final class RenderBenchmark {
             if (OUTPUT.getParent() != null) Files.createDirectories(OUTPUT.getParent());
             writer = Files.newBufferedWriter(OUTPUT);
             writer.write("label,frame,frame_nanos,render_thread_cpu_nanos,render_thread_allocated_bytes,"
-                    + "item_ber_nanos,item_ber_cpu_nanos,fluid_ber_nanos,fluid_ber_cpu_nanos,pipe_mesh_nanos,pipe_mesh_cpu_nanos,"
-                    + "item_ber_calls,fluid_ber_calls,traveling_items,nonempty_fluid_pipes,mesh_quads,pipe_mesh_invalidations,pipe_mesh_bakes,"
+                    + "item_ber_nanos,item_ber_cpu_nanos,fluid_ber_nanos,fluid_ber_cpu_nanos,pipe_mesh_nanos_cumulative,pipe_mesh_cpu_nanos_cumulative,"
+                    + "item_ber_calls,fluid_ber_calls,traveling_items,nonempty_fluid_pipes,mesh_quads_cumulative,pipe_mesh_invalidations_cumulative,pipe_mesh_evaluations_cumulative,pipe_mesh_bakes_cumulative,worker_cpu_nanos_cumulative,"
                     + "heap_used_bytes,gc_count,gc_time_ms,server_avg_tick_nanos\n");
             LogisticsMod.LOGGER.info("Writing render benchmark raw frames to {}", OUTPUT.toAbsolutePath());
         }
@@ -210,6 +219,22 @@ public final class RenderBenchmark {
             return sunBean.getCurrentThreadAllocatedBytes();
         }
         return -1L;
+    }
+
+    /** Total CPU time of live shared worker-pool threads; includes non-chunk work, so it is an upper-bound proxy. */
+    private static long workerCpuTimeNanos() {
+        java.lang.management.ThreadMXBean bean = ManagementFactory.getThreadMXBean();
+        long total = 0L;
+        for (long threadId : bean.getAllThreadIds()) {
+            java.lang.management.ThreadInfo info = bean.getThreadInfo(threadId);
+            if (info != null && info.getThreadName().startsWith("Worker-")) {
+                long cpu = bean.getThreadCpuTime(threadId);
+                if (cpu > 0L) {
+                    total += cpu;
+                }
+            }
+        }
+        return total;
     }
 
     private static long heapUsedBytes() {

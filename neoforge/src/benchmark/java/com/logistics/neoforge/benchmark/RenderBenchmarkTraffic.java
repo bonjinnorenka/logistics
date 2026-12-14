@@ -6,6 +6,7 @@ import com.logistics.LogisticsPipe;
 import com.logistics.core.lib.fluids.SimpleFluidKey;
 import com.logistics.core.lib.pipe.TravelingFluid;
 import com.logistics.core.lib.pipe.TravelingItem;
+import com.logistics.pipe.block.PipeBlock;
 import com.logistics.pipe.block.entity.FluidPipeBlockEntity;
 import com.logistics.pipe.block.entity.PipeBlockEntity;
 import java.lang.reflect.Field;
@@ -46,6 +47,7 @@ public final class RenderBenchmarkTraffic {
     private static final String WORLD_MARKER_FILE = "logistics-render-benchmark-world.marker";
 
     private static boolean warnedMissingMarker;
+    private static int lastAppliedPowerState = -1;
 
     private RenderBenchmarkTraffic() {}
 
@@ -119,6 +121,14 @@ public final class RenderBenchmarkTraffic {
         player.setItemInHand(
                 InteractionHand.MAIN_HAND,
                 holdWrench ? new ItemStack(LogisticsCore.ITEM.WRENCH) : ItemStack.EMPTY);
+        player.inventoryMenu.broadcastChanges();
+        if (tick <= 200) {
+            LogisticsMod.LOGGER.info(
+                    "Render benchmark wrench toggle at tick {}: hold={}, hand={}",
+                    tick,
+                    holdWrench,
+                    player.getMainHandItem().getItem());
+        }
     }
 
     /**
@@ -143,6 +153,11 @@ public final class RenderBenchmarkTraffic {
             return;
         }
 
+        int powerState = powered ? 1 : 0;
+        if (powerState == lastAppliedPowerState) {
+            return;
+        }
+        lastAppliedPowerState = powerState;
         int powerChanges = 0;
         int markingChanges = 0;
         int desiredMask = powered ? 0b111111 : 0;
@@ -235,6 +250,10 @@ public final class RenderBenchmarkTraffic {
 
     /** Rebuild the fixed benchmark platform at server tick 1, after the overworld chunks exist. */
     private static void applyScale(ServerLevel level, String scale) {
+        if (scale.equals("appearance")) {
+            applyAppearanceLayout(level);
+            return;
+        }
         int itemX0;
         int itemX1;
         int itemZ0;
@@ -289,6 +308,56 @@ public final class RenderBenchmarkTraffic {
                     LogisticsPipe.BLOCK.COPPER_FLUID_PIPE.defaultBlockState());
         }
         LogisticsMod.LOGGER.info("Applied render benchmark scale {}", scale);
+    }
+
+
+    /** Small representative rows used for visual contract screenshots rather than throughput measurement. */
+    private static void applyAppearanceLayout(ServerLevel level) {
+        fill(level, -8, 8, 99, 105, -8, 3, Blocks.AIR.defaultBlockState());
+        fill(level, -8, 8, 100, 100, -8, 3, Blocks.STONE.defaultBlockState());
+        for (int x = -4; x <= 4; x++) {
+            setPipe(level, x, -6, LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE.defaultBlockState());
+            setPipe(level, x, -5, LogisticsPipe.BLOCK.GOLD_TRANSPORT_PIPE.defaultBlockState()
+                    .setValue(PipeBlock.POWERED, x >= 0));
+            setPipe(level, x, -4, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE.defaultBlockState());
+            setPipe(level, x, -3, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE.defaultBlockState());
+            setPipe(level, x, -2, LogisticsPipe.BLOCK.ITEM_FILTER_PIPE.defaultBlockState());
+            setPipe(level, x, -1, LogisticsPipe.BLOCK.ITEM_MERGER_PIPE.defaultBlockState());
+        }
+        String[] markingColors = {"", "red", "blue", "green", "yellow", "orange", "purple", "white", "black"};
+        for (int x = -4; x <= 4; x++) {
+            mutatePipe(level, x, -6, pipe -> {
+                pipe.setPoweredArmMask(0b111111);
+                return true;
+            });
+            int oxidationStage = x < -1 ? 0 : x <= 1 ? 2 : 3;
+            mutatePipe(level, x, -4, pipe -> {
+                pipe.getOrCreateModuleState("weatheringmodule").putInt("oxidation_stage", oxidationStage);
+                return true;
+            });
+            String color = markingColors[x + 4];
+            mutatePipe(level, x, -3, pipe -> {
+                pipe.getOrCreateModuleState("pipemarkingmodule").putString("pipe_color", color);
+                return true;
+            });
+            mutatePipe(level, x, -1, pipe -> {
+                pipe.getOrCreateModuleState("mergermodule").putString("output_direction", String.valueOf(Direction.EAST.get3DDataValue()));
+                return true;
+            });
+        }
+        LogisticsMod.LOGGER.info("Applied render benchmark scale appearance");
+    }
+
+    private static void setPipe(ServerLevel level, int x, int z, net.minecraft.world.level.block.state.BlockState state) {
+        level.setBlock(new BlockPos(x, 101, z), state, Block.UPDATE_ALL);
+    }
+
+    private static void mutatePipe(ServerLevel level, int x, int z, java.util.function.Function<PipeBlockEntity, Boolean> mutation) {
+        BlockPos pos = new BlockPos(x, 101, z);
+        if (level.getBlockEntity(pos) instanceof PipeBlockEntity pipe && mutation.apply(pipe)) {
+            pipe.setChanged();
+            level.sendBlockUpdated(pos, pipe.getBlockState(), pipe.getBlockState(), Block.UPDATE_ALL);
+        }
     }
 
     private static void fill(

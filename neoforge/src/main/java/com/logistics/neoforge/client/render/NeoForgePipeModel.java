@@ -136,6 +136,7 @@ public final class NeoForgePipeModel implements IDynamicBakedModel {
             RandomSource random,
             ModelData modelData,
             @Nullable RenderType renderType) {
+        RenderBenchmark.recordPipeMeshEvaluation();
         if (side != null || !ClientRenderSettings.renderPipeBodies()) {
             return List.of();
         }
