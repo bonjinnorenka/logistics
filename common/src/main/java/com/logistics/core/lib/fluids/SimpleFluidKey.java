@@ -39,7 +39,7 @@ public record SimpleFluidKey(Fluid fluid, DataComponentPatch components) impleme
     public boolean equals(Object o) {
         return o instanceof IFluidKey other
                 && fluid == other.getFluid()
-                && components.equals(other.getComponents());
+                && (components == other.getComponents() || components.equals(other.getComponents()));
     }
 
     @Override
