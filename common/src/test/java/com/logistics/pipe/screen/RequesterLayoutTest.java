@@ -11,40 +11,54 @@ import org.junit.jupiter.api.Test;
 @DisplayName("Requester layout")
 class RequesterLayoutTest {
     @Test
-    @DisplayName("Standard uses the large-chest footprint, vanilla spacing, and 54 visible types")
-    void standardUsesLargeChestFootprintAndCapacity() {
-        RequesterLayout.Metrics layout = RequesterLayout.compute(960, 540, false, standard());
+    @DisplayName("Standard uses the validated compressed layout at the FHD reference scales")
+    void standardUsesCompressedReferenceLayouts() {
+        RequesterLayout.Metrics scaleThree = RequesterLayout.compute(640, 360, false, standard());
+        RequesterLayout.Metrics scaleFour = RequesterLayout.compute(480, 270, false, standard());
 
-        assertThat(layout.style).isEqualTo(RequesterLayout.Style.STANDARD);
-        assertThat(layout.imageWidth).isEqualTo(176);
-        assertThat(layout.imageHeight).isEqualTo(222);
-        assertThat(layout.cols).isEqualTo(9);
-        assertThat(layout.rows).isEqualTo(6);
-        assertThat(layout.cellSize).isEqualTo(18);
-        assertThat(layout.cols * layout.rows).isEqualTo(54);
+        assertThat(scaleThree.style).isEqualTo(RequesterLayout.Style.STANDARD);
+        assertThat(scaleThree.imageWidth).isEqualTo(266);
+        assertThat(scaleThree.imageHeight).isEqualTo(276);
+        assertThat(scaleThree.cols).isEqualTo(14);
+        assertThat(scaleThree.rows).isEqualTo(10);
+        assertThat(scaleThree.cellSize).isEqualTo(18);
+        assertThat(scaleThree.cols * scaleThree.rows).isEqualTo(140);
+
+        assertThat(scaleFour.imageWidth).isEqualTo(230);
+        assertThat(scaleFour.imageHeight).isEqualTo(240);
+        assertThat(scaleFour.cols).isEqualTo(12);
+        assertThat(scaleFour.rows).isEqualTo(8);
+        assertThat(scaleFour.cols * scaleFour.rows).isEqualTo(96);
     }
 
     @Test
-    @DisplayName("Standard keeps 54 types at every FHD GUI scale when space is sufficient")
-    void standardKeepsCapacityAcrossFullHdGuiScales() {
-        for (int scale = 2; scale <= 4; scale++) {
-            RequesterLayout.Metrics layout = RequesterLayout.compute(
-                    ceilDiv(1920, scale), ceilDiv(1080, scale), false, standard());
-            assertThat(layout.cols).as("scale " + scale + " cols").isEqualTo(9);
-            assertThat(layout.rows).as("scale " + scale + " rows").isEqualTo(6);
-            assertThat(layout.cols * layout.rows).as("scale " + scale + " capacity").isEqualTo(54);
-        }
+    @DisplayName("Standard capacity is derived from logical screen size rather than a fixed FHD scale")
+    void standardCapacityFollowsLogicalScreenSize() {
+        RequesterLayout.Metrics scaleTwo = RequesterLayout.compute(960, 540, false, standard());
+        RequesterLayout.Metrics scaleThree = RequesterLayout.compute(640, 360, false, standard());
+        RequesterLayout.Metrics scaleFour = RequesterLayout.compute(480, 270, false, standard());
+
+        assertThat(scaleTwo.cols).isEqualTo(14);
+        assertThat(scaleTwo.rows).isEqualTo(10);
+        assertThat(scaleThree.cols).isEqualTo(14);
+        assertThat(scaleThree.rows).isEqualTo(10);
+        assertThat(scaleFour.cols).isEqualTo(12);
+        assertThat(scaleFour.rows).isEqualTo(8);
     }
 
     @Test
-    @DisplayName("opening the Standard additional panel uses the allowed taller size without reducing capacity")
-    void standardPopupUsesAllowedHeightWithoutReducingCapacity() {
+    @DisplayName("opening the Standard additional panel overlays it without changing grid capacity")
+    void standardPopupOverlaysWithoutChangingCapacity() {
         RequesterLayout.Metrics closed = RequesterLayout.compute(480, 270, false, standard());
         RequesterLayout.Metrics open = RequesterLayout.compute(480, 270, true, standard());
 
-        assertThat(closed.imageHeight).isEqualTo(222);
-        assertThat(open.imageHeight).isEqualTo(240);
-        assertThat(open.cols * open.rows).isEqualTo(54);
+        assertThat(open.imageWidth).isEqualTo(closed.imageWidth);
+        assertThat(open.imageHeight).isEqualTo(closed.imageHeight);
+        assertThat(open.cols).isEqualTo(closed.cols);
+        assertThat(open.rows).isEqualTo(closed.rows);
+        assertThat(open.footerHeight).isEqualTo(closed.footerHeight);
+        assertThat(open.popupBounds).isNotNull();
+        assertThat(closed.popupBounds).isNull();
         assertLayoutUsable("standard popup", open);
     }
 
@@ -58,6 +72,28 @@ class RequesterLayoutTest {
         assertThat(layout.cols).isLessThan(9);
         assertThat(layout.rows).isLessThan(6);
         assertLayoutUsable("small standard", layout);
+    }
+
+    @Test
+    @DisplayName("narrow Standard falls back to the multi-row large-chest panel")
+    void narrowStandardFallsBackToMultiRowPanel() {
+        RequesterLayout.Metrics layout = RequesterLayout.compute(427, 240, false, standard());
+
+        assertThat(layout.imageWidth).isEqualTo(176);
+        assertThat(layout.cols).isEqualTo(9);
+        assertThat(layout.rows).isEqualTo(6);
+        assertThat(layout.footerHeight).isEqualTo(96);
+        assertThat(layout.control(RequesterLayout.Control.REFRESH)).isNull();
+        assertThat(layout.control(RequesterLayout.Control.PRESETS)).isNull();
+        assertLayoutUsable("fallback standard", layout);
+    }
+
+    @Test
+    @DisplayName("compressed Standard reserves enough width for the maximum editable amount")
+    void compressedStandardAmountBoxSupportsSevenDigits() {
+        RequesterLayout.Metrics layout = RequesterLayout.compute(480, 270, false, standard());
+
+        assertThat(layout.control(RequesterLayout.Control.AMOUNT_BOX).width()).isGreaterThanOrEqualTo(50);
     }
 
     @Test
@@ -255,7 +291,9 @@ class RequesterLayoutTest {
             for (int j = i + 1; j < controls.size(); j++) {
                 RequesterLayout.Rect first = controls.get(i).getValue();
                 RequesterLayout.Rect second = controls.get(j).getValue();
-                assertThat(first.intersects(second))
+                boolean standardOverlayOverlap = layout.popupBounds != null
+                        && isStandardPopupControl(controls.get(i).getKey()) != isStandardPopupControl(controls.get(j).getKey());
+                assertThat(first.intersects(second) && !standardOverlayOverlap)
                         .as(label + " overlap " + controls.get(i).getKey() + " / " + controls.get(j).getKey())
                         .isFalse();
             }
@@ -264,6 +302,15 @@ class RequesterLayoutTest {
         assertThat(layout.selectionSlot.bottom()).as(label + " selection slot bottom").isLessThanOrEqualTo(layout.imageHeight);
         assertThat(layout.selectionText.right()).as(label + " selection text right").isLessThanOrEqualTo(layout.imageWidth);
         assertThat(layout.selectionText.bottom()).as(label + " selection text bottom").isLessThanOrEqualTo(layout.imageHeight);
+    }
+
+
+    private static boolean isStandardPopupControl(RequesterLayout.Control control) {
+        return switch (control) {
+            case MORE, REFRESH, PRESETS, POPUP_ADD_CART, POPUP_CART, POPUP_ORDERS, POPUP_HISTORY,
+                    POPUP_FAVORITE, POPUP_PRESET_NAME, POPUP_SUBMIT_CART, POPUP_SAVE -> true;
+            default -> false;
+        };
     }
 
     private static int ceilDiv(int value, int divisor) {

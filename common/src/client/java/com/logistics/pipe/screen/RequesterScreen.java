@@ -20,7 +20,10 @@ import com.logistics.pipe.ui.RequesterScreenHandler;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.components.Renderable;
 import net.minecraft.client.gui.components.Tooltip;
+import net.minecraft.client.gui.components.events.GuiEventListener;
+import net.minecraft.client.gui.narration.NarratableEntry;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.renderer.Rect2i;
 import net.minecraft.core.BlockPos;
@@ -63,6 +66,8 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
     };
 
     private final Random random = new Random();
+    private final List<Renderable> popupRenderables = new ArrayList<>();
+    private final List<GuiEventListener> popupWidgets = new ArrayList<>();
     private EditBox searchBox;
     private EditBox amountBox;
     private EditBox presetNameBox;
@@ -190,6 +195,8 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         boolean maxWidthFocused = maxWidthBox != null && maxWidthBox.isFocused();
         boolean maxHeightFocused = maxHeightBox != null && maxHeightBox.isFocused();
         clearWidgets();
+        popupRenderables.clear();
+        popupWidgets.clear();
         int x = leftPos, y = topPos;
 
         // The Browse layout intentionally follows the old Logistics Pipes requester: title and
@@ -234,11 +241,13 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         addRenderableWidget(searchBox);
 
         RequesterLayout.Rect more = controlRect(RequesterLayout.Control.MORE);
-        addRenderableWidget(Button.builder(Component.translatable(layout.style == RequesterLayout.Style.STANDARD
+        Button moreButton = Button.builder(Component.translatable(layout.style == RequesterLayout.Style.STANDARD
                         ? "gui.logistics.requester.more_standard" : "gui.logistics.requester.more"),
                         b -> { popupOpen = !popupOpen; init(minecraft, width, height); })
                 .tooltip(Tooltip.create(Component.translatable("gui.logistics.requester.more")))
-                .bounds(more.x(), more.y(), more.width(), more.height()).build());
+                .bounds(more.x(), more.y(), more.width(), more.height()).build();
+        if (popupLayerControl(RequesterLayout.Control.MORE)) addPopupRenderableWidget(moreButton);
+        else addRenderableWidget(moreButton);
         RequesterLayout.Rect filterRect = controlRect(RequesterLayout.Control.FILTER);
         addRenderableWidget(Button.builder(filterLabel(), b -> cycleFilter())
                 .bounds(filterRect.x(), filterRect.y(), filterRect.width(), filterRect.height()).build());
@@ -249,11 +258,13 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
                 .bounds(content.x(), content.y(), content.width(), content.height()).build());
         if (hasControl(RequesterLayout.Control.REFRESH)) {
             RequesterLayout.Rect refresh = controlRect(RequesterLayout.Control.REFRESH);
-            addRenderableWidget(Button.builder(Component.translatable(layout.style == RequesterLayout.Style.STANDARD
+            Button refreshButton = Button.builder(Component.translatable(layout.style == RequesterLayout.Style.STANDARD
                             ? "gui.logistics.requester.refresh_standard" : "gui.logistics.requester.refresh"),
                     b -> refresh())
                     .tooltip(Tooltip.create(Component.translatable("gui.logistics.requester.refresh")))
-                    .bounds(refresh.x(), refresh.y(), refresh.width(), refresh.height()).build());
+                    .bounds(refresh.x(), refresh.y(), refresh.width(), refresh.height()).build();
+            if (popupLayerControl(RequesterLayout.Control.REFRESH)) addPopupRenderableWidget(refreshButton);
+            else addRenderableWidget(refreshButton);
         }
 
         RequesterLayout.Rect sortRect = controlRect(RequesterLayout.Control.SORT);
@@ -297,26 +308,26 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
                 b -> requestSelected()).bounds(request.x(), request.y(), request.width(), request.height()).build());
 
         if (popupOpen) {
-            addControlButton(RequesterLayout.Control.POPUP_ADD_CART, Component.literal("+"), b -> addCart());
-            addControlButton(RequesterLayout.Control.POPUP_CART,
+            addPopupControlButton(RequesterLayout.Control.POPUP_ADD_CART, Component.literal("+"), b -> addCart());
+            addPopupControlButton(RequesterLayout.Control.POPUP_CART,
                     Component.translatable("gui.logistics.requester.mode.cart"), b -> setMode(Mode.CART));
-            addControlButton(RequesterLayout.Control.POPUP_ORDERS,
+            addPopupControlButton(RequesterLayout.Control.POPUP_ORDERS,
                     Component.translatable("gui.logistics.requester.mode.orders"), b -> setMode(Mode.ORDERS));
-            addControlButton(RequesterLayout.Control.POPUP_HISTORY,
+            addPopupControlButton(RequesterLayout.Control.POPUP_HISTORY,
                     Component.translatable("gui.logistics.requester.mode.history"), b -> setMode(Mode.HISTORY));
-            addControlButton(RequesterLayout.Control.POPUP_FAVORITE, Component.literal("★"), b -> favorite());
+            addPopupControlButton(RequesterLayout.Control.POPUP_FAVORITE, Component.literal("★"), b -> favorite());
             RequesterLayout.Rect presetName = controlRect(RequesterLayout.Control.POPUP_PRESET_NAME);
             presetNameBox = new EditBox(font, presetName.x(), presetName.y(), presetName.width(), presetName.height(),
                     Component.translatable("gui.logistics.requester.save_preset"));
             presetNameBox.setMaxLength(24);
             presetNameBox.setValue(previousPresetName);
-            addRenderableWidget(presetNameBox);
+            addPopupRenderableWidget(presetNameBox);
             RequesterLayout.Rect submitCart = controlRect(RequesterLayout.Control.POPUP_SUBMIT_CART);
-            submitCartButton = addRenderableWidget(Button.builder(
+            submitCartButton = addPopupRenderableWidget(Button.builder(
                     Component.translatable(layout.style == RequesterLayout.Style.SPACIOUS
                             ? "gui.logistics.requester.submit_cart" : "gui.logistics.requester.submit_cart_compact"),
                     b -> submitCart()).bounds(submitCart.x(), submitCart.y(), submitCart.width(), submitCart.height()).build());
-            addControlButton(RequesterLayout.Control.POPUP_SAVE,
+            addPopupControlButton(RequesterLayout.Control.POPUP_SAVE,
                     Component.translatable("gui.logistics.requester.save"), b -> savePreset());
         }
         refreshVisible(false);
@@ -324,17 +335,15 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
 
     private static String settingsWidthText(RequesterLayoutSettings settings) {
         return switch (settings.mode()) {
-            case STANDARD -> String.valueOf(RequesterLayout.STANDARD_WIDTH);
+            case STANDARD, FULLSCREEN -> "";
             case CUSTOM -> String.valueOf(settings.customMaxWidth());
-            case FULLSCREEN -> "";
         };
     }
 
     private static String settingsHeightText(RequesterLayoutSettings settings) {
         return switch (settings.mode()) {
-            case STANDARD -> String.valueOf(RequesterLayout.STANDARD_HEIGHT);
+            case STANDARD, FULLSCREEN -> "";
             case CUSTOM -> String.valueOf(settings.customMaxHeight());
-            case FULLSCREEN -> "";
         };
     }
 
@@ -467,7 +476,40 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
     private void addControlButton(RequesterLayout.Control control, Component label, Button.OnPress onPress) {
         if (!hasControl(control)) return;
         RequesterLayout.Rect rect = controlRect(control);
-        addRenderableWidget(Button.builder(label, onPress).bounds(rect.x(), rect.y(), rect.width(), rect.height()).build());
+        Button button = Button.builder(label, onPress).bounds(rect.x(), rect.y(), rect.width(), rect.height()).build();
+        if (popupLayerControl(control)) addPopupRenderableWidget(button);
+        else addRenderableWidget(button);
+    }
+
+    private boolean popupLayerControl(RequesterLayout.Control control) {
+        if (!popupVisible()) return false;
+        return switch (control) {
+            case MORE, REFRESH, PRESETS, POPUP_ADD_CART, POPUP_CART, POPUP_ORDERS, POPUP_HISTORY,
+                    POPUP_FAVORITE, POPUP_PRESET_NAME, POPUP_SUBMIT_CART, POPUP_SAVE -> true;
+            default -> false;
+        };
+    }
+
+    private void addPopupControlButton(RequesterLayout.Control control, Component label, Button.OnPress onPress) {
+        if (!hasControl(control)) return;
+        RequesterLayout.Rect rect = controlRect(control);
+        addPopupRenderableWidget(Button.builder(label, onPress).bounds(rect.x(), rect.y(), rect.width(), rect.height()).build());
+    }
+
+    private <T extends GuiEventListener & Renderable & NarratableEntry> T addPopupRenderableWidget(T widget) {
+        popupRenderables.add(widget);
+        popupWidgets.add(widget);
+        return addRenderableWidget(widget);
+    }
+
+    private boolean popupVisible() {
+        return popupOpen && layout != null && layout.popupBounds != null && mode != Mode.SETTINGS;
+    }
+
+    private boolean popupContains(double mouseX, double mouseY) {
+        if (!popupVisible()) return false;
+        RequesterLayout.Rect bounds = absoluteRect(layout.popupBounds);
+        return mouseX >= bounds.x() && mouseX < bounds.right() && mouseY >= bounds.y() && mouseY < bounds.bottom();
     }
 
     private Component filterLabel() {
@@ -498,6 +540,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
 
     private void setMode(Mode mode) {
         this.mode = mode;
+        if (mode != Mode.BROWSE) popupOpen = false;
         rowScroll = 0;
         if (minecraft != null) init(minecraft, width, height);
     }
@@ -684,6 +727,12 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double horizontalAmount, double verticalAmount) {
+        if (popupContains(mouseX, mouseY)) {
+            for (GuiEventListener widget : popupWidgets) {
+                if (widget.mouseScrolled(mouseX, mouseY, horizontalAmount, verticalAmount)) return true;
+            }
+            return true;
+        }
         if (searchBox != null && searchBox.isMouseOver(mouseX, mouseY)) return super.mouseScrolled(mouseX, mouseY, horizontalAmount, verticalAmount);
         if (amountBox != null && amountBox.isMouseOver(mouseX, mouseY)) {
             adjust((int) Math.signum(verticalAmount) * wheelStep(hasShiftDown(), hasControlDown()));
@@ -714,6 +763,16 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
                 return true;
             }
             return super.mouseClicked(mouseX, mouseY, button);
+        }
+        if (popupContains(mouseX, mouseY)) {
+            for (GuiEventListener widget : popupWidgets) {
+                if (widget.mouseClicked(mouseX, mouseY, button)) {
+                    setFocused(widget);
+                    if (button == 0) setDragging(true);
+                    return true;
+                }
+            }
+            return true;
         }
         if (mode == Mode.BROWSE && mouseX >= listX && mouseX < listX + cols * cell()
                 && mouseY >= listY && mouseY < listY + rows * cell()) {
@@ -953,8 +1012,22 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         else if (mode == Mode.SETTINGS) renderSettingsPanel(graphics);
         else renderRows(graphics, mouseX, mouseY);
         if (mode != Mode.SETTINGS) renderFooter(graphics, mouseX, mouseY);
+        if (popupVisible()) renderPopupOverlay(graphics, mouseX, mouseY, partialTick);
         renderTooltip(graphics, mouseX, mouseY);
         renderItemTooltip(graphics, mouseX, mouseY);
+    }
+
+    private void renderPopupOverlay(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+        RequesterLayout.Rect bounds = absoluteRect(layout.popupBounds);
+        graphics.pose().pushPose();
+        graphics.pose().translate(0, 0, 250);
+        graphics.fill(bounds.x(), bounds.y(), bounds.right(), bounds.bottom(), 0xFF4A4A4A);
+        graphics.fill(bounds.x() + 1, bounds.y() + 1, bounds.right() - 1, bounds.bottom() - 1, 0xFF8B8B8B);
+        graphics.fill(bounds.x() + 2, bounds.y() + 2, bounds.right() - 2, bounds.bottom() - 2, 0xFF9D9D9D);
+        for (Renderable renderable : popupRenderables) {
+            renderable.render(graphics, mouseX, mouseY, partialTick);
+        }
+        graphics.pose().popPose();
     }
 
     private void renderGrid(GuiGraphics graphics, int mouseX, int mouseY) {
@@ -1172,8 +1245,13 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
             graphics.drawString(font, clipWithEllipsis(status, info.width()), info.x(), info.y(),
                     lastResultAccepted ? 0x126B22 : 0x8B1A1A, false);
             if (info.height() >= 18 && !selectedStack.isEmpty()) {
-                graphics.drawString(font, clipWithEllipsis(selectedStack.getHoverName().getString(), info.width()),
-                        info.x(), info.y() + 9, 0x555555, false);
+                String name = selectedStack.getHoverName().getString();
+                String clippedName = clipWithEllipsis(name, info.width());
+                graphics.drawString(font, clippedName, info.x(), info.y() + 9, 0x555555, false);
+                if (!clippedName.equals(name) && mouseX >= info.x() && mouseX < info.right()
+                        && mouseY >= info.y() && mouseY < info.bottom()) {
+                    graphics.renderTooltip(font, selectedStack.getHoverName(), mouseX, mouseY);
+                }
             }
             return;
         }
@@ -1211,6 +1289,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
     }
 
     private void renderItemTooltip(GuiGraphics graphics, int mouseX, int mouseY) {
+        if (popupContains(mouseX, mouseY)) return;
         if (mode != Mode.BROWSE || mouseX < listX || mouseX >= listX + cols * cell() || mouseY < listY || mouseY >= listY + rows * cell()) return;
         int col = (int) (mouseX - listX) / cell(), row = (int) (mouseY - listY) / cell();
         int index = (scrollRow + row) * cols + col;
@@ -1230,7 +1309,22 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         return new Rect2i(listX, listY, cols * cell(), rows * cell());
     }
 
+    public List<Rect2i> jeiDropAreas() {
+        Rect2i grid = jeiDropArea();
+        if (!popupVisible()) return List.of(grid);
+        RequesterLayout.Rect popup = absoluteRect(layout.popupBounds);
+        int gridBottom = grid.getY() + grid.getHeight();
+        int aboveHeight = Math.max(0, Math.min(popup.y(), gridBottom) - grid.getY());
+        int belowY = Math.max(grid.getY(), popup.bottom());
+        int belowHeight = Math.max(0, gridBottom - belowY);
+        List<Rect2i> areas = new ArrayList<>();
+        if (aboveHeight > 0) areas.add(new Rect2i(grid.getX(), grid.getY(), grid.getWidth(), aboveHeight));
+        if (belowHeight > 0) areas.add(new Rect2i(grid.getX(), belowY, grid.getWidth(), belowHeight));
+        return areas;
+    }
+
     public Optional<JeiIngredientHit> jeiIngredientAt(double mouseX, double mouseY) {
+        if (popupContains(mouseX, mouseY)) return Optional.empty();
         if (mode == Mode.BROWSE && mouseX >= listX && mouseX < listX + cols * cell()
                 && mouseY >= listY && mouseY < listY + rows * cell()) {
             int col = (int) (mouseX - listX) / cell();

@@ -168,17 +168,18 @@ public class RequesterJeiPlugin implements IModPlugin {
         public <I> List<Target<I>> getTargetsTyped(RequesterScreen screen, ITypedIngredient<I> ingredient, boolean doStart) {
             List<Target<I>> result = new ArrayList<>();
             ingredient.getIngredient(VanillaTypes.ITEM_STACK).ifPresent(stack -> {
-                Rect2i area = screen.jeiDropArea();
-                result.add(new Target<>() {
-                    @Override public Rect2i getArea() { return area; }
+                for (Rect2i area : screen.jeiDropAreas()) {
+                    result.add(new Target<>() {
+                        @Override public Rect2i getArea() { return area; }
 
-                    @Override public void accept(I ingredient) {
-                        if (ingredient instanceof ItemStack itemStack
-                                && Minecraft.getInstance().screen instanceof RequesterScreen requester) {
-                            requester.acceptJeiItem(itemStack);
+                        @Override public void accept(I ingredient) {
+                            if (ingredient instanceof ItemStack itemStack
+                                    && Minecraft.getInstance().screen instanceof RequesterScreen requester) {
+                                requester.acceptJeiItem(itemStack);
+                            }
                         }
-                    }
-                });
+                    });
+                }
             });
             return result;
         }
