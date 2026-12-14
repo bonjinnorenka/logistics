@@ -34,6 +34,8 @@ import org.jetbrains.annotations.Nullable;
  * support runtime-installed modules.
  */
 public class ItemPipe extends Pipe {
+    private boolean staticFiltersPipeIngressComputed;
+    private boolean staticFiltersPipeIngress;
 
     public ItemPipe(Module... modules) {
         super(modules);
@@ -183,6 +185,17 @@ public class ItemPipe extends Pipe {
     /** Whether any installed module can reject pipe-to-pipe ingress for {@code entity}. */
     public boolean filtersPipeIngress(PipeBlockEntity entity) {
         List<Module> modules = getModules(entity);
+        if (modules == getStaticModules()) {
+            if (!staticFiltersPipeIngressComputed) {
+                staticFiltersPipeIngress = scansPipeIngress(modules);
+                staticFiltersPipeIngressComputed = true;
+            }
+            return staticFiltersPipeIngress;
+        }
+        return scansPipeIngress(modules);
+    }
+
+    private static boolean scansPipeIngress(List<Module> modules) {
         for (int i = 0, size = modules.size(); i < size; i++) {
             if (modules.get(i).filtersPipeIngress()) {
                 return true;
