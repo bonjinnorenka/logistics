@@ -49,6 +49,7 @@ public final class RenderBenchmarkTraffic {
     private static final int WRENCH_TOGGLE_INTERVAL = Math.max(0, Integer.getInteger("logistics.renderBenchmarkWrenchToggleInterval", 0));
     private static final Field PARCELS_FIELD = parcelsField();
     private static final String WORLD_MARKER_FILE = "logistics-render-benchmark-world.marker";
+    private static final String LAYOUT_MARKER_FILE = "logistics-render-benchmark-layout.marker";
     private static final BlockPos POWER_STRESS_JUNCTION_POS = new BlockPos(0, 102, -10);
 
     private static boolean warnedMissingMarker;
@@ -69,7 +70,17 @@ public final class RenderBenchmarkTraffic {
         }
         ServerLevel level = server.overworld();
         if (server.getTickCount() == 1 && !SCALE.isEmpty()) {
-            applyScale(level, SCALE);
+            // Rebuild only a fresh benchmark save. Reusing a saved benchmark world for restart or
+            // before/after comparison must not erase the cargo state being measured.
+            java.nio.file.Path layoutMarker = server.getWorldPath(LevelResource.ROOT).resolve(LAYOUT_MARKER_FILE);
+            if (!Files.isRegularFile(layoutMarker)) {
+                applyScale(level, SCALE);
+                try {
+                    Files.createFile(layoutMarker);
+                } catch (java.io.IOException e) {
+                    throw new IllegalStateException("Could not write render benchmark layout marker", e);
+                }
+            }
         }
         if (ENABLED && TRAFFIC_STOP_TICK > 0 && server.getTickCount() == TRAFFIC_STOP_TICK) {
             drainFluidPipes(level);
@@ -316,6 +327,13 @@ public final class RenderBenchmarkTraffic {
                     LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE.defaultBlockState());
             fill(level, itemX0, itemX1, 101, 101, fluidZ0, fluidZ1,
                     LogisticsPipe.BLOCK.COPPER_FLUID_PIPE.defaultBlockState());
+        }
+        // Dedicated-server benchmarks have no nearby player to keep the platform entity-ticking.
+        // Force exactly the generated rectangle's chunks; normal worlds never execute this dev-only path.
+        for (int cx = -4; cx <= 3; cx++) {
+            for (int cz = -4; cz <= 3; cz++) {
+                level.setChunkForced(cx, cz, true);
+            }
         }
         LogisticsMod.LOGGER.info("Applied render benchmark scale {}", scale);
     }
