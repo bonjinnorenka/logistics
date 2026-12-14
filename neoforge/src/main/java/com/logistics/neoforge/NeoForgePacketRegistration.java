@@ -62,6 +62,16 @@ public final class NeoForgePacketRegistration {
                             instanceof com.logistics.pipe.block.entity.PipeBlockEntity pipe)) {
                         return;
                     }
+                    boolean hasLegacyPlayer = false;
+                    for (ServerPlayer player : level.getChunkSource().chunkMap.getPlayers(new net.minecraft.world.level.ChunkPos(pos), false)) {
+                        if (!player.connection.hasChannel(type)) {
+                            hasLegacyPlayer = true;
+                            break;
+                        }
+                    }
+                    if (!hasLegacyPlayer) {
+                        return;
+                    }
                     net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket legacyPacket =
                             net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket.create(
                                     pipe,
