@@ -140,31 +140,31 @@ public final class PipeRuntime {
             updatePoweredArmMask(ctx, itemState);
         }
 
-        // Empty plain transport pipes have no per-tick behavior at all. Keep them entity-ticking so
+        // Empty plain transport pipes have no per-tick cargo behavior. Keep them entity-ticking so
         // topology/visual invalidation remains immediate, but do not resolve config or scan empty cargo.
-        if (!hasCargo && !hasTickingModules) {
-            syncIfNeeded(ctx, itemState);
-            return;
+        boolean dormant = !hasCargo && !hasTickingModules;
+        if (!dormant) {
+            if (ctx.hasPipe()) {
+                ctx = ctx.withFixedSpeed(ctx.pipe().getMaxSpeed(ctx.pipeContext()));
+                ctx.pipe().onTick(ctx.pipeContext());
+            } else {
+                ctx = ctx.withFixedSpeed(LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_MAX_SPEED));
+            }
+
+            // Process all traveling items
+            processItems(ctx, itemState);
+
+            // Apply item list changes
+            applyItemChanges(ctx, itemState);
         }
-
-        if (ctx.hasPipe()) {
-            ctx = ctx.withFixedSpeed(ctx.pipe().getMaxSpeed(ctx.pipeContext()));
-            ctx.pipe().onTick(ctx.pipeContext());
-        } else {
-            ctx = ctx.withFixedSpeed(LogisticsConfigHost.get(LogisticsPipe.CONFIG.PIPE_MAX_SPEED));
-        }
-
-        // Process all traveling items
-        processItems(ctx, itemState);
-
-        // Apply item list changes
-        applyItemChanges(ctx, itemState);
 
         // Sync to clients if needed
         syncIfNeeded(ctx, itemState);
 
         // Route completed items (server only)
-        transferCompletedItems(ctx, itemState);
+        if (!dormant) {
+            transferCompletedItems(ctx, itemState);
+        }
     }
 
     private static void updateConnections(TickContext ctx, ItemTickState itemState) {
