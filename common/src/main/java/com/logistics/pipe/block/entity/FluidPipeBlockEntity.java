@@ -649,9 +649,10 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
         if (budget <= 0) {
             return;
         }
-        // Movement only mutates neighboring parcel lists and external handlers; it never inserts into this
-        // list, so copying the list for every pipe tick is unnecessary allocation in dense saturated grids.
-        for (TravelingFluid parcel : parcels) {
+        // Capture the tick-start size instead of copying the list. External handlers may re-enter and
+        // insert into this pipe; like the former snapshot iteration, those new parcels wait until next tick.
+        for (int parcelIndex = 0, parcelCount = parcels.size(); parcelIndex < parcelCount; parcelIndex++) {
+            TravelingFluid parcel = parcels.get(parcelIndex);
             if (budget <= 0) {
                 break;
             }
