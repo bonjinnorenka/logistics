@@ -1448,7 +1448,9 @@ public class PipeFlowGameTestBody {
             target.getTravelingItems().add(preload);
         }
         context.assertTrue(target.totalTravelingItemCount() == 304, "target preload mismatch");
-        source.forceAddItem(new TravelingItem(new ItemStack(Items.DIAMOND, 64), Direction.EAST, 0.16F), Direction.WEST);
+        TravelingItem probe = new TravelingItem(new ItemStack(Items.DIAMOND, 64), Direction.EAST, 0.16F);
+        probe.setRouted(true);
+        source.forceAddItem(probe, Direction.WEST);
 
         context.runAfterDelay(12, () -> {
             context.assertTrue(target.totalTravelingItemCount() == 320,
