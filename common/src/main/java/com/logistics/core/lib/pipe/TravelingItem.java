@@ -127,7 +127,22 @@ public class TravelingItem {
      * Create a TravelingItem with an explicit destination for network routing.
      */
     public TravelingItem(ItemStack stack, Direction direction, float speed, @Nullable BlockPos destination) {
-        this.stack = stack.copy();
+        this(stack, direction, speed, destination, true);
+    }
+
+    /**
+     * Creates cargo taking ownership of {@code stack} without copying it. The caller must not mutate
+     * or reuse the stack afterward; this is restricted to hand-off paths that already create or move
+     * a dedicated stack instance.
+     */
+    public static TravelingItem withOwnedStack(
+            ItemStack stack, Direction direction, float speed, @Nullable BlockPos destination) {
+        return new TravelingItem(stack, direction, speed, destination, false);
+    }
+
+    private TravelingItem(
+            ItemStack stack, Direction direction, float speed, @Nullable BlockPos destination, boolean copyStack) {
+        this.stack = copyStack ? stack.copy() : stack;
         this.progress = 0.0f;
         this.direction = direction;
         this.speed = speed;

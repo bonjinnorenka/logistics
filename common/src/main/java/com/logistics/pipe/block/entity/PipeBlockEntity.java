@@ -886,7 +886,7 @@ public class PipeBlockEntity extends BaseBlockEntity
         }
 
         float speed = source.getSpeed();
-        TravelingItem newItem = new TravelingItem(stack, fromDirection.getOpposite(), speed, source.getDestination());
+        TravelingItem newItem = TravelingItem.withOwnedStack(stack, fromDirection.getOpposite(), speed, source.getDestination());
         if (level != null) {
             newItem.setInsertedAtGameTime(level.getGameTime());
         }
