@@ -5,12 +5,39 @@ Branch: `devin/1797192208-pipe-render-performance`
 
 ## Automated validation
 
+Final follow-up validation:
+
 - `./gradlew build`: passed
-- `./gradlew test checkImportBoundaries checkNeoForgeGameTestRegistration`: passed
+- `./gradlew test checkImportBoundaries checkNeoForgeGameTestRegistration spotlessCheck`: passed
+- `./gradlew :neoforge:compileBenchmarkJava`: passed
 - `./gradlew :neoforge:runGameTestServer`: **503/503 GameTests passed**
-- The new resource contract test verifies that `dynamic_pipe.json` declares every shipped procedural pipe texture, so all code-generated layers are stitched into the block atlas.
+- `FluidPipeDisplayFillTest`: 3/3 passed. It covers fadeout eventually crossing the shared cutoff, the cutoff boundary itself, and re-entry eligibility when physical fluid returns.
+- `PipeTextureBasesContractTest`: passed. It verifies exact consistency among `PipeTextureBases.ALL`, non-particle keys and exact texture references in `dynamic_pipe.json`, and the shipped PNG resources.
+- Product-jar inspection: `jar tf neoforge/build/libs/logistics-0.0.0-dev.neoforge.jar | grep -E 'RenderBenchmarkTraffic|neoforge/benchmark'` returned **0 entries**. Destructive benchmark-world mutation is not present in the product jar.
 
 The GameTest suite covers item/fluid transport, routing, orders, inventory interaction, persistence, restart behavior, and network logic. No transport simulation behavior was changed.
+
+## Follow-up rendering validation
+
+- **Fluid drain recovery:** after dense water transport was stopped and the fadeout completed, `fluid_ber_calls` dropped from 1,533 on the drain frame to 0 for every following measured frame; fluid BER wall time correspondingly dropped from 5.442 ms to 0. Raw data: `raw/followup_improved_fluid_drain_stop.csv`.
+- **Never-used empty control:** the same dense empty-pipe scene had 0 fluid BER calls/time throughout. Raw data: `raw/followup_improved_dense_empty_unused.csv`.
+- **Targeted wrench invalidation:** wrench-held body visibility changes invalidate only registered pipe-containing sections. In the 5,000-pipe stress scene this scheduled exactly 33 sections per toggle and reduced measured shared-worker CPU by about 67% versus an `allChanged()` comparison patch while retaining immediate visual updates. Raw data: `raw/followup_wrench_targeted.csv` and `raw/followup_wrench_allchanged.csv`.
+- **Power/marking stress:** stable power produced zero steady-state pipe-mesh evaluation work. Even 2,500 smart pipes changing power state every 5 ticks did not regress frame mean/P95 relative to stable power in the software-rendered environment, although background worker cost rose. No dynamic overlay redesign was therefore added. Raw data: `raw/followup_logistics-render-benchmark-powerstress_*.csv`.
+- **Dense-scene validation after fixes:** static 5,000 pipes remained at 0 item/fluid BER cost; active 5,000 pipes remained far below the original 145.54 ms/frame BER baseline. Raw data: `raw/followup_logistics-render-benchmark-validation_static_5000_v2.csv` and `raw/followup_logistics-render-benchmark-validation_active_5000_v2.csv`.
+- **Closed JFR evidence:** `raw/followup_logistics-render-benchmark-validation_active_5000_v2.jfr.gz` is gzip-compressed raw data; after decompression it is readable with `jfr print`, proving that it is not a truncated killed-process recording.
+
+## Appearance contract validation
+
+The follow-up appearance scene was generated in a clean benchmark world and visually checked in `evidence/appearance_contract_client.png` and `evidence/appearance_contract_zoom.png`. The scene covers:
+
+- powered Basic Logistics Pipes using a real Power Junction;
+- Gold Transport Pipes in powered and unpowered states;
+- normal/weathered/oxidized Copper Transport Pipes;
+- copper pipes with multiple pipe-marking colors;
+- direction-tinted Item Filter Pipe overlays;
+- Item Merger Pipe feature/output-face appearance.
+
+The zoomed evidence shows the powered green/black logistics state, distinct powered/unpowered gold rows, copper weathering variation, colored marking inserts, cyan filter rows, and the light item-merger feature row. Orientation-specific assertions are limited to what is visible in the image.
 
 ## Client/UI validation
 
