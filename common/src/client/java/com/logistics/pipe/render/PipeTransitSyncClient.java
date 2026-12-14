@@ -33,11 +33,13 @@ public final class PipeTransitSyncClient {
         for (PipeTransitSyncPacket.Entry entry : packet.upserted()) {
             int existingIndex = -1;
             float existingProgress = -1.0F;
+            long existingInsertedAt = -1L;
             net.minecraft.world.item.ItemStack stack = entry.stack();
             for (int i = 0; i < items.size(); i++) {
                 if (items.get(i).getSyncId() == entry.id()) {
                     existingIndex = i;
                     existingProgress = items.get(i).getProgress();
+                    existingInsertedAt = items.get(i).getInsertedAtGameTime();
                     if (stack.isEmpty()) {
                         stack = items.get(i).getStack();
                     }
@@ -48,10 +50,18 @@ public final class PipeTransitSyncClient {
                 continue;
             }
 
-            TravelingItem synced = new TravelingItem(stack, entry.direction(), entry.speed());
+            // Wire entries omit speed and insertion time: speed is replaced by the carrying pipe on
+            // the first client tick, and insertion time only prevents a same-tick double advance.
+            float speed = entry.speed() > 0.0F ? entry.speed() : 0.16F;
+            TravelingItem synced = new TravelingItem(stack, entry.direction(), speed);
             synced.setSyncId(entry.id());
             synced.setRouted(entry.routed());
-            synced.setInsertedAtGameTime(entry.insertedAtGameTime());
+            long insertedAt = entry.insertedAtGameTime() >= 0
+                    ? entry.insertedAtGameTime()
+                    : existingInsertedAt >= 0
+                            ? existingInsertedAt
+                            : minecraft.level.getGameTime();
+            synced.setInsertedAtGameTime(insertedAt);
             float progress = packet.full() || existingProgress < 0.0F
                     ? entry.progress()
                     : Math.max(existingProgress, entry.progress());

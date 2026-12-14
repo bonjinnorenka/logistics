@@ -104,11 +104,17 @@ public record PipeTransitSyncPacket(List<PipeBatch> pipes) implements CustomPack
                             buf.writeVarInt(paletteIndex + 1);
                             buf.writeVarInt(entryStack.getCount());
                         }
-                        buf.writeByte(entry.direction().get3DDataValue());
-                        buf.writeFloat(entry.speed());
-                        buf.writeFloat(entry.progress());
-                        buf.writeBoolean(entry.routed());
-                        buf.writeVarLong(entry.insertedAtGameTime());
+                        // Direction needs three bits. Bit 3 is routed and bit 4 marks an explicit
+                        // non-zero progress float. Speed is pipe-derived on the client before the
+                        // first visual tick, and insertion time is client-local render state, so
+                        // neither is worth four to nine bytes on every pipe hop.
+                        int meta = entry.direction().get3DDataValue()
+                                | (entry.routed() ? 0x08 : 0)
+                                | (entry.progress() != 0.0F ? 0x10 : 0);
+                        buf.writeByte(meta);
+                        if ((meta & 0x10) != 0) {
+                            buf.writeFloat(entry.progress());
+                        }
                     }
                     buf.writeVarInt(pipe.removed().size());
                     for (int id : pipe.removed()) {
@@ -140,14 +146,16 @@ public record PipeTransitSyncPacket(List<PipeBatch> pipes) implements CustomPack
                             }
                             stack = palette.get(stackReference - 1).copyWithCount(buf.readVarInt());
                         }
+                        int meta = buf.readByte();
+                        float progress = (meta & 0x10) != 0 ? buf.readFloat() : 0.0F;
                         upserted.add(new Entry(
                                 id,
                                 stack,
-                                Direction.from3DDataValue(buf.readByte()),
-                                buf.readFloat(),
-                                buf.readFloat(),
-                                buf.readBoolean(),
-                                buf.readVarLong()));
+                                Direction.from3DDataValue(meta & 0x07),
+                                0.0F,
+                                progress,
+                                (meta & 0x08) != 0,
+                                -1L));
                     }
                     int removedCount = buf.readVarInt();
                     List<Integer> removed = new ArrayList<>(removedCount);
