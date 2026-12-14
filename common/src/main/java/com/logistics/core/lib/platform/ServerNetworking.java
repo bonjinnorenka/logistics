@@ -40,16 +40,10 @@ public final class ServerNetworking {
         boolean canSend(ServerPlayer player, CustomPacketPayload.Type<?> type);
     }
 
-    /** Sends a legacy transit representation only to tracking players that lack a payload type. */
-    @FunctionalInterface
-    public interface LegacyTransitSender {
-        void send(ServerLevel level, net.minecraft.core.BlockPos pos, CustomPacketPayload.Type<?> type);
-    }
 
     private static volatile Sender sender;
     private static volatile ChunkSender chunkSender;
     private static volatile ChannelCheck channelCheck;
-    private static volatile LegacyTransitSender legacyTransitSender;
 
     private ServerNetworking() {}
 
@@ -63,19 +57,14 @@ public final class ServerNetworking {
         register(s, null, c);
     }
 
+
     /** Register the platform-specific implementations, including chunk-scoped distribution. */
     public static void register(Sender s, ChunkSender chunks, ChannelCheck c) {
-        register(s, chunks, c, null);
-    }
-
-    /** Register the platform-specific implementations, including tracking-aware channel checks. */
-    public static void register(Sender s, ChunkSender chunks, ChannelCheck c, LegacyTransitSender legacyTransit) {
         if (s == null) throw new NullPointerException("sender must not be null");
         if (c == null) throw new NullPointerException("channelCheck must not be null");
         sender = s;
         chunkSender = chunks;
         channelCheck = c;
-        legacyTransitSender = legacyTransit;
     }
 
     /**
@@ -110,11 +99,4 @@ public final class ServerNetworking {
         return channelCheck.canSend(player, type);
     }
 
-    /** Send legacy transit state to tracking players that have not negotiated {@code type}. */
-    public static void sendLegacyTransitToTrackingWithoutChannel(
-            ServerLevel level, net.minecraft.core.BlockPos pos, CustomPacketPayload.Type<?> type) {
-        if (legacyTransitSender != null) {
-            legacyTransitSender.send(level, pos, type);
-        }
-    }
 }

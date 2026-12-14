@@ -57,33 +57,7 @@ public final class NeoForgePacketRegistration {
                         }
                     }
                 },
-                (player, type) -> player.connection.hasChannel(type),
-                (level, pos, type) -> {
-                    if (!(level.getBlockEntity(pos)
-                            instanceof com.logistics.pipe.block.entity.PipeBlockEntity pipe)) {
-                        return;
-                    }
-                    boolean hasLegacyPlayer = false;
-                    for (ServerPlayer player : level.getChunkSource().chunkMap.getPlayers(new net.minecraft.world.level.ChunkPos(pos), false)) {
-                        if (!player.connection.hasChannel(type)) {
-                            hasLegacyPlayer = true;
-                            break;
-                        }
-                    }
-                    if (!hasLegacyPlayer) {
-                        return;
-                    }
-                    net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket legacyPacket =
-                            net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket.create(
-                                    pipe,
-                                    (blockEntity, registries) -> pipe.createLegacyTransitUpdateTag(
-                                            level.registryAccess()));
-                    for (ServerPlayer player : level.getChunkSource().chunkMap.getPlayers(new net.minecraft.world.level.ChunkPos(pos), false)) {
-                        if (!player.connection.hasChannel(type)) {
-                            player.connection.send(legacyPacket);
-                        }
-                    }
-                });
+                (player, type) -> player.connection.hasChannel(type));
         modBus.addListener(NeoForgePacketRegistration::registerPayloads);
     }
 
@@ -150,7 +124,7 @@ public final class NeoForgePacketRegistration {
                 (packet, context) -> context.enqueueWork(() -> packet.handle((ServerPlayer) context.player())));
         registrar.playToServer(OpenChassisSlotPacket.TYPE, OpenChassisSlotPacket.CODEC,
                 (packet, context) -> context.enqueueWork(() -> packet.handle((ServerPlayer) context.player())));
-        registrar.optional().playToServer(PipeTransitSyncRequestPacket.TYPE, PipeTransitSyncRequestPacket.CODEC,
+        registrar.playToServer(PipeTransitSyncRequestPacket.TYPE, PipeTransitSyncRequestPacket.CODEC,
                 (packet, context) -> context.enqueueWork(() -> packet.handle((ServerPlayer) context.player())));
         registrar.playToServer(ToggleFabricatorSelectionPacket.TYPE, ToggleFabricatorSelectionPacket.CODEC,
                 (packet, context) -> context.enqueueWork(() -> packet.handle((ServerPlayer) context.player())));
@@ -175,9 +149,9 @@ public final class NeoForgePacketRegistration {
                 (packet, context) -> context.enqueueWork(() -> ReactionJeiSyncAdapter.INSTANCE.set(packet)));
         registrar.playToClient(ConfigSyncPacket.TYPE, ConfigSyncPacket.CODEC,
                 (packet, context) -> context.enqueueWork(() -> configSyncHandler.accept(packet)));
-        // This channel is optional so mixed-version clients and servers remain connectable. Servers
-        // fall back to legacy block-entity sync for clients that do not negotiate it.
-        registrar.optional().playToClient(PipeTransitSyncPacket.TYPE, PipeTransitSyncPacket.CODEC,
+        // Required channel: compact cargo cannot be represented correctly by the old full-NBT
+        // update contract once static sync omits ItemsInTransit, so mismatched versions are rejected.
+        registrar.playToClient(PipeTransitSyncPacket.TYPE, PipeTransitSyncPacket.CODEC,
                 (packet, context) -> context.enqueueWork(() -> pipeTransitSyncHandler.accept(packet)));
     }
 }

@@ -63,19 +63,6 @@ class PipeBlockEntitySyncFilterTest {
     }
 
 
-    @Test
-    @DisplayName("legacy sync tags explicitly encode an empty cargo snapshot")
-    void legacyTagsEncodeEmptyCargoSnapshotWithoutMutatingSource() {
-        CompoundTag root = new CompoundTag();
-        CompoundTag logistics = new CompoundTag();
-        logistics.putInt("PoweredArmMask", 3);
-        root.put("LogisticsData", logistics);
-
-        CompoundTag legacy = PipeBlockEntity.ensureLegacyTransitSnapshot(root);
-
-        assertThat(legacy.getCompound("LogisticsData").contains("ItemsInTransit")).isTrue();
-        assertThat(logistics.contains("ItemsInTransit")).isFalse();
-    }
 
     private static CompoundTag syncTagWithQueues() {
         CompoundTag root = new CompoundTag();

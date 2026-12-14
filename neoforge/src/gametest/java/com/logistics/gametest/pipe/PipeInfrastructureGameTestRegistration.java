@@ -65,10 +65,10 @@ public final class PipeInfrastructureGameTestRegistration {
         PipeInfrastructureGameTestBody.staticSyncWithoutCargoSnapshotPreservesCargo(context);
     }
 
-    /** Explicit empty legacy snapshots must still clear cargo. */
+    /** Explicit empty cargo snapshots must still clear cargo. */
     @GameTest(template = "empty", batch = "pipeinfrastructure")
-    public static void legacyEmptyCargoSnapshotClearsCargo(GameTestHelper context) {
-        PipeInfrastructureGameTestBody.legacyEmptyCargoSnapshotClearsCargo(context);
+    public static void explicitEmptyCargoSnapshotClearsCargo(GameTestHelper context) {
+        PipeInfrastructureGameTestBody.explicitEmptyCargoSnapshotClearsCargo(context);
     }
 
     /** Cargo acceptance must dirty persistent state before network flush. */
@@ -77,10 +77,10 @@ public final class PipeInfrastructureGameTestRegistration {
         PipeInfrastructureGameTestBody.cargoAcceptanceMarksChunkDirtyBeforeNetworkFlush(context);
     }
 
-    /** Legacy snapshots must copy mutable module state before Netty encoding. */
+    /** Sync snapshots must copy mutable module state before Netty encoding. */
     @GameTest(template = "empty", batch = "pipeinfrastructure")
-    public static void legacySnapshotCopiesMutableModuleState(GameTestHelper context) {
-        PipeInfrastructureGameTestBody.legacySnapshotCopiesMutableModuleState(context);
+    public static void syncSnapshotCopiesMutableModuleState(GameTestHelper context) {
+        PipeInfrastructureGameTestBody.syncSnapshotCopiesMutableModuleState(context);
     }
 
     /** Pre-flush persistent cargo snapshots must reload exactly once. */

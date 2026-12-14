@@ -232,8 +232,8 @@ public class PipeInfrastructureGameTestBody {
         context.succeed();
     }
 
-    /** Legacy cargo sync must still be able to clear cargo when the authoritative snapshot is empty. */
-    public static void legacyEmptyCargoSnapshotClearsCargo(GameTestHelper context) {
+    /** An explicit authoritative empty cargo snapshot must still clear cargo. */
+    public static void explicitEmptyCargoSnapshotClearsCargo(GameTestHelper context) {
         BlockPos pos = new BlockPos(0, 1, 0);
         context.setBlock(pos, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
         PipeBlockEntity pipe = (PipeBlockEntity) context.getBlockEntity(pos);
@@ -246,7 +246,7 @@ public class PipeInfrastructureGameTestBody {
         pipe.loadCustomOnly(root, context.getLevel().registryAccess());
 
         context.assertTrue(pipe.getTravelingItems().isEmpty(),
-                "explicit empty ItemsInTransit snapshot must clear legacy client cargo");
+                "explicit empty ItemsInTransit snapshot must clear client cargo");
         context.succeed();
     }
 
@@ -266,8 +266,8 @@ public class PipeInfrastructureGameTestBody {
 
 
 
-    /** Legacy snapshots must detach live module NBT before asynchronous network encoding. */
-    public static void legacySnapshotCopiesMutableModuleState(GameTestHelper context) {
+    /** Sync snapshots must detach live module NBT before asynchronous network encoding. */
+    public static void syncSnapshotCopiesMutableModuleState(GameTestHelper context) {
         BlockPos pos = new BlockPos(0, 1, 0);
         context.setBlock(pos, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
         PipeBlockEntity pipe = (PipeBlockEntity) context.getBlockEntity(pos);
@@ -278,7 +278,7 @@ public class PipeInfrastructureGameTestBody {
         liveQueue.add(entry);
         liveState.put("queue", liveQueue);
 
-        CompoundTag snapshot = pipe.createLegacyTransitUpdateTag(context.getLevel().registryAccess());
+        CompoundTag snapshot = pipe.getUpdateTag(context.getLevel().registryAccess());
         liveQueue.add(new CompoundTag());
         liveState.putString("marker", "after");
 

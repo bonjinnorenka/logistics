@@ -43,7 +43,6 @@ import java.util.Objects;
 import com.logistics.core.lib.storage.IItemKey;
 import com.logistics.core.lib.storage.IItemStorage;
 import com.logistics.core.lib.storage.ItemStorageLookup;
-import com.logistics.core.lib.platform.ServerNetworking;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.HolderLookup;
@@ -401,10 +400,6 @@ public class PipeBlockEntity extends BaseBlockEntity
             // update scan dominates large pipe networks when invoked for every hand-off.
             serverLevel.getChunkAt(getBlockPos()).setUnsaved(true);
             PipeTransitSyncDispatcher.queue(serverLevel, packet.pipes().getFirst());
-            // Mixed-version compatibility: legacy clients receive the uncompact full block-entity
-            // representation directly, while compact-capable clients use delta packets.
-            ServerNetworking.sendLegacyTransitToTrackingWithoutChannel(
-                    serverLevel, getBlockPos(), PipeTransitSyncPacket.TYPE);
         }
     }
 
@@ -437,28 +432,6 @@ public class PipeBlockEntity extends BaseBlockEntity
         return filteredTag;
     }
 
-    /** Full legacy visual tag for mixed-version clients; persistence shape with server-only queues removed. */
-    public CompoundTag createLegacyTransitUpdateTag(HolderLookup.Provider registries) {
-        return ensureLegacyTransitSnapshot(
-                filterProviderDispatchQueuesForSync(saveWithFullMetadata(registries)));
-    }
-
-    /**
-     * Legacy cargo sync is authoritative and must also be able to represent "now empty". Normal
-     * persistence omits an empty ItemsInTransit list, so explicit legacy snapshots add that empty
-     * list back; compact static sync omits the key entirely and therefore preserves predicted cargo.
-     */
-    static CompoundTag ensureLegacyTransitSnapshot(CompoundTag tag) {
-        Tag logisticsTag = tag.get(DATA_KEY);
-        CompoundTag logisticsData = logisticsTag instanceof CompoundTag compound ? shallowCopy(compound) : new CompoundTag();
-        if (logisticsData.contains("ItemsInTransit")) {
-            return tag;
-        }
-        logisticsData.put("ItemsInTransit", new ListTag());
-        CompoundTag copy = shallowCopy(tag);
-        copy.put(DATA_KEY, logisticsData);
-        return copy;
-    }
 
     /** Returns {@code tag}, or a copy with provider dispatch queues removed when they are present. */
     static CompoundTag filterProviderDispatchQueuesForSync(CompoundTag tag) {

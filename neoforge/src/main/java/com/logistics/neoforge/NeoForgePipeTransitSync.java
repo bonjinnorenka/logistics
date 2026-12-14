@@ -1,6 +1,5 @@
 package com.logistics.neoforge;
 
-import com.logistics.core.lib.platform.ServerNetworking;
 import com.logistics.pipe.block.entity.PipeBlockEntity;
 import com.logistics.pipe.network.PipeTransitSyncDispatcher;
 import com.logistics.pipe.network.packet.PipeTransitSyncPacket;
@@ -16,24 +15,14 @@ public final class NeoForgePipeTransitSync {
 
     public static void register(IEventBus eventBus) {
         eventBus.addListener((ChunkWatchEvent.Sent event) -> {
-            boolean compact = ServerNetworking.canSend(event.getPlayer(), PipeTransitSyncPacket.TYPE);
             List<PipeTransitSyncPacket.PipeBatch> compactBatches = new ArrayList<>();
             for (BlockEntity blockEntity : event.getChunk().getBlockEntities().values()) {
                 if (!(blockEntity instanceof PipeBlockEntity pipe)) {
                     continue;
                 }
-                if (compact) {
-                    // Empty pipes need an explicit full snapshot too: a client that tracked this chunk
-                    // while cargo was present must not keep stale visual entries after retracking it.
-                    compactBatches.add(pipe.createFullTransitSyncPacket().pipes().getFirst());
-                } else {
-                    event.getPlayer()
-                            .connection
-                            .send(net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket.create(
-                                    pipe,
-                                    (entity, registries) -> pipe.createLegacyTransitUpdateTag(
-                                            event.getPlayer().serverLevel().registryAccess())));
-                }
+                // Empty pipes need an explicit full snapshot too: a client that tracked this chunk
+                // while cargo was present must not keep stale visual entries after retracking it.
+                compactBatches.add(pipe.createFullTransitSyncPacket().pipes().getFirst());
             }
             if (!compactBatches.isEmpty()) {
                 PipeTransitSyncDispatcher.sendBatchesToPlayer(
