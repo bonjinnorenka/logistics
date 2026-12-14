@@ -110,10 +110,20 @@ public class RequesterJeiPlugin implements IModPlugin {
     }
 
     private static final class RequesterGuiProperties implements IGuiProperties {
-        private final RequesterScreen screen;
+        private final int guiLeft;
+        private final int guiTop;
+        private final int guiXSize;
+        private final int guiYSize;
+        private final int screenWidth;
+        private final int screenHeight;
 
         private RequesterGuiProperties(RequesterScreen screen) {
-            this.screen = screen;
+            this.guiLeft = screen.jeiGuiLeft();
+            this.guiTop = screen.jeiGuiTop();
+            this.guiXSize = screen.jeiGuiWidth();
+            this.guiYSize = screen.jeiGuiHeight();
+            this.screenWidth = screen.jeiScreenWidth();
+            this.screenHeight = screen.jeiScreenHeight();
         }
 
         @Override
@@ -123,32 +133,32 @@ public class RequesterJeiPlugin implements IModPlugin {
 
         @Override
         public int guiLeft() {
-            return screen.jeiGuiLeft();
+            return guiLeft;
         }
 
         @Override
         public int guiTop() {
-            return screen.jeiGuiTop();
+            return guiTop;
         }
 
         @Override
         public int guiXSize() {
-            return screen.jeiGuiWidth();
+            return guiXSize;
         }
 
         @Override
         public int guiYSize() {
-            return screen.jeiGuiHeight();
+            return guiYSize;
         }
 
         @Override
         public int screenWidth() {
-            return screen.jeiScreenWidth();
+            return screenWidth;
         }
 
         @Override
         public int screenHeight() {
-            return screen.jeiScreenHeight();
+            return screenHeight;
         }
     }
 
