@@ -97,6 +97,7 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
     private final boolean merger;
     private final boolean extractor;
     private final boolean voidPipe;
+    private final DestinationPriority destinationPriority;
 
     /** Persisted, client-synced NBT state for hosted modules (weathering, marking, …). */
     private final CompoundTag moduleState = new CompoundTag();
@@ -137,6 +138,7 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
         this.merger = def != null && def.isMerger();
         this.extractor = def != null && def.isExtractor();
         this.voidPipe = def != null && def.isVoid();
+        this.destinationPriority = def != null ? def.destinationPriority() : DestinationPriority.NORMAL;
         for (int i = 0; i < 6; i++) {
             connections[i] = FluidConnection.NONE;
             neighbourPositions[i] = pos.relative(Direction.from3DDataValue(i));
@@ -672,7 +674,7 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
                 room[i] = roomToward(level, Direction.from3DDataValue(i), fluid, rate);
                 queriedMask |= 1 << i;
             }
-            if (def != null && def.destinationPriority() == DestinationPriority.HANDLERS_FIRST) {
+            if (destinationPriority == DestinationPriority.HANDLERS_FIRST) {
                 preferHandlers(outputMask, room);
             }
             long totalRoom = 0;
