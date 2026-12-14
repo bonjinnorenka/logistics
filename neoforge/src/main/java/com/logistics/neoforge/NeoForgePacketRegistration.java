@@ -56,7 +56,15 @@ public final class NeoForgePacketRegistration {
                         }
                     }
                 },
-                (player, type) -> player.connection.hasChannel(type));
+                (player, type) -> player.connection.hasChannel(type),
+                (level, chunkPos, type) -> {
+                    for (ServerPlayer player : level.getChunkSource().chunkMap.getPlayers(chunkPos, false)) {
+                        if (!player.connection.hasChannel(type)) {
+                            return true;
+                        }
+                    }
+                    return false;
+                });
         modBus.addListener(NeoForgePacketRegistration::registerPayloads);
     }
 

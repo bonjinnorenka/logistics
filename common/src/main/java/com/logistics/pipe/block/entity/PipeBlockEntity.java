@@ -58,7 +58,6 @@ import net.minecraft.resources.RegistryOps;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
@@ -394,14 +393,11 @@ public class PipeBlockEntity extends BaseBlockEntity
         pendingTransitRemovals.clear();
         if (level instanceof ServerLevel serverLevel) {
             PipeTransitSyncDispatcher.queue(serverLevel, packet.pipes().getFirst());
-            // Mixed-version compatibility: clients without the optional compact channel still need
-            // the legacy full block-entity representation. This conservative level-wide scan only
-            // activates in mixed-version environments; homogeneous upgraded servers avoid it.
-            for (ServerPlayer player : serverLevel.players()) {
-                if (!ServerNetworking.canSend(player, PipeTransitSyncPacket.TYPE)) {
-                    level.sendBlockUpdated(getBlockPos(), getBlockState(), getBlockState(), 3);
-                    break;
-                }
+            // Mixed-version compatibility: only tracking clients without the optional compact channel
+            // need the legacy full block-entity representation. Homogeneous upgraded servers skip it.
+            if (ServerNetworking.hasTrackingPlayerWithoutChannel(
+                    serverLevel, new net.minecraft.world.level.ChunkPos(getBlockPos()), PipeTransitSyncPacket.TYPE)) {
+                level.sendBlockUpdated(getBlockPos(), getBlockState(), getBlockState(), 3);
             }
         }
     }
