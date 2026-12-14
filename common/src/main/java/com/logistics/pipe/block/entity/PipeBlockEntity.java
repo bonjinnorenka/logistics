@@ -84,6 +84,8 @@ public class PipeBlockEntity extends BaseBlockEntity
     private final BlockPos[] neighborPositions = new BlockPos[6];
     private final PipeBlockEntity[] neighborPipes = new PipeBlockEntity[6];
     private boolean connectionCacheDirty = true;
+    private PipeContext cachedContext;
+    private BlockState cachedContextState;
 
     // Immutable client-render snapshot. Written on the client thread after sync; read by chunk mesh workers.
     private volatile PipeStaticVisualState staticVisualState;
@@ -728,7 +730,12 @@ public class PipeBlockEntity extends BaseBlockEntity
     }
 
     public PipeContext createContext() {
-        return new PipeContext(level, worldPosition, getBlockState(), this);
+        BlockState state = getBlockState();
+        if (cachedContext == null || cachedContext.world() != level || cachedContextState != state) {
+            cachedContext = new PipeContext(level, worldPosition, state, this);
+            cachedContextState = state;
+        }
+        return cachedContext;
     }
 
     // --- Component handling for item drops ---

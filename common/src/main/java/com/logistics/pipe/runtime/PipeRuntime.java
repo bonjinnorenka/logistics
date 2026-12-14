@@ -56,7 +56,7 @@ public final class PipeRuntime {
 
             if (state.getBlock() instanceof PipeBlock pipeBlock && pipeBlock.getPipe() != null) {
                 pipe = pipeBlock.getPipe();
-                pipeContext = new PipeContext(world, pos, state, blockEntity);
+                pipeContext = blockEntity.createContext();
                 fixedSpeed = pipe.getMaxSpeed(pipeContext);
             }
 
