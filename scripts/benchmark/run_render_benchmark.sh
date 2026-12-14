@@ -2,26 +2,83 @@
 # Run one client render benchmark in an already prepared world.
 # Usage: run_render_benchmark.sh <repo-or-worktree> <label> [extra-java-tool-options]
 # The world must contain the benchmark layout and the fixed camera before starting.
-set -u
+set -euo pipefail
 repo=${1:?repo path required}
 label=${2:?label required}
 extra_props=${3:-}
 out="$repo/neoforge/runs/client/logistics-render-benchmark-$label.csv"
 warmup=${RENDER_BENCH_WARMUP:-600}
 frames=${RENDER_BENCH_FRAMES:-600}
+marker_name="logistics-render-benchmark-world.marker"
+fail() {
+  echo "refusing benchmark run: $*" >&2
+  exit 1
+}
+
 rm -f "$out"
 cd "$repo" || exit 1
+saves_dir="neoforge/runs/client/saves"
+target="$saves_dir/New World"
+staging=""
+backup=""
+
+cleanup() {
+  if [ -n "$staging" ] && [ -e "$staging" ]; then
+    rm -rf -- "$staging"
+  fi
+}
+trap cleanup EXIT
+
 if [ -n "${RENDER_BENCH_RESET_WORLD:-}" ]; then
-  mkdir -p "neoforge/runs/client/saves"
-  rm -rf "neoforge/runs/client/saves/New World"
-  cp -a "$RENDER_BENCH_RESET_WORLD" "neoforge/runs/client/saves/New World"
+  source_world=$RENDER_BENCH_RESET_WORLD
+  [ -d "$source_world" ] || fail "copy source does not exist or is not a directory: $source_world"
+  [ -f "$source_world/$marker_name" ] || fail "copy source is missing $marker_name: $source_world"
+
+  mkdir -p "$saves_dir"
+  source_real=$(realpath -m -- "$source_world")
+  target_real=$(realpath -m -- "$target")
+  case "$source_real" in
+    "$target_real"|"$target_real"/*) fail "copy source is the target world or inside it" ;;
+  esac
+  case "$target_real" in
+    "$source_real"|"$source_real"/*) fail "target world is the copy source or inside it" ;;
+  esac
+
+  if [ -e "$target" ]; then
+    [ -d "$target" ] || fail "existing target is not a directory: $target"
+    [ -f "$target/$marker_name" ] || fail "existing target is missing $marker_name; not deleting an unmarked world"
+  fi
+
+  staging="$saves_dir/.New World.benchmark-staging.$$"
+  backup="$saves_dir/.New World.benchmark-backup.$$"
+  mkdir -p -- "$staging"
+  if ! cp -a -- "$source_real/." "$staging/"; then
+    fail "copying benchmark world failed; existing target world was left unchanged"
+  fi
+  [ -f "$staging/$marker_name" ] || fail "copied staging world is missing $marker_name"
+
+  if [ -e "$target" ]; then
+    if ! mv -- "$target" "$backup"; then
+      fail "could not move existing benchmark world aside; target world was left unchanged"
+    fi
+  fi
+  if ! mv -- "$staging" "$target"; then
+    if [ -e "$backup" ]; then
+      mv -- "$backup" "$target" 2>/dev/null || true
+    fi
+    fail "could not install copied benchmark world"
+  fi
+  staging=""
+  if [ -e "$backup" ]; then
+    rm -rf -- "$backup"
+  fi
 fi
+
 case " $extra_props " in
   *renderBenchmarkScale*|*renderBenchmarkTraffic*)
-    marker="neoforge/runs/client/saves/New World/logistics-render-benchmark-world.marker"
+    marker="$target/$marker_name"
     if [ ! -f "$marker" ]; then
-      echo "refusing destructive benchmark run: $marker is missing; mark only a disposable benchmark world" >&2
-      exit 1
+      fail "destructive benchmark run requires $marker"
     fi
     ;;
 esac

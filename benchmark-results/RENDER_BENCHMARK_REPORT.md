@@ -123,7 +123,7 @@ Chunk mesh building runs on chunk worker threads. The recorded attribution is ap
 
 Destructive world layout generation and forced traffic injection now live only in the NeoForge `benchmark` source set (`neoforge/src/benchmark`) and are packaged as the separate development-only `logistics_renderbenchmark` mod. The shipped client/server mod jar was checked with `jar tf`: it contains no `com/logistics/neoforge/benchmark` entries and no `RenderBenchmarkTraffic.class` (the passive timing counters in common client code remain present but perform no world mutation).
 
-The benchmark mod also fails closed: before clearing/rebuilding blocks or injecting traffic it requires `logistics-render-benchmark-world.marker` in the world save. The shell runner performs the same marker check before launch and the matrix script restores a disposable benchmark-world backup for every run. The world-generation procedures remain reproducible through `scripts/benchmark/README.md` and `run_small_scale_matrix.sh`.
+The benchmark mod also fails closed: before clearing/rebuilding blocks or injecting traffic it requires `logistics-render-benchmark-world.marker` in the world save. The shell runner validates both copy source and existing target markers, rejects same/contained paths, copies into staging before moving the old marked world aside, and preserves the existing world on validation/copy failure. The matrix script restores a disposable benchmark-world backup for every run. The world-generation procedures remain reproducible through `scripts/benchmark/README.md` and `run_small_scale_matrix.sh`.
 
 ### Fluid fadeout and BER shutdown
 
@@ -140,7 +140,7 @@ Thus previously filled pipes fall back to the same BER call/time state as never-
 
 ### Wrench/body-visibility mesh invalidation
 
-`LevelRenderer.allChanged()` was replaced with tracked pipe-section invalidation. Sections are registered when pipe chunks are synced or pipe block entities tick, and only those sections are marked dirty when wrench visibility changes. This intentionally avoids complex per-chunk dependency tracking.
+`LevelRenderer.allChanged()` was replaced with scan-based targeted invalidation. When wrench/body visibility changes, the client scans currently loaded chunks within the effective render distance around the camera, collects chunk sections containing pipe block entities, and marks only those sections dirty. This intentionally avoids complex persistent per-chunk dependency tracking.
 
 Measured continuous wrench switching every 20 ticks in the 5,000-pipe dense world:
 

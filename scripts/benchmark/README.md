@@ -26,6 +26,23 @@ No datapack is required for the benchmark matrix. `-Dlogistics.renderBenchmarkSc
 
 Defaults are 600 warm-up frames and 600 measured frames. Override with `RENDER_BENCH_WARMUP` and `RENDER_BENCH_FRAMES`. To make repeated traffic runs deterministic, keep a clean prepared world copy outside the run directory and set `RENDER_BENCH_RESET_WORLD=/path/to/clean-world`; the runner then restores `New World` before launch because Minecraft saves injected traffic on shutdown. Raw per-frame CSV is written to `<repo>/neoforge/runs/client/logistics-render-benchmark-<label>.csv`; copy it into `benchmark-results/raw/` to retain it.
 
+World restoration is deliberately fail closed:
+
+- the copy source must exist and contain `logistics-render-benchmark-world.marker` before anything is changed;
+- source/target identity and containment are rejected after canonicalizing paths, in either direction;
+- an existing `New World` is never replaced unless it also contains the benchmark marker;
+- the source is first copied to a staging directory inside the saves folder, and the existing world is moved aside only after that copy completes;
+- if copying fails, the staging directory is removed and the existing world remains untouched;
+- while installing the copied world, the prior marked benchmark world is kept as a temporary backup until the new copy is successfully moved into place.
+
+A fully separate benchmark run directory would require changing the NeoForge Gradle run configuration, so it is intentionally outside this script/docs-only follow-up. Run the non-launching safety tests with:
+
+```sh
+./scripts/benchmark/test_run_render_benchmark_safety.sh
+```
+
+The tests cover a missing source, unmarked source, copy failure, unmarked target, source/target containment in both directions, and a successful staged copy. All failure cases verify that the pre-existing target world is preserved.
+
 Examples:
 
 ```sh
