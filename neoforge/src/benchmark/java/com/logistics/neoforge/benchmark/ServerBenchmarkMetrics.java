@@ -40,6 +40,9 @@ public final class ServerBenchmarkMetrics {
     private static final AtomicLong outboundPackets = new AtomicLong();
     private static final AtomicLong outboundByteBufWrites = new AtomicLong();
     private static final AtomicLong outboundBytes = new AtomicLong();
+    private static final AtomicLong outboundBlockEntityPackets = new AtomicLong();
+    private static final AtomicLong outboundCustomPayloadPackets = new AtomicLong();
+    private static final AtomicLong outboundChunkPackets = new AtomicLong();
 
     private static long tickStartNanos;
     private static long tickStartCpuNanos;
@@ -53,6 +56,9 @@ public final class ServerBenchmarkMetrics {
     private static long windowPacketsStart;
     private static long windowByteBufWritesStart;
     private static long windowBytesStart;
+    private static long windowBlockEntityPacketsStart;
+    private static long windowCustomPayloadPacketsStart;
+    private static long windowChunkPacketsStart;
     private static long windowGcCountStart;
     private static long windowGcTimeStart;
     private static final List<Double> windowWallMs = new ArrayList<>();
@@ -91,6 +97,9 @@ public final class ServerBenchmarkMetrics {
             windowPacketsStart = outboundPackets.get();
             windowByteBufWritesStart = outboundByteBufWrites.get();
             windowBytesStart = outboundBytes.get();
+            windowBlockEntityPacketsStart = outboundBlockEntityPackets.get();
+            windowCustomPayloadPacketsStart = outboundCustomPayloadPackets.get();
+            windowChunkPacketsStart = outboundChunkPackets.get();
             windowGcCountStart = gcCount();
             windowGcTimeStart = gcTimeMs();
             windowAllocatedBytes = allocatedDelta >= 0 ? allocatedDelta : 0;
@@ -113,6 +122,9 @@ public final class ServerBenchmarkMetrics {
             windowPacketsStart = outboundPackets.get();
             windowByteBufWritesStart = outboundByteBufWrites.get();
             windowBytesStart = outboundBytes.get();
+            windowBlockEntityPacketsStart = outboundBlockEntityPackets.get();
+            windowCustomPayloadPacketsStart = outboundCustomPayloadPackets.get();
+            windowChunkPacketsStart = outboundChunkPackets.get();
             windowGcCountStart = gcCount();
             windowGcTimeStart = gcTimeMs();
         }
@@ -135,8 +147,16 @@ public final class ServerBenchmarkMetrics {
             channel.pipeline().addAfter("encoder", "logistics_server_benchmark_packets", new ChannelOutboundHandlerAdapter() {
                 @Override
                 public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
-                    if (msg instanceof Packet<?>) {
+                    if (msg instanceof Packet<?> packet) {
                         outboundPackets.incrementAndGet();
+                        String className = packet.getClass().getSimpleName();
+                        if (className.equals("ClientboundBlockEntityDataPacket")) {
+                            outboundBlockEntityPackets.incrementAndGet();
+                        } else if (className.equals("ClientboundCustomPayloadPacket")) {
+                            outboundCustomPayloadPackets.incrementAndGet();
+                        } else if (className.equals("ClientboundLevelChunkWithLightPacket")) {
+                            outboundChunkPackets.incrementAndGet();
+                        }
                     }
                     super.write(ctx, msg, promise);
                 }
@@ -176,6 +196,9 @@ public final class ServerBenchmarkMetrics {
                 + "\"outboundPackets\":" + (outboundPackets.get() - windowPacketsStart) + ","
                 + "\"outboundByteBufWrites\":" + (outboundByteBufWrites.get() - windowByteBufWritesStart) + ","
                 + "\"outboundBytes\":" + (outboundBytes.get() - windowBytesStart) + ","
+                + "\"outboundBlockEntityPackets\":" + (outboundBlockEntityPackets.get() - windowBlockEntityPacketsStart) + ","
+                + "\"outboundCustomPayloadPackets\":" + (outboundCustomPayloadPackets.get() - windowCustomPayloadPacketsStart) + ","
+                + "\"outboundChunkPackets\":" + (outboundChunkPackets.get() - windowChunkPacketsStart) + ","
                 + "\"travelingItems\":" + contents[0] + ","
                 + "\"activeItemPipes\":" + contents[1] + ","
                 + "\"fluidMillibuckets\":" + contents[2] + ","
