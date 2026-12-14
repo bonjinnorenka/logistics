@@ -108,9 +108,12 @@ public record PipeTransitSyncPacket(List<PipeBatch> pipes) implements CustomPack
                         // non-zero progress float. Speed is pipe-derived on the client before the
                         // first visual tick, and insertion time is client-local render state, so
                         // neither is worth four to nine bytes on every pipe hop.
+                        // Metadata-only turn updates also omit progress: the client already has the
+                        // cargo and preserves the further position when applying that direction.
+                        boolean explicitProgress = !entryStack.isEmpty() && entry.progress() != 0.0F;
                         int meta = entry.direction().get3DDataValue()
                                 | (entry.routed() ? 0x08 : 0)
-                                | (entry.progress() != 0.0F ? 0x10 : 0);
+                                | (explicitProgress ? 0x10 : 0);
                         buf.writeByte(meta);
                         if ((meta & 0x10) != 0) {
                             buf.writeFloat(entry.progress());
