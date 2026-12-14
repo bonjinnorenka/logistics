@@ -461,7 +461,7 @@ public final class RenderBenchmarkTraffic {
         }
     }
 
-    /** A one-cobblestone manual order measures end-to-end latency without changing the transport model. */
+    /** A one-redstone manual order measures end-to-end latency without changing the transport model. */
     private static void maintainRepresentativeProbe(ServerLevel level, int cell, int tick) {
         if (cell >= representativeProbeStartTicks.length) return;
         BlockPos base = representativeBase(cell);
@@ -469,7 +469,7 @@ public final class RenderBenchmarkTraffic {
         BlockPos probeChestPos = base.offset(12, 0, -1);
         int started = representativeProbeStartTicks[cell];
         if (started >= 0) {
-            if (countItems(level, probeChestPos, Items.COBBLESTONE) > 0) {
+            if (countItems(level, probeChestPos, Items.REDSTONE) > 0) {
                 representativeProbeCompleted++;
                 representativeProbeLatencyTicks += tick - started;
                 representativeProbeStartTicks[cell] = -1;
@@ -485,7 +485,7 @@ public final class RenderBenchmarkTraffic {
         if (level.getBlockEntity(probeChestPos) instanceof ChestBlockEntity probeChest) {
             for (int slot = 0; slot < probeChest.getContainerSize(); slot++) {
                 ItemStack stack = probeChest.getItem(slot);
-                if (stack.is(Items.COBBLESTONE)) {
+                if (stack.is(Items.REDSTONE)) {
                     representativeDrainedItems += stack.getCount();
                     probeChest.setItem(slot, ItemStack.EMPTY);
                 }
@@ -498,7 +498,7 @@ public final class RenderBenchmarkTraffic {
         }
         RequesterModule requester = pipe.getModule(RequesterModule.class, entity);
         if (requester == null) return;
-        OrderRequestResult result = requester.requestItem(entity.createContext(), new ItemStack(Items.COBBLESTONE), 1);
+        OrderRequestResult result = requester.requestItem(entity.createContext(), new ItemStack(Items.REDSTONE), 1);
         if (result.status() == OrderRequestResult.Status.ACCEPTED) {
             representativeProbeStartTicks[cell] = tick;
         } else if (tick > REPRESENTATIVE_PROBE_INTERVAL) {
@@ -519,6 +519,7 @@ public final class RenderBenchmarkTraffic {
         source.setItem(0, new ItemStack(Items.OAK_LOG, 64));
         source.setItem(1, new ItemStack(Items.COBBLESTONE, 64));
         source.setItem(2, new ItemStack(Items.RAW_IRON, 64));
+        source.setItem(3, new ItemStack(Items.REDSTONE, 64));
     }
 
     private static void rechargeJunction(ServerLevel level, BlockPos pos) {
