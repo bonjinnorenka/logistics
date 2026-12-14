@@ -88,6 +88,8 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
     private long totalMillibuckets;
     /** Immutable neighbor positions, computed once instead of allocated at every flow probe. */
     private final BlockPos[] neighbourPositions = new BlockPos[6];
+    /** Fluid pipe neighbors resolved when the connection cache refreshes, not once per parcel output. */
+    private final FluidPipeBlockEntity[] neighbourPipes = new FluidPipeBlockEntity[6];
     /** Server-thread scratch arrays reused across parcels to avoid a room/allocation pair per parcel. */
     private final long[] scratchRoom = new long[6];
     private final long[] scratchAlloc = new long[6];
@@ -534,6 +536,13 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
         return null; // fluid pipes are cellular; no logistics network
     }
 
+    @Override
+    public void setRemoved() {
+        super.setRemoved();
+        // setRemoved also fires on chunk unload; adjacent loaded pipes must not retain a stale neighbor.
+        invalidateConnectionsAndNeighbours();
+    }
+
     // ==================== Server tick ====================
 
     public static void tick(Level level, BlockPos pos, BlockState state, FluidPipeBlockEntity be) {
@@ -754,10 +763,8 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
             }
             return FluidUnits.toMillibuckets(handler.insert(fluid, FluidUnits.mb(cap), true));
         }
-        if (level.getBlockEntity(neighbourPos) instanceof FluidPipeBlockEntity neighbour) {
-            return neighbour.roomFor(fluid, direction.getOpposite());
-        }
-        return 0;
+        FluidPipeBlockEntity neighbour = neighbourPipes[direction.get3DDataValue()];
+        return neighbour != null && !neighbour.isRemoved() ? neighbour.roomFor(fluid, direction.getOpposite()) : 0;
     }
 
     /** Move {@code amountMb} of {@code fluid} into the neighbour/handler in {@code direction}; returns the amount taken. */
@@ -770,10 +777,10 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
             }
             return FluidUnits.toMillibucketsCeil(handler.insert(fluid, FluidUnits.mb(amountMb), false));
         }
-        if (level.getBlockEntity(neighbourPos) instanceof FluidPipeBlockEntity neighbour) {
-            return neighbour.acceptFluid(fluid, amountMb, direction.getOpposite());
-        }
-        return 0;
+        FluidPipeBlockEntity neighbour = neighbourPipes[direction.get3DDataValue()];
+        return neighbour != null && !neighbour.isRemoved()
+                ? neighbour.acceptFluid(fluid, amountMb, direction.getOpposite())
+                : 0;
     }
 
 
@@ -872,9 +879,14 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
         FluidPipeBlock block = (FluidPipeBlock) getBlockState().getBlock();
         boolean changed = false;
         for (Direction direction : Direction.values()) {
+            int index = direction.get3DDataValue();
             FluidConnection now = block.computeConnection(level, pos, direction, disabledMask);
-            if (now != connections[direction.get3DDataValue()]) {
-                connections[direction.get3DDataValue()] = now;
+            neighbourPipes[index] = now == FluidConnection.PIPE
+                    && level.getBlockEntity(neighbourPositions[index]) instanceof FluidPipeBlockEntity neighbour
+                    ? neighbour
+                    : null;
+            if (now != connections[index]) {
+                connections[index] = now;
                 changed = true;
             }
         }
