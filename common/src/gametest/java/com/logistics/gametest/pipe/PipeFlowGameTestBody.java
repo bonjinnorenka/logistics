@@ -1460,6 +1460,17 @@ public class PipeFlowGameTestBody {
                 "source should retain the congested remainder, got " + source.totalTravelingItemCount());
         assertAggregateMatchesList(context, source);
         assertAggregateMatchesList(context, target);
+
+        CompoundTag sourceSaved = source.saveWithFullMetadata(context.getLevel().registryAccess());
+        CompoundTag targetSaved = target.saveWithFullMetadata(context.getLevel().registryAccess());
+        source.loadCustomOnly(sourceSaved, context.getLevel().registryAccess());
+        target.loadCustomOnly(targetSaved, context.getLevel().registryAccess());
+        context.assertTrue(source.totalTravelingItemCount() == 48,
+                "same-tick partial handoff remainder should persist exactly once");
+        context.assertTrue(target.totalTravelingItemCount() == 320,
+                "same-tick partial handoff accepted count should persist exactly once");
+        assertAggregateMatchesList(context, source);
+        assertAggregateMatchesList(context, target);
         context.succeed();
     }
 
