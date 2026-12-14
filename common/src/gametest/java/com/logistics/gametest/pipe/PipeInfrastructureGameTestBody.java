@@ -2,6 +2,7 @@ package com.logistics.gametest.pipe;
 
 import com.logistics.LogisticsPipe;
 import com.logistics.core.lib.block.capability.PipeConnection;
+import com.logistics.core.lib.compat.NbtCompat;
 import com.logistics.pipe.block.entity.PipeBlockEntity;
 import com.logistics.pipe.network.PipeTransitSyncDispatcher;
 import com.logistics.pipe.network.packet.PipeTransitSyncPacket;
@@ -263,6 +264,33 @@ public class PipeInfrastructureGameTestBody {
         context.succeed();
     }
 
+
+
+    /** Legacy snapshots must detach live module NBT before asynchronous network encoding. */
+    public static void legacySnapshotCopiesMutableModuleState(GameTestHelper context) {
+        BlockPos pos = new BlockPos(0, 1, 0);
+        context.setBlock(pos, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        PipeBlockEntity pipe = (PipeBlockEntity) context.getBlockEntity(pos);
+        CompoundTag liveState = pipe.moduleState("test-module");
+        ListTag liveQueue = new ListTag();
+        CompoundTag entry = new CompoundTag();
+        entry.putString("id", "before");
+        liveQueue.add(entry);
+        liveState.put("queue", liveQueue);
+
+        CompoundTag snapshot = pipe.createLegacyTransitUpdateTag(context.getLevel().registryAccess());
+        liveQueue.add(new CompoundTag());
+        liveState.putString("marker", "after");
+
+        CompoundTag logisticsData = NbtCompat.getCompoundOrEmpty(snapshot, "LogisticsData");
+        CompoundTag copiedState = NbtCompat.getCompoundOrEmpty(logisticsData, "ModuleState");
+        CompoundTag copiedModule = NbtCompat.getCompoundOrEmpty(copiedState, "test-module");
+        context.assertTrue(NbtCompat.getListOrEmpty(copiedModule, "queue").size() == 1,
+                "legacy snapshot must not observe later module queue mutations");
+        context.assertTrue(!copiedModule.contains("marker"),
+                "legacy snapshot must not observe later module state mutations");
+        context.succeed();
+    }
 
     /** Persistent cargo serialization does not depend on the end-of-tick compact network flush. */
     public static void cargoSavedBeforeNetworkFlushSurvivesReload(GameTestHelper context) {

@@ -77,6 +77,12 @@ public final class PipeInfrastructureGameTestRegistration {
         PipeInfrastructureGameTestBody.cargoAcceptanceMarksChunkDirtyBeforeNetworkFlush(context);
     }
 
+    /** Legacy snapshots must copy mutable module state before Netty encoding. */
+    @GameTest(template = "empty", batch = "pipeinfrastructure")
+    public static void legacySnapshotCopiesMutableModuleState(GameTestHelper context) {
+        PipeInfrastructureGameTestBody.legacySnapshotCopiesMutableModuleState(context);
+    }
+
     /** Pre-flush persistent cargo snapshots must reload exactly once. */
     @GameTest(template = "empty", batch = "pipeinfrastructure")
     public static void cargoSavedBeforeNetworkFlushSurvivesReload(GameTestHelper context) {

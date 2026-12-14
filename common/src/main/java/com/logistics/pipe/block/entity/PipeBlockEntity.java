@@ -538,7 +538,7 @@ public class PipeBlockEntity extends BaseBlockEntity
 
         // Save module state
         if (!moduleState.isEmpty()) {
-            pipeData.put("ModuleState", moduleState);
+            pipeData.put("ModuleState", moduleState.copy());
         }
 
         // Save connection types (for client rendering)
