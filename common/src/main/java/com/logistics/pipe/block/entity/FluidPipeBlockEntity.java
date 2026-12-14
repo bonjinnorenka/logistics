@@ -88,6 +88,9 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
     private long totalMillibuckets;
     /** Immutable neighbor positions, computed once instead of allocated at every flow probe. */
     private final BlockPos[] neighbourPositions = new BlockPos[6];
+    /** Server-thread scratch arrays reused across parcels to avoid a room/allocation pair per parcel. */
+    private final long[] scratchRoom = new long[6];
+    private final long[] scratchAlloc = new long[6];
     private final boolean merger;
     private final boolean extractor;
     private final boolean voidPipe;
@@ -636,7 +639,9 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
         if (budget <= 0) {
             return;
         }
-        for (TravelingFluid parcel : new ArrayList<>(parcels)) {
+        // Movement only mutates neighboring parcel lists and external handlers; it never inserts into this
+        // list, so copying the list for every pipe tick is unnecessary allocation in dense saturated grids.
+        for (TravelingFluid parcel : parcels) {
             if (budget <= 0) {
                 break;
             }
@@ -644,17 +649,20 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
                 continue;
             }
             IFluidKey fluid = parcel.fluid();
-            List<Direction> outs = candidateOutputs(parcel);
-            if (outs.isEmpty()) {
+            int outputMask = candidateOutputMask(parcel);
+            if (outputMask == 0) {
                 parcel.setBlocked(true);
                 continue;
             }
-            long[] room = new long[outs.size()];
-            for (int i = 0; i < outs.size(); i++) {
-                room[i] = roomToward(level, outs.get(i), fluid, rate);
+            long[] room = scratchRoom;
+            java.util.Arrays.fill(room, 0);
+            for (int i = 0; i < room.length; i++) {
+                if ((outputMask & (1 << i)) != 0) {
+                    room[i] = roomToward(level, Direction.from3DDataValue(i), fluid, rate);
+                }
             }
             if (def != null && def.destinationPriority() == DestinationPriority.HANDLERS_FIRST) {
-                preferHandlers(outs, room);
+                preferHandlers(outputMask, room);
             }
             long totalRoom = 0;
             for (long r : room) {
@@ -665,12 +673,13 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
                 parcel.setBlocked(true);
                 continue;
             }
-            long[] alloc = FluidSplit.split(moveTotal, room);
-            for (int i = 0; i < outs.size(); i++) {
+            long[] alloc = scratchAlloc;
+            FluidSplit.splitInto(moveTotal, room, alloc);
+            for (int i = 0; i < room.length; i++) {
                 if (alloc[i] <= 0) {
                     continue;
                 }
-                long moved = depositToward(level, outs.get(i), fluid, alloc[i]);
+                long moved = depositToward(level, Direction.from3DDataValue(i), fluid, alloc[i]);
                 parcel.add(-moved);
                 totalMillibuckets -= moved;
                 budget -= moved;
@@ -681,14 +690,13 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
 
     /** The faces a parcel may flow out: a merger only its output face; others all connected faces, excluding the
      * incoming side unless the parcel is blocked (then it may reflect back the way it came). */
-    private List<Direction> candidateOutputs(TravelingFluid parcel) {
-        List<Direction> result = new ArrayList<>(6);
+    private int candidateOutputMask(TravelingFluid parcel) {
         if (isMerger()) {
-            if (featureDirection != null && connection(featureDirection) != FluidConnection.NONE) {
-                result.add(featureDirection);
-            }
-            return result;
+            return featureDirection != null && connection(featureDirection) != FluidConnection.NONE
+                    ? 1 << featureDirection.get3DDataValue()
+                    : 0;
         }
+        int result = 0;
         Direction incoming = parcel.heading().getOpposite();
         for (Direction direction : Direction.values()) {
             if (connection(direction) == FluidConnection.NONE) {
@@ -702,7 +710,7 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
             if (!parcel.blocked() && direction == incoming) {
                 continue;
             }
-            result.add(direction);
+            result |= 1 << direction.get3DDataValue();
         }
         return result;
     }
@@ -711,10 +719,12 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
      * Insertion pipe routing: when any adjacent handler can take fluid this tick, zero the room of every
      * non-handler output so the split fills tanks first; pipes get the overflow only once the tanks are full.
      */
-    private void preferHandlers(List<Direction> outs, long[] room) {
+    private void preferHandlers(int outputMask, long[] room) {
         boolean handlerHasRoom = false;
-        for (int i = 0; i < outs.size(); i++) {
-            if (room[i] > 0 && connection(outs.get(i)) == FluidConnection.HANDLER) {
+        for (int i = 0; i < room.length; i++) {
+            if ((outputMask & (1 << i)) != 0
+                    && room[i] > 0
+                    && connection(Direction.from3DDataValue(i)) == FluidConnection.HANDLER) {
                 handlerHasRoom = true;
                 break;
             }
@@ -722,8 +732,9 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
         if (!handlerHasRoom) {
             return;
         }
-        for (int i = 0; i < outs.size(); i++) {
-            if (connection(outs.get(i)) != FluidConnection.HANDLER) {
+        for (int i = 0; i < room.length; i++) {
+            if ((outputMask & (1 << i)) != 0
+                    && connection(Direction.from3DDataValue(i)) != FluidConnection.HANDLER) {
                 room[i] = 0;
             }
         }
