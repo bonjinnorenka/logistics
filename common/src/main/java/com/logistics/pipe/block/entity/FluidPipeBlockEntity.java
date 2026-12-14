@@ -28,6 +28,7 @@ import com.logistics.core.lib.fluids.FluidUnits;
 import com.logistics.pipe.block.FluidConnection;
 import com.logistics.LogisticsCore;
 import com.logistics.pipe.block.FluidPipeBlock;
+import com.logistics.pipe.render.PipeStaticVisualState;
 import com.logistics.pipe.data.PipeDataComponents.WeatheringState;
 import com.logistics.pipe.modules.WeatheringModule;
 import com.logistics.pipe.FluidPipe;
@@ -105,6 +106,10 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
     private long extractionCarryMb;
 
     // Connection cache (server-computed, synced to client for shape + arm rendering).
+    // Immutable client-render snapshot. Written on the client thread after sync; read by chunk mesh workers.
+    private volatile PipeStaticVisualState staticVisualState;
+    private FluidStaticVisualInputs staticVisualInputs;
+
     private final FluidConnection[] connections = new FluidConnection[6];
     private boolean connectionCacheDirty = true;
 
@@ -194,6 +199,8 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
 
     /** Fraction of the gap closed per tick. Convergence is ~10 ticks, whatever the frame rate. */
     private static final float DISPLAY_FILL_RATE_PER_TICK = 0.2F;
+    /** Shared render cutoff: below this the eased fill is visually empty and the BER may stop entirely. */
+    public static final float DISPLAY_FILL_EMPTY_EPSILON = 0.004F;
 
     /**
      * Eases the client display fill toward {@code target} (0..1) and returns it; snaps on the first
@@ -209,9 +216,17 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
         }
         float elapsed = Math.max(0.0F, nowTicks - lastDisplayFillTicks);
         lastDisplayFillTicks = nowTicks;
-        float eased = 1.0F - (float) Math.pow(1.0F - DISPLAY_FILL_RATE_PER_TICK, elapsed);
-        displayFill += (target - displayFill) * eased;
+        displayFill = easedDisplayFill(displayFill, target, elapsed);
         return displayFill;
+    }
+
+    static float easedDisplayFill(float current, float target, float elapsed) {
+        float eased = 1.0F - (float) Math.pow(1.0F - DISPLAY_FILL_RATE_PER_TICK, elapsed);
+        return current + (target - current) * eased;
+    }
+
+    static boolean displayFluidVisible(boolean hasParcels, float displayFill) {
+        return hasParcels || displayFill > DISPLAY_FILL_EMPTY_EPSILON;
     }
 
     /**
@@ -219,6 +234,11 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
      * fill eases back down. Without the fallback the pipe reports blank the moment the final parcel
      * leaves, and the fade-out never renders.
      */
+    /** Whether the render-only eased fill is still visible after the physical fluid has left. */
+    public boolean hasDisplayFluidForRender() {
+        return displayFluidVisible(!parcels.isEmpty(), displayFill);
+    }
+
     public IFluidKey advanceDisplayFluid() {
         IFluidKey contained = containedFluid();
         if (!contained.isBlank()) {
@@ -746,6 +766,71 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
         };
     }
 
+    @Override
+    public void setLevel(Level level) {
+        super.setLevel(level);
+        refreshStaticVisualState();
+    }
+
+    /** Current immutable static-geometry snapshot, or null before the first client sync is applied. */
+    @Nullable
+    public PipeStaticVisualState getStaticVisualState() {
+        return staticVisualState;
+    }
+
+    private void refreshStaticVisualStateAfterSync() {
+        if (level == null || !level.isClientSide()) {
+            return;
+        }
+        if (staticVisualState == null
+                || staticVisualInputs == null
+                || !staticVisualInputs.matches(encodeConnections(), disabledMask, featureDirection, moduleState)
+                || staticVisualState.sourceState() != getBlockState()) {
+            refreshStaticVisualState();
+        }
+    }
+
+    private static final class FluidStaticVisualInputs {
+        private final int connections;
+        private final int disabledMask;
+        private final int featureDirection;
+        private final net.minecraft.nbt.CompoundTag moduleState;
+
+        private FluidStaticVisualInputs(
+                int connections, int disabledMask, @Nullable Direction featureDirection, net.minecraft.nbt.CompoundTag moduleState) {
+            this.connections = connections;
+            this.disabledMask = disabledMask;
+            this.featureDirection = featureDirection == null ? -1 : featureDirection.get3DDataValue();
+            this.moduleState = moduleState.copy();
+        }
+
+        private boolean matches(
+                int currentConnections,
+                int currentDisabledMask,
+                @Nullable Direction currentFeatureDirection,
+                net.minecraft.nbt.CompoundTag currentModuleState) {
+            int currentFeature = currentFeatureDirection == null ? -1 : currentFeatureDirection.get3DDataValue();
+            return connections == currentConnections
+                    && disabledMask == currentDisabledMask
+                    && featureDirection == currentFeature
+                    && moduleState.equals(currentModuleState);
+        }
+    }
+
+    private void refreshStaticVisualState() {
+        if (level == null || !level.isClientSide()) {
+            return;
+        }
+        PipeStaticVisualState previous = staticVisualState;
+        PipeStaticVisualState next = PipeStaticVisualState.forFluidPipe(this);
+        staticVisualState = next;
+        staticVisualInputs = new FluidStaticVisualInputs(encodeConnections(), disabledMask, featureDirection, moduleState);
+        if (!next.equals(previous)) {
+            BlockState state = getBlockState();
+            level.sendBlockUpdated(worldPosition, state, state, net.minecraft.world.level.block.Block.UPDATE_ALL);
+        }
+    }
+
     private void refreshConnections(Level level, BlockPos pos) {
         if (!connectionCacheDirty) {
             return;
@@ -842,6 +927,7 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
                 }
             }
         });
+        refreshStaticVisualStateAfterSync();
     }
 
     // ==================== Component round-trip (item drops / placement) ====================

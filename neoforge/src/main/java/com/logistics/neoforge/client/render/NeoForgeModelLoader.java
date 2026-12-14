@@ -20,5 +20,8 @@ public final class NeoForgeModelLoader {
         event.register(
                 ResourceId.in("logistics", "cable_model").toIdentifier(),
                 NeoForgeCableBlockModelDefinition.INSTANCE);
+        event.register(
+                ResourceId.in("logistics", "pipe_model").toIdentifier(),
+                NeoForgePipeBlockModelDefinition.INSTANCE);
     }
 }

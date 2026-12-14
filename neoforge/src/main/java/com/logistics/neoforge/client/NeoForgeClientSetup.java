@@ -19,6 +19,7 @@ import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.minecraft.client.Minecraft;
 import com.logistics.automation.jei.ClientMachineRecipes;
 import com.logistics.core.config.ClientConfigSync;
+import com.logistics.core.config.ClientRenderSettings;
 import com.logistics.core.lib.jei.SyncMachineRecipesPacket;
 import com.logistics.automation.kiln.KilnScreen;
 import com.logistics.core.lib.client.render.FluidBoxRenderer;
@@ -54,6 +55,7 @@ import com.logistics.pipe.network.packet.SyncGatewayScreenPacket;
 import com.logistics.pipe.network.packet.SyncOrderMonitorPacket;
 import com.logistics.pipe.network.packet.SyncRequesterInventoryPacket;
 import com.logistics.pipe.render.PipeBlockEntityRenderer;
+import com.logistics.pipe.render.RenderBenchmark;
 import com.logistics.power.screen.ReactionEngineScreen;
 import com.logistics.power.screen.MagmaticEngineScreen;
 import com.logistics.power.screen.SteamEngineScreen;
@@ -79,6 +81,7 @@ import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
 import net.neoforged.neoforge.client.event.EntityRenderersEvent;
 import net.neoforged.neoforge.client.event.RegisterColorHandlersEvent;
 import net.neoforged.neoforge.client.event.RegisterMenuScreensEvent;
+import net.neoforged.neoforge.client.event.RenderFrameEvent;
 import net.neoforged.neoforge.client.event.ViewportEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
@@ -113,6 +116,11 @@ public final class NeoForgeClientSetup {
         NeoForge.EVENT_BUS.addListener(NeoForgeClientSetup::onClientDisconnect);
         NeoForge.EVENT_BUS.addListener(NeoForgeClientSetup::onRenderFog);
         NeoForge.EVENT_BUS.addListener(NeoForgeClientSetup::onClientTick);
+        NeoForge.EVENT_BUS.addListener(NeoForgeClientRenderCommands::register);
+        if (RenderBenchmark.enabled()) {
+            NeoForge.EVENT_BUS.addListener((RenderFrameEvent.Pre event) -> RenderBenchmark.onFrameStart());
+            NeoForge.EVENT_BUS.addListener((RenderFrameEvent.Post event) -> RenderBenchmark.onFrameEnd());
+        }
 
         // What gets evicted lives in the shared hooks; only the events below are NeoForge's. This
         // whole block was missing, so every eviction path for both caches was dead on this loader.
@@ -124,6 +132,7 @@ public final class NeoForgeClientSetup {
 
     private static void onClientTick(ClientTickEvent.Post event) {
         AutomationClientHooks.onClientTick(Minecraft.getInstance().level);
+        ClientRenderSettings.onClientTick();
     }
 
     private static void onClientDisconnect(ClientPlayerNetworkEvent.LoggingOut event) {
@@ -195,6 +204,7 @@ public final class NeoForgeClientSetup {
     }
 
     private static void onClientSetup(FMLClientSetupEvent event) {
+        ClientRenderSettings.load();
         ClientNetworking.register(payload ->
                 PacketDistributor.sendToServer(payload));
 

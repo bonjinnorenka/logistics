@@ -48,16 +48,26 @@ sourceSets {
         compileClasspath += sourceSets.main.output + tasks.named('compileJava', JavaCompile).get().classpath
         runtimeClasspath += sourceSets.main.output + sourceSets.main.runtimeClasspath
     }
+    // Development-only benchmark mod. Its output is used by ModDevGradle runs but is never added
+    // to the shipped logistics jar.
+    benchmark {
+        compileClasspath += sourceSets.main.output + tasks.named('compileJava', JavaCompile).get().classpath
+        runtimeClasspath += sourceSets.main.output + sourceSets.main.runtimeClasspath
+    }
 }
 
 neoForge {
     version = neoforge_version
     accessTransformers.from project(':common').file('src/main/resources/META-INF/logistics-common-accesstransformer.cfg')
     addModdingDependenciesTo sourceSets.gametest
+    addModdingDependenciesTo sourceSets.benchmark
     runs {
         client {
             client()
             gameDirectory = project.file('runs/client')
+            if (project.hasProperty('quickPlayBenchmark')) {
+                programArguments.addAll(['--quickPlaySingleplayer', 'New World'])
+            }
         }
         server {
             server()
@@ -81,6 +91,9 @@ neoForge {
         }
         "logistics_gametest" {
             sourceSet sourceSets.gametest
+        }
+        "logistics_renderbenchmark" {
+            sourceSet sourceSets.benchmark
         }
     }
     // Plain JUnit tests still need FML bootstrapped: touching Items resolves FeatureFlags, which
@@ -147,6 +160,11 @@ test {
 }
 
 processResources {
+    // NeoForge resources intentionally override same-path common resources (pipe blockstates use
+    // the NeoForge-only dynamic pipe model). The project resources are the first copy spec, so
+    // excluding duplicates keeps the NeoForge variant instead of the common fallback.
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+
     def compatibilityBounds = rootProject.minecraft_compatibility_versions.split(',').collect { it.trim() }
     if (compatibilityBounds.size() != 2 || compatibilityBounds.any { it.isEmpty() }) {
         throw new GradleException("minecraft_compatibility_versions must be formatted as '<min>,<next>'")
@@ -166,6 +184,11 @@ processResources {
     inputs.properties(expandProps)
 }
 
+tasks.named('sourcesJar') {
+    // Matches processResources: NeoForge pipe blockstates intentionally override the common fallback.
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}
+
 tasks.withType(JavaCompile).configureEach {
     it.options.release = rootProject.java_version.toInteger()
 }
@@ -174,6 +197,34 @@ jar {
     from('../LICENSE') {
         rename { "${it}_logistics" }
     }
+    // The development benchmark source set must remain outside the shipped mod even if jar packaging changes.
+    exclude('com/logistics/neoforge/benchmark/**')
+}
+
+tasks.register('checkBenchmarkIsolation') {
+    description = 'Verify destructive render-benchmark code is absent from the shipped mod jar'
+    group = 'verification'
+    dependsOn 'jar'
+
+    doLast {
+        File mainJar = tasks.named('jar', Jar).get().archiveFile.get().asFile
+        List<String> forbidden = []
+        try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(mainJar)) {
+            zip.entries().each { entry ->
+                if (entry.name.startsWith('com/logistics/neoforge/benchmark/')
+                        || entry.name.contains('RenderBenchmarkTraffic')) {
+                    forbidden << entry.name
+                }
+            }
+        }
+        if (!forbidden.isEmpty()) {
+            throw new GradleException('benchmark world-mutation code leaked into shipped jar: ' + forbidden.join(', '))
+        }
+    }
+}
+
+tasks.named('check') {
+    dependsOn 'checkBenchmarkIsolation'
 }
 
 // No report directory to pre-create: this branch's game test server does not accept --report.
