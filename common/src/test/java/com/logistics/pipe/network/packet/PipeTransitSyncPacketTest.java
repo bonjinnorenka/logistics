@@ -13,6 +13,7 @@ import net.minecraft.world.item.Items;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -93,6 +94,28 @@ class PipeTransitSyncPacketTest extends MinecraftTestEnvironment {
                     decoded.pipes().getFirst().upserted().get(i).stack().get(DataComponents.CUSTOM_NAME));
         }
         buf.release();
+    }
+
+    @Test
+    void resyncRateLimitAllowsRecoveryButBoundsBurstAndRepeatPositions() {
+        Object server = new Object();
+        UUID player = UUID.randomUUID();
+        BlockPos first = new BlockPos(1, 64, 1);
+
+        assertTrue(PipeTransitSyncRequestPacket.tryAcquireResync(server, player, first, 100));
+        assertFalse(PipeTransitSyncRequestPacket.tryAcquireResync(server, player, first, 110));
+        assertTrue(PipeTransitSyncRequestPacket.tryAcquireResync(server, player, first, 120));
+
+        Object burstServer = new Object();
+        UUID burstPlayer = UUID.randomUUID();
+        for (int i = 0; i < 4; i++) {
+            assertTrue(PipeTransitSyncRequestPacket.tryAcquireResync(
+                    burstServer, burstPlayer, new BlockPos(i, 64, 0), 200));
+        }
+        assertFalse(PipeTransitSyncRequestPacket.tryAcquireResync(
+                burstServer, burstPlayer, new BlockPos(4, 64, 0), 200));
+        assertTrue(PipeTransitSyncRequestPacket.tryAcquireResync(
+                burstServer, burstPlayer, new BlockPos(4, 64, 0), 220));
     }
 
     @Test

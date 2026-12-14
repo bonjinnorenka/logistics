@@ -206,8 +206,8 @@ public class PipeInfrastructureGameTestBody {
         PipeBlockEntity pipe = (PipeBlockEntity) context.getBlockEntity(pos);
         pipe.forceAddItem(new TravelingItem(new ItemStack(Items.DIAMOND), Direction.EAST, 0.16F), Direction.WEST);
 
-        CompoundTag root = new CompoundTag();
-        CompoundTag logisticsData = new CompoundTag();
+        CompoundTag root = pipe.getUpdateTag(context.getLevel().registryAccess());
+        CompoundTag logisticsData = NbtCompat.getCompoundOrEmpty(root, "LogisticsData");
         logisticsData.putInt("PoweredArmMask", 3);
         CompoundTag connections = new CompoundTag();
         connections.putString("east", "pipe");
@@ -229,6 +229,22 @@ public class PipeInfrastructureGameTestBody {
                 "connection metadata should still apply");
         context.assertTrue("updated".equals(pipe.moduleState("test-module").getString("marker")),
                 "module metadata should still apply");
+        context.succeed();
+    }
+
+    /** Unmarked legacy persistent data with empty cargo must clear cargo already held by an existing BE. */
+    public static void legacyEmptyPersistentCargoLoadClearsCargo(GameTestHelper context) {
+        BlockPos pos = new BlockPos(0, 1, 0);
+        context.setBlock(pos, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        PipeBlockEntity pipe = (PipeBlockEntity) context.getBlockEntity(pos);
+        pipe.forceAddItem(new TravelingItem(new ItemStack(Items.DIAMOND), Direction.EAST, 0.16F), Direction.WEST);
+
+        CompoundTag root = new CompoundTag();
+        root.put("LogisticsData", new CompoundTag());
+        pipe.loadCustomOnly(root, context.getLevel().registryAccess());
+
+        context.assertTrue(pipe.getTravelingItems().isEmpty(),
+                "unmarked persistent data without ItemsInTransit must clear existing cargo");
         context.succeed();
     }
 

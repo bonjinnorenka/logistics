@@ -65,6 +65,12 @@ public final class PipeInfrastructureGameTestRegistration {
         PipeInfrastructureGameTestBody.staticSyncWithoutCargoSnapshotPreservesCargo(context);
     }
 
+    /** Unmarked empty persistent cargo data must clear cargo in an existing BE. */
+    @GameTest(template = "empty", batch = "pipeinfrastructure")
+    public static void legacyEmptyPersistentCargoLoadClearsCargo(GameTestHelper context) {
+        PipeInfrastructureGameTestBody.legacyEmptyPersistentCargoLoadClearsCargo(context);
+    }
+
     /** Explicit empty cargo snapshots must still clear cargo. */
     @GameTest(template = "empty", batch = "pipeinfrastructure")
     public static void explicitEmptyCargoSnapshotClearsCargo(GameTestHelper context) {

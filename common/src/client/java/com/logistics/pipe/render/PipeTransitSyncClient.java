@@ -4,11 +4,13 @@ import com.logistics.core.lib.pipe.TravelingItem;
 import com.logistics.pipe.block.entity.PipeBlockEntity;
 import com.logistics.pipe.network.packet.PipeTransitSyncPacket;
 import com.logistics.pipe.network.packet.PipeTransitSyncRequestPacket;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.Level;
 
 /** Applies compact server transit deltas to the client-side render list. */
 public final class PipeTransitSyncClient {
@@ -24,6 +26,29 @@ public final class PipeTransitSyncClient {
         }
     }
 
+
+    /** Retries requests dropped by the server's rate limiter until a full snapshot acknowledges them. */
+    public static void onClientTick(Level level) {
+        if (level == null || LAST_RESYNC_REQUEST.isEmpty()) {
+            return;
+        }
+        long gameTime = level.getGameTime();
+        List<BlockPos> retry = new ArrayList<>();
+        LAST_RESYNC_REQUEST.keySet().removeIf(pos ->
+                !(level.getBlockEntity(pos) instanceof PipeBlockEntity));
+        for (Map.Entry<BlockPos, Long> entry : LAST_RESYNC_REQUEST.entrySet()) {
+            if (gameTime - entry.getValue() >= RESYNC_REQUEST_COOLDOWN_TICKS) {
+                retry.add(entry.getKey());
+            }
+        }
+        for (BlockPos pos : retry) {
+            requestFullSync(pos, gameTime);
+        }
+    }
+
+    public static void clear() {
+        LAST_RESYNC_REQUEST.clear();
+    }
 
     private static void requestFullSync(BlockPos pos, long gameTime) {
         BlockPos key = pos.immutable();

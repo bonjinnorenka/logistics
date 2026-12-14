@@ -65,6 +65,7 @@ import org.jetbrains.annotations.Nullable;
 public class PipeBlockEntity extends BaseBlockEntity
         implements PipeConnection, AcceptsLowTierEnergy, DirectEnergyReceiver, HasItemStorage, HasEnergyStorage, IPipeAccess {
     public static final int VIRTUAL_CAPACITY = 5 * 64;
+    private static final String COMPACT_STATIC_SYNC = "CompactStaticSync";
     private final List<TravelingItem> travelingItems = new ArrayList<>();
     private final CompoundTag moduleState = new CompoundTag();
 
@@ -419,15 +420,14 @@ public class PipeBlockEntity extends BaseBlockEntity
      * snapshots carry the visual form after the vanilla chunk packet arrives.
      */
     static CompoundTag filterServerOnlyTransitStateForSync(CompoundTag tag) {
-        Tag logisticsTag = tag.get(DATA_KEY);
-        if (!(logisticsTag instanceof CompoundTag logisticsData)
-                || (!logisticsData.contains("ItemsInTransit") && !logisticsData.contains("InTransitRestoreEpoch"))) {
-            return tag;
-        }
         CompoundTag filteredTag = shallowCopy(tag);
-        CompoundTag filteredLogisticsData = shallowCopy(logisticsData);
+        Tag logisticsTag = tag.get(DATA_KEY);
+        CompoundTag filteredLogisticsData = logisticsTag instanceof CompoundTag logisticsData
+                ? shallowCopy(logisticsData)
+                : new CompoundTag();
         filteredLogisticsData.remove("ItemsInTransit");
         filteredLogisticsData.remove("InTransitRestoreEpoch");
+        filteredLogisticsData.putBoolean(COMPACT_STATIC_SYNC, true);
         filteredTag.put(DATA_KEY, filteredLogisticsData);
         return filteredTag;
     }
@@ -543,11 +543,11 @@ public class PipeBlockEntity extends BaseBlockEntity
 
         long readStart = System.nanoTime();
 
-        // Load traveling items only when this tag carries an authoritative cargo snapshot.
-        // Compact static sync deliberately omits ItemsInTransit; applying that metadata update
-        // must not erase cargo maintained by the separate compact transit channel. Persistence
-        // loads normally deserialize into a fresh block entity, so an absent key still means empty there.
-        if (pipeData.contains("ItemsInTransit")) {
+        // Compact static sync deliberately omits ItemsInTransit and is explicitly marked as such.
+        // Unmarked authoritative persistence data keeps the legacy semantics: an absent key means
+        // empty cargo, so loading old empty-save data into an existing block entity must clear it.
+        boolean compactStaticSync = NbtCompat.getBoolean(pipeData, COMPACT_STATIC_SYNC, false);
+        if (!compactStaticSync || pipeData.contains("ItemsInTransit")) {
             travelingItems.clear();
             NbtCompat.ifHasList(pipeData, "ItemsInTransit", itemsList -> {
                 RegistryOps<Tag> ops = registries.createSerializationContext(NbtOps.INSTANCE);
