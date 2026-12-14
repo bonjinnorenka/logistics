@@ -63,6 +63,8 @@ public class PipeBlockEntity extends BaseBlockEntity
         implements PipeConnection, AcceptsLowTierEnergy, DirectEnergyReceiver, HasItemStorage, HasEnergyStorage, IPipeAccess {
     public static final int VIRTUAL_CAPACITY = 5 * 64;
     private final List<TravelingItem> travelingItems = new ArrayList<>();
+    /** Incrementally maintained sum of in-transit stack sizes; recalculated after persistent state loads. */
+    private int totalTravelingItemCount;
     private final CompoundTag moduleState = new CompoundTag();
 
     // Tracks changes in connected sides so modules can react deterministically.
@@ -431,6 +433,7 @@ public class PipeBlockEntity extends BaseBlockEntity
 
         // Load traveling items
         travelingItems.clear();
+        totalTravelingItemCount = 0;
         NbtCompat.ifHasList(pipeData, "ItemsInTransit", itemsList -> {
             RegistryOps<Tag> ops = registries.createSerializationContext(NbtOps.INSTANCE);
             for (int i = 0; i < itemsList.size(); i++) {
@@ -442,6 +445,7 @@ public class PipeBlockEntity extends BaseBlockEntity
             }
         });
 
+        recalculateTravelingItemCount();
         inTransitRestoreEpoch = NbtCompat.getLong(pipeData, "InTransitRestoreEpoch", 0);
         nextInTransitOrderRestoreAttempt = 0;
 
@@ -839,6 +843,7 @@ public class PipeBlockEntity extends BaseBlockEntity
             newItem.setInsertedAtGameTime(level.getGameTime());
         }
         travelingItems.add(newItem);
+        totalTravelingItemCount += newItem.getStack().getCount();
         // Note: Per-item sync matches pre-refactoring behavior. Could potentially be
         // batched at tick boundaries for high-throughput pipes, but unchanged for now.
         markDirtyAndSync();
@@ -865,6 +870,7 @@ public class PipeBlockEntity extends BaseBlockEntity
         if (source.isProviderReturnDelivery()) newItem.markProviderReturnDelivery();
         newItem.copyPersistedCargoFrom(source);
         travelingItems.add(newItem);
+        totalTravelingItemCount += newItem.getStack().getCount();
         markDirtyAndSync();
     }
 
@@ -918,15 +924,29 @@ public class PipeBlockEntity extends BaseBlockEntity
     }
 
     private int getRemainingCapacity() {
-        return VIRTUAL_CAPACITY - getTotalItemCount();
+        return VIRTUAL_CAPACITY - totalTravelingItemCount;
     }
 
-    private int getTotalItemCount() {
+    /** Account for direct list removals performed by the runtime after batching item movement decisions. */
+    public void noteTravelingItemsRemoved(List<TravelingItem> removed) {
+        for (TravelingItem item : removed) {
+            totalTravelingItemCount -= item.getStack().getCount();
+        }
+    }
+
+    /** Account for direct list additions performed by the runtime for split cargo. */
+    public void noteTravelingItemsAdded(List<TravelingItem> added) {
+        for (TravelingItem item : added) {
+            totalTravelingItemCount += item.getStack().getCount();
+        }
+    }
+
+    private void recalculateTravelingItemCount() {
         int total = 0;
         for (TravelingItem item : travelingItems) {
             total += item.getStack().getCount();
         }
-        return total;
+        totalTravelingItemCount = total;
     }
 
     // --- Energy Storage Access ---

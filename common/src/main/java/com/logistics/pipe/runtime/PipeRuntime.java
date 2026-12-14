@@ -412,16 +412,23 @@ public final class PipeRuntime {
         List<TravelingItem> items = ctx.blockEntity().getTravelingItems();
 
         if (ctx.isClient()) {
+            ctx.blockEntity().noteTravelingItemsRemoved(itemState.toRemove);
+            ctx.blockEntity().noteTravelingItemsRemoved(itemState.toDiscard);
+            ctx.blockEntity().noteTravelingItemsRemoved(itemState.toReplace);
             items.removeAll(itemState.toRemove);
             items.removeAll(itemState.toDiscard);
             items.removeAll(itemState.toReplace);
             items.addAll(itemState.toAdd);
         } else {
+            ctx.blockEntity().noteTravelingItemsRemoved(itemState.toRoute);
+            ctx.blockEntity().noteTravelingItemsRemoved(itemState.toDiscard);
+            ctx.blockEntity().noteTravelingItemsRemoved(itemState.toReplace);
             items.removeAll(itemState.toRoute);
             items.removeAll(itemState.toDiscard);
             items.removeAll(itemState.toReplace);
             items.addAll(itemState.toAdd);
         }
+        ctx.blockEntity().noteTravelingItemsAdded(itemState.toAdd);
     }
 
     private static void syncIfNeeded(TickContext ctx, ItemTickState itemState) {
