@@ -438,19 +438,12 @@ public final class PipeRuntime {
         List<TravelingItem> items = ctx.blockEntity().getTravelingItems();
 
         if (ctx.isClient()) {
-            ctx.blockEntity().noteTravelingItemsRemoved(itemState.toRemove);
-            ctx.blockEntity().noteTravelingItemsRemoved(itemState.toDiscard);
-            ctx.blockEntity().noteTravelingItemsRemoved(itemState.toReplace);
             removeTickedItems(items, itemState.toRemove, itemState.toDiscard, itemState.toReplace);
             items.addAll(itemState.toAdd);
         } else {
-            ctx.blockEntity().noteTravelingItemsRemoved(itemState.toRoute);
-            ctx.blockEntity().noteTravelingItemsRemoved(itemState.toDiscard);
-            ctx.blockEntity().noteTravelingItemsRemoved(itemState.toReplace);
             removeTickedItems(items, itemState.toRoute, itemState.toDiscard, itemState.toReplace);
             items.addAll(itemState.toAdd);
         }
-        ctx.blockEntity().noteTravelingItemsAdded(itemState.toAdd);
     }
 
     private static void syncIfNeeded(TickContext ctx, ItemTickState itemState) {
@@ -547,7 +540,7 @@ public final class PipeRuntime {
             PipeItemStorage pipeStorage = targetPipe.getItemStorage(direction.getOpposite());
             long inserted = pipeStorage == null ? 0 : pipeStorage.insertTravelingItem(item);
             if (unacceptedCount(item, inserted) > 0) {
-                item.getStack().shrink((int) inserted);
+                item.shrinkStack((int) inserted);
                 if (!ingressAccepted) {
                     // Directional pipes never accept cargo back through their output. Routing normally
                     // filters those arms beforehand; forced or stale in-flight cargo must not retry forever.
@@ -568,7 +561,7 @@ public final class PipeRuntime {
                 long handled = networkSink.insertNetworkSinkTraveling(pos, item);
                 if (handled >= 0) {
                     if (handled < item.getStack().getCount()) {
-                        item.getStack().shrink((int) handled);
+                        item.shrinkStack((int) handled);
                         notifyDropAndDrop(world, pos, item);
                     }
                     return;
@@ -613,7 +606,7 @@ public final class PipeRuntime {
                     }
                     // Shrink first: from here on the item *is* the remainder, so every count the
                     // re-home or the drop reports is the part the inventory refused.
-                    item.getStack().shrink((int) inserted);
+                    item.shrinkStack((int) inserted);
                     if (!rehomeRemainder(ctx, item, network)) {
                         notifyDeliveryFailed(world, pos, item, failed);
                         PipeBlockEntity.dropItem(world, pos, item);

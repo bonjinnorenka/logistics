@@ -21,6 +21,7 @@ import com.logistics.core.lib.storage.IItemKey;
 import com.logistics.pipe.block.entity.PipeBlockEntity;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.item.ItemStack;
@@ -34,6 +35,8 @@ import org.jetbrains.annotations.Nullable;
  * support runtime-installed modules.
  */
 public class ItemPipe extends Pipe {
+    private static final ConcurrentHashMap<Class<?>, Boolean> CAN_ACCEPT_OVERRIDE_CACHE = new ConcurrentHashMap<>();
+
     private boolean staticFiltersPipeIngressComputed;
     private boolean staticFiltersPipeIngress;
     private boolean staticTickingModulesComputed;
@@ -221,11 +224,27 @@ public class ItemPipe extends Pipe {
 
     private static boolean scansPipeIngress(List<Module> modules) {
         for (int i = 0, size = modules.size(); i < size; i++) {
-            if (modules.get(i).filtersPipeIngress()) {
+            Module module = modules.get(i);
+            if (module.filtersPipeIngress() || overridesCanAcceptFrom(module)) {
                 return true;
             }
         }
         return false;
+    }
+
+    /**
+     * Fail closed when a module overrides the ingress predicate but forgets to advertise it. This keeps
+     * the saturated-network fast path from diverging when a future module adds directional rejection.
+     */
+    private static boolean overridesCanAcceptFrom(Module module) {
+        return CAN_ACCEPT_OVERRIDE_CACHE.computeIfAbsent(module.getClass(), type -> {
+            try {
+                return type.getMethod("canAcceptFrom", PipeContext.class, Direction.class, ItemStack.class)
+                        .getDeclaringClass() != Module.class;
+            } catch (NoSuchMethodException e) {
+                return true;
+            }
+        });
     }
 
     public boolean canAcceptFrom(PipeContext ctx, Direction from, ItemStack stack) {

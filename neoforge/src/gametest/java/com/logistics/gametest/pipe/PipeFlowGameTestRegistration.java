@@ -234,4 +234,22 @@ public final class PipeFlowGameTestRegistration {
         PipeFlowGameTestBody.testDeadEndPipeCargoReversesOut(context);
     }
 
+    /** Direct list mutations keep the cached aggregate exact. */
+    @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 20)
+    public static void travelingItemCountTracksDirectListMutations(GameTestHelper context) {
+        PipeFlowGameTestBody.travelingItemCountTracksDirectListMutations(context);
+    }
+
+    /** NBT loading recalculates the cached aggregate. */
+    @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 20)
+    public static void travelingItemCountRecalculatesAfterNbtLoad(GameTestHelper context) {
+        PipeFlowGameTestBody.travelingItemCountRecalculatesAfterNbtLoad(context);
+    }
+
+    /** Partial handoff backpressure keeps source and target aggregates exact. */
+    @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 30)
+    public static void travelingItemCountSurvivesPartialHandoffBackpressure(GameTestHelper context) {
+        PipeFlowGameTestBody.travelingItemCountSurvivesPartialHandoffBackpressure(context);
+    }
+
 }

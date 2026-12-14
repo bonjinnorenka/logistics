@@ -8,6 +8,7 @@ import net.minecraft.world.item.ItemStack;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.UUID;
+import java.util.function.IntConsumer;
 
 /**
  * Represents an item traveling through the pipe network.
@@ -113,6 +114,8 @@ public class TravelingItem {
     private boolean providerReturnDelivery;
     /** Transient evidence that this packet came out of storage during this boot and still needs reconciliation. */
     private transient boolean persistedCargo;
+    /** Owning pipe aggregate observer; transient because cargo belongs to at most one pipe list. */
+    @Nullable private transient IntConsumer countObserver;
 
     public TravelingItem(ItemStack stack, Direction direction, float speed) {
         this.stack = stack.copy();
@@ -200,6 +203,31 @@ public class TravelingItem {
      */
     public ItemStack getStack() {
         return stack;
+    }
+
+    /** Shrink this cargo through the owning pipe's count-observing mutation path. */
+    public void shrinkStack(int amount) {
+        int before = stack.getCount();
+        stack.shrink(amount);
+        notifyStackCountChanged(stack.getCount() - before);
+    }
+
+    /** Replace this cargo count through the owning pipe's count-observing mutation path. */
+    public void setStackCount(int count) {
+        int before = stack.getCount();
+        stack.setCount(count);
+        notifyStackCountChanged(stack.getCount() - before);
+    }
+
+    private void notifyStackCountChanged(int delta) {
+        if (delta != 0 && countObserver != null) {
+            countObserver.accept(delta);
+        }
+    }
+
+    /** Internal ownership hook used by pipe cargo lists to keep their cached aggregate exact. */
+    public void setCountObserver(@Nullable IntConsumer countObserver) {
+        this.countObserver = countObserver;
     }
 
     /**

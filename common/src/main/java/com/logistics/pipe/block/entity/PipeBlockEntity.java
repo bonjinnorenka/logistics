@@ -30,6 +30,7 @@ import com.logistics.pipe.network.PipeNetwork;
 import com.logistics.pipe.runtime.PipeRuntime;
 import com.logistics.pipe.render.PipeStaticVisualState;
 import com.logistics.core.lib.pipe.TravelingItem;
+import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -62,8 +63,8 @@ import org.jetbrains.annotations.Nullable;
 public class PipeBlockEntity extends BaseBlockEntity
         implements PipeConnection, AcceptsLowTierEnergy, DirectEnergyReceiver, HasItemStorage, HasEnergyStorage, IPipeAccess {
     public static final int VIRTUAL_CAPACITY = 5 * 64;
-    private final List<TravelingItem> travelingItems = new ArrayList<>();
-    /** Incrementally maintained sum of in-transit stack sizes; recalculated after persistent state loads. */
+    private final List<TravelingItem> travelingItems = new TravelAccountingList();
+    /** Sum of in-transit stack sizes, maintained by every structural mutation of {@link #travelingItems}. */
     private int totalTravelingItemCount;
     private final CompoundTag moduleState = new CompoundTag();
 
@@ -870,7 +871,6 @@ public class PipeBlockEntity extends BaseBlockEntity
             newItem.setInsertedAtGameTime(level.getGameTime());
         }
         travelingItems.add(newItem);
-        totalTravelingItemCount += newItem.getStack().getCount();
         // Note: Per-item sync matches pre-refactoring behavior. Could potentially be
         // batched at tick boundaries for high-throughput pipes, but unchanged for now.
         markDirtyAndSync();
@@ -897,7 +897,6 @@ public class PipeBlockEntity extends BaseBlockEntity
         if (source.isProviderReturnDelivery()) newItem.markProviderReturnDelivery();
         newItem.copyPersistedCargoFrom(source);
         travelingItems.add(newItem);
-        totalTravelingItemCount += newItem.getStack().getCount();
         markDirtyAndSync();
     }
 
@@ -957,17 +956,71 @@ public class PipeBlockEntity extends BaseBlockEntity
         return VIRTUAL_CAPACITY - totalTravelingItemCount;
     }
 
-    /** Account for direct list removals performed by the runtime after batching item movement decisions. */
-    public void noteTravelingItemsRemoved(List<TravelingItem> removed) {
-        for (TravelingItem item : removed) {
-            totalTravelingItemCount -= item.getStack().getCount();
-        }
+    /** Current cached aggregate count of all cargo stacks in this pipe. */
+    public int totalTravelingItemCount() {
+        return totalTravelingItemCount;
     }
 
-    /** Account for direct list additions performed by the runtime for split cargo. */
-    public void noteTravelingItemsAdded(List<TravelingItem> added) {
-        for (TravelingItem item : added) {
-            totalTravelingItemCount += item.getStack().getCount();
+    /**
+     * Routes every structural list mutation through the aggregate counter and observes supported
+     * count mutations on owned cargo. The runtime batches movement decisions and the compact client
+     * sync applies replacements directly, so counting only at pipe insertion call sites is insufficient.
+     */
+    private final class TravelAccountingList extends AbstractList<TravelingItem> {
+        private final ArrayList<TravelingItem> backing = new ArrayList<>();
+
+        private void observe(TravelingItem item) {
+            item.setCountObserver(delta -> totalTravelingItemCount += delta);
+        }
+
+        private void unobserve(TravelingItem item) {
+            item.setCountObserver(null);
+        }
+
+        @Override
+        public TravelingItem get(int index) {
+            return backing.get(index);
+        }
+
+        @Override
+        public int size() {
+            return backing.size();
+        }
+
+        @Override
+        public TravelingItem set(int index, TravelingItem element) {
+            TravelingItem previous = backing.set(index, element);
+            if (previous == element) {
+                return previous;
+            }
+            unobserve(previous);
+            observe(element);
+            totalTravelingItemCount += element.getStack().getCount() - previous.getStack().getCount();
+            return previous;
+        }
+
+        @Override
+        public void add(int index, TravelingItem element) {
+            backing.add(index, element);
+            observe(element);
+            totalTravelingItemCount += element.getStack().getCount();
+        }
+
+        @Override
+        public TravelingItem remove(int index) {
+            TravelingItem removed = backing.remove(index);
+            unobserve(removed);
+            totalTravelingItemCount -= removed.getStack().getCount();
+            return removed;
+        }
+
+        @Override
+        public void clear() {
+            for (TravelingItem item : backing) {
+                unobserve(item);
+            }
+            backing.clear();
+            totalTravelingItemCount = 0;
         }
     }
 

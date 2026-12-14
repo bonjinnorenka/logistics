@@ -1387,4 +1387,82 @@ public class PipeFlowGameTestBody {
         }
     }
 
+    /** Direct structural mutations of the exposed render list must keep the cached item count exact. */
+    public static void travelingItemCountTracksDirectListMutations(GameTestHelper context) {
+        BlockPos pos = new BlockPos(0, 1, 0);
+        context.setBlock(pos, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        PipeBlockEntity pipe = (PipeBlockEntity) context.getBlockEntity(pos);
+
+        pipe.forceAddItem(new TravelingItem(new ItemStack(Items.DIAMOND, 64), Direction.EAST, 0.16F), Direction.WEST);
+        context.assertTrue(pipe.totalTravelingItemCount() == 64, "initial insertion count mismatch");
+
+        pipe.getTravelingItems().add(new TravelingItem(new ItemStack(Items.EMERALD, 32), Direction.EAST, 0.16F));
+        context.assertTrue(pipe.totalTravelingItemCount() == 96, "direct add count mismatch");
+
+        pipe.getTravelingItems().getFirst().shrinkStack(14);
+        context.assertTrue(pipe.totalTravelingItemCount() == 82, "cargo stack shrink count mismatch");
+
+        pipe.getTravelingItems().set(0, new TravelingItem(new ItemStack(Items.DIAMOND, 10), Direction.EAST, 0.16F));
+        context.assertTrue(pipe.totalTravelingItemCount() == 42, "direct replacement count mismatch");
+
+        TravelingItem removed = pipe.getTravelingItems().remove(1);
+        context.assertTrue(pipe.totalTravelingItemCount() == 10, "direct removal count mismatch");
+        removed.shrinkStack(8);
+        context.assertTrue(pipe.totalTravelingItemCount() == 10,
+                "removed cargo must no longer mutate the pipe aggregate");
+
+        pipe.getTravelingItems().clear();
+        context.assertTrue(pipe.totalTravelingItemCount() == 0, "direct clear count mismatch");
+        context.succeed();
+    }
+
+    /** NBT loading recalculates the cached aggregate from the authoritative parcel list. */
+    public static void travelingItemCountRecalculatesAfterNbtLoad(GameTestHelper context) {
+        BlockPos pos = new BlockPos(0, 1, 0);
+        context.setBlock(pos, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        PipeBlockEntity pipe = (PipeBlockEntity) context.getBlockEntity(pos);
+        pipe.getTravelingItems().add(new TravelingItem(new ItemStack(Items.DIAMOND, 16), Direction.EAST, 0.16F));
+        pipe.getTravelingItems().add(new TravelingItem(new ItemStack(Items.EMERALD, 32), Direction.EAST, 0.16F));
+
+        CompoundTag saved = pipe.saveWithFullMetadata(context.getLevel().registryAccess());
+        pipe.getTravelingItems().clear();
+        pipe.loadCustomOnly(saved, context.getLevel().registryAccess());
+
+        context.assertTrue(pipe.totalTravelingItemCount() == 48, "NBT load aggregate mismatch");
+        context.assertTrue(pipe.getTravelingItems().size() == 2, "NBT load cargo count mismatch");
+        context.succeed();
+    }
+
+    /** Partial pipe-to-pipe handoff and congestion reinsertion must keep both cached aggregates exact. */
+    public static void travelingItemCountSurvivesPartialHandoffBackpressure(GameTestHelper context) {
+        BlockPos sourcePos = new BlockPos(0, 1, 0);
+        BlockPos targetPos = new BlockPos(1, 1, 0);
+        context.setBlock(sourcePos, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        context.setBlock(targetPos, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        PipeBlockEntity source = (PipeBlockEntity) context.getBlockEntity(sourcePos);
+        PipeBlockEntity target = (PipeBlockEntity) context.getBlockEntity(targetPos);
+
+        for (int i = 0; i < 19; i++) {
+            target.getTravelingItems().add(new TravelingItem(new ItemStack(Items.COBBLESTONE, 16), Direction.EAST, 0.16F));
+        }
+        context.assertTrue(target.totalTravelingItemCount() == 304, "target preload mismatch");
+        source.forceAddItem(new TravelingItem(new ItemStack(Items.DIAMOND, 64), Direction.EAST, 0.16F), Direction.WEST);
+
+        context.runAfterDelay(12, () -> {
+            context.assertTrue(target.totalTravelingItemCount() == 320,
+                    "target should accept only its remaining 16 items, got " + target.totalTravelingItemCount());
+            context.assertTrue(source.totalTravelingItemCount() == 48,
+                    "source should retain the congested remainder, got " + source.totalTravelingItemCount());
+            assertAggregateMatchesList(context, source);
+            assertAggregateMatchesList(context, target);
+            context.succeed();
+        });
+    }
+
+    private static void assertAggregateMatchesList(GameTestHelper context, PipeBlockEntity pipe) {
+        int actual = pipe.getTravelingItems().stream().mapToInt(item -> item.getStack().getCount()).sum();
+        context.assertTrue(pipe.totalTravelingItemCount() == actual,
+                "cached aggregate " + pipe.totalTravelingItemCount() + " != actual cargo count " + actual);
+    }
+
 }
