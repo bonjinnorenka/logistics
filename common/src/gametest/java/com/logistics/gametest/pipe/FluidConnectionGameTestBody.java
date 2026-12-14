@@ -83,12 +83,12 @@ public class FluidConnectionGameTestBody {
         SimpleFluidKey water = SimpleFluidKey.of(Fluids.WATER);
 
         context.runAfterDelay(5, () -> {
-            target.acceptFluid(water, 4_800, Direction.WEST);
-            source.acceptFluid(water, 1_000, Direction.WEST);
+            target.acceptFluid(water, 480, Direction.WEST);
+            source.acceptFluid(water, 200, Direction.WEST);
             context.runAfterDelay(30, () -> {
                 long total = source.totalMillibuckets() + target.totalMillibuckets();
-                context.assertTrue(total == 5_800, "fluid conservation mismatch: " + total);
-                context.assertTrue(target.totalMillibuckets() > 4_800,
+                context.assertTrue(total == 680, "fluid conservation mismatch: " + total);
+                context.assertTrue(target.totalMillibuckets() > 480,
                         "congested target should receive a partial transfer");
                 assertFluidAggregateMatchesParcels(context, source);
                 assertFluidAggregateMatchesParcels(context, target);
