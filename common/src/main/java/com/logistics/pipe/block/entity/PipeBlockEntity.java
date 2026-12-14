@@ -63,7 +63,7 @@ import org.jetbrains.annotations.Nullable;
 public class PipeBlockEntity extends BaseBlockEntity
         implements PipeConnection, AcceptsLowTierEnergy, DirectEnergyReceiver, HasItemStorage, HasEnergyStorage, IPipeAccess {
     public static final int VIRTUAL_CAPACITY = 5 * 64;
-    private final List<TravelingItem> travelingItems = new TravelAccountingList();
+    private final TravelAccountingList travelingItems = new TravelAccountingList();
     /** Sum of in-transit stack sizes, maintained by every structural mutation of {@link #travelingItems}. */
     private int totalTravelingItemCount;
     private final CompoundTag moduleState = new CompoundTag();
@@ -962,6 +962,17 @@ public class PipeBlockEntity extends BaseBlockEntity
     }
 
     /**
+     * Compaction used by the tick runtime. Moving surviving cargo inside the backing array must not
+     * transfer or reset its ownership observer; only cargo actually removed this tick is unobserved.
+     */
+    public void removeTickedTravelingItems(
+            List<TravelingItem> first,
+            List<TravelingItem> second,
+            List<TravelingItem> third) {
+        travelingItems.removeTicked(first, second, third);
+    }
+
+    /**
      * Routes every structural list mutation through the aggregate counter and observes supported
      * count mutations on owned cargo. The runtime batches movement decisions and the compact client
      * sync applies replacements directly, so counting only at pipe insertion call sites is insufficient.
@@ -1021,6 +1032,42 @@ public class PipeBlockEntity extends BaseBlockEntity
             }
             backing.clear();
             totalTravelingItemCount = 0;
+        }
+
+        private void removeTicked(
+                List<TravelingItem> first,
+                List<TravelingItem> second,
+                List<TravelingItem> third) {
+            int firstIndex = 0;
+            int secondIndex = 0;
+            int thirdIndex = 0;
+            int write = 0;
+            for (int read = 0, size = backing.size(); read < size; read++) {
+                TravelingItem item = backing.get(read);
+                boolean remove = false;
+                if (firstIndex < first.size() && first.get(firstIndex) == item) {
+                    firstIndex++;
+                    remove = true;
+                } else if (secondIndex < second.size() && second.get(secondIndex) == item) {
+                    secondIndex++;
+                    remove = true;
+                } else if (thirdIndex < third.size() && third.get(thirdIndex) == item) {
+                    thirdIndex++;
+                    remove = true;
+                }
+                if (remove) {
+                    unobserve(item);
+                    totalTravelingItemCount -= item.getStack().getCount();
+                } else {
+                    if (write != read) {
+                        backing.set(write, item);
+                    }
+                    write++;
+                }
+            }
+            for (int i = backing.size() - 1; i >= write; i--) {
+                backing.remove(i);
+            }
         }
     }
 

@@ -438,12 +438,11 @@ public final class PipeRuntime {
         List<TravelingItem> items = ctx.blockEntity().getTravelingItems();
 
         if (ctx.isClient()) {
-            removeTickedItems(items, itemState.toRemove, itemState.toDiscard, itemState.toReplace);
-            items.addAll(itemState.toAdd);
+            ctx.blockEntity().removeTickedTravelingItems(itemState.toRemove, itemState.toDiscard, itemState.toReplace);
         } else {
-            removeTickedItems(items, itemState.toRoute, itemState.toDiscard, itemState.toReplace);
-            items.addAll(itemState.toAdd);
+            ctx.blockEntity().removeTickedTravelingItems(itemState.toRoute, itemState.toDiscard, itemState.toReplace);
         }
+        items.addAll(itemState.toAdd);
     }
 
     private static void syncIfNeeded(TickContext ctx, ItemTickState itemState) {
@@ -471,44 +470,6 @@ public final class PipeRuntime {
 
         ctx.blockEntity().setChanged();
         ctx.world().sendBlockUpdated(ctx.pos(), ctx.state(), ctx.state(), 3);
-    }
-
-    /**
-     * Remove items marked during this tick in one pass. ItemTickState is private to this runtime and
-     * appends structural marks in traveling-list order, so cursor matches are constant-time.
-     */
-    private static void removeTickedItems(
-            List<TravelingItem> items,
-            List<TravelingItem> first,
-            List<TravelingItem> second,
-            List<TravelingItem> third) {
-        int firstIndex = 0;
-        int secondIndex = 0;
-        int thirdIndex = 0;
-        int write = 0;
-        for (int read = 0, size = items.size(); read < size; read++) {
-            TravelingItem item = items.get(read);
-            boolean remove = false;
-            if (firstIndex < first.size() && first.get(firstIndex) == item) {
-                firstIndex++;
-                remove = true;
-            } else if (secondIndex < second.size() && second.get(secondIndex) == item) {
-                secondIndex++;
-                remove = true;
-            } else if (thirdIndex < third.size() && third.get(thirdIndex) == item) {
-                thirdIndex++;
-                remove = true;
-            }
-            if (!remove) {
-                if (write != read) {
-                    items.set(write, item);
-                }
-                write++;
-            }
-        }
-        for (int i = items.size() - 1; i >= write; i--) {
-            items.remove(i);
-        }
     }
 
     /**

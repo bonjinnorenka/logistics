@@ -252,4 +252,10 @@ public final class PipeFlowGameTestRegistration {
         PipeFlowGameTestBody.travelingItemCountSurvivesPartialHandoffBackpressure(context);
     }
 
+    /** Tick compaction must preserve the surviving cargo observer. */
+    @GameTest(template = "empty", batch = "pipeflow", timeoutTicks = 20)
+    public static void travelingItemCountSurvivesTickCompaction(GameTestHelper context) {
+        PipeFlowGameTestBody.travelingItemCountSurvivesTickCompaction(context);
+    }
+
 }

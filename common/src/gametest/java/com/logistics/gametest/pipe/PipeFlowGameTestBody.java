@@ -7,6 +7,7 @@ import com.logistics.core.lib.pipe.TravelingItem;
 import com.logistics.pipe.block.PipeBlock;
 import com.logistics.pipe.block.entity.PipeBlockEntity;
 import com.logistics.pipe.modules.MergerModule;
+import com.logistics.pipe.runtime.PipeRuntime;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
@@ -1471,6 +1472,40 @@ public class PipeFlowGameTestBody {
                 "same-tick partial handoff accepted count should persist exactly once");
         assertAggregateMatchesList(context, source);
         assertAggregateMatchesList(context, target);
+        context.succeed();
+    }
+
+    /** Compaction must preserve the surviving cargo's count observer while unobserving removed cargo. */
+    public static void travelingItemCountSurvivesTickCompaction(GameTestHelper context) {
+        BlockPos pos = new BlockPos(0, 1, 0);
+        context.setBlock(pos, LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE);
+        PipeBlockEntity pipe = (PipeBlockEntity) context.getBlockEntity(pos);
+
+        TravelingItem removed = new TravelingItem(new ItemStack(Items.DIAMOND, 20), Direction.EAST, 0.16F);
+        removed.setProgress(0.95F);
+        TravelingItem surviving = new TravelingItem(new ItemStack(Items.EMERALD, 30), Direction.EAST, 0.16F);
+        pipe.getTravelingItems().add(removed);
+        pipe.getTravelingItems().add(surviving);
+        context.assertTrue(pipe.totalTravelingItemCount() == 50, "test preload aggregate mismatch");
+
+        PipeRuntime.tick(context.getLevel(), pipe.getBlockPos(), pipe.getBlockState(), pipe);
+
+        context.assertTrue(pipe.getTravelingItems().contains(surviving),
+                "tick compaction should retain the surviving cargo object");
+        context.assertTrue(pipe.totalTravelingItemCount() == 30,
+                "compaction should remove only the completed cargo count, got " + pipe.totalTravelingItemCount());
+
+        surviving.shrinkStack(7);
+        context.assertTrue(pipe.totalTravelingItemCount() == 23,
+                "surviving cargo shrink should update the aggregate after compaction");
+        surviving.setStackCount(40);
+        context.assertTrue(pipe.totalTravelingItemCount() == 40,
+                "surviving cargo count replacement should update the aggregate after compaction");
+
+        removed.setStackCount(5);
+        context.assertTrue(pipe.totalTravelingItemCount() == 40,
+                "removed cargo must stay unobserved after compaction");
+        assertAggregateMatchesList(context, pipe);
         context.succeed();
     }
 
