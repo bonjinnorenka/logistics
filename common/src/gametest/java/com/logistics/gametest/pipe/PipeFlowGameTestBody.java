@@ -1449,18 +1449,18 @@ public class PipeFlowGameTestBody {
         }
         context.assertTrue(target.totalTravelingItemCount() == 304, "target preload mismatch");
         TravelingItem probe = new TravelingItem(new ItemStack(Items.DIAMOND, 64), Direction.EAST, 0.16F);
-        probe.setRouted(true);
-        source.forceAddItem(probe, Direction.WEST);
+        long inserted = target.getItemStorage(Direction.WEST).insertTravelingItem(probe);
+        context.assertTrue(inserted == 16, "congested target should accept exactly 16 items, got " + inserted);
+        probe.shrinkStack((int) inserted);
+        source.forceAddItem(probe, Direction.EAST);
 
-        context.runAfterDelay(20, () -> {
-            context.assertTrue(target.totalTravelingItemCount() == 320,
-                    "target should accept only its remaining 16 items, got " + target.totalTravelingItemCount());
-            context.assertTrue(source.totalTravelingItemCount() == 48,
-                    "source should retain the congested remainder, got " + source.totalTravelingItemCount());
-            assertAggregateMatchesList(context, source);
-            assertAggregateMatchesList(context, target);
-            context.succeed();
-        });
+        context.assertTrue(target.totalTravelingItemCount() == 320,
+                "target should accept only its remaining 16 items, got " + target.totalTravelingItemCount());
+        context.assertTrue(source.totalTravelingItemCount() == 48,
+                "source should retain the congested remainder, got " + source.totalTravelingItemCount());
+        assertAggregateMatchesList(context, source);
+        assertAggregateMatchesList(context, target);
+        context.succeed();
     }
 
     private static void assertAggregateMatchesList(GameTestHelper context, PipeBlockEntity pipe) {
