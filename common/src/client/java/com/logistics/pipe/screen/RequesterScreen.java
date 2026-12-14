@@ -28,9 +28,11 @@ import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.renderer.Rect2i;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -57,10 +59,12 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
             String amount,
             List<RequesterClientData.CartLine> cart) {}
 
+    private record BrowseStateKey(ResourceKey<Level> dimension, BlockPos pipePos) {}
+
     private static final int BROWSE_STATE_LIMIT = 32;
-    private static final Map<BlockPos, BrowseState> BROWSE_STATES = new LinkedHashMap<>() {
+    private static final Map<BrowseStateKey, BrowseState> BROWSE_STATES = new LinkedHashMap<>() {
         @Override
-        protected boolean removeEldestEntry(Map.Entry<BlockPos, BrowseState> eldest) {
+        protected boolean removeEldestEntry(Map.Entry<BrowseStateKey, BrowseState> eldest) {
             return size() > BROWSE_STATE_LIMIT;
         }
     };
@@ -132,7 +136,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
     private void restoreBrowseState() {
         if (browseStateRestored) return;
         browseStateRestored = true;
-        BrowseState state = BROWSE_STATES.get(getMenu().getPipePos());
+        BrowseState state = BROWSE_STATES.get(browseStateKey());
         if (state == null) return;
         filter = state.filter();
         sort = state.sort();
@@ -152,9 +156,18 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
 
     private void rememberBrowseState() {
         String amount = amountBox == null ? initialAmount : amountBox.getValue();
-        BROWSE_STATES.put(getMenu().getPipePos(), new BrowseState(
+        BROWSE_STATES.put(browseStateKey(), new BrowseState(
                 filter, sort, ascending, selected, selectedStack.copy(), selectedUnavailable,
                 scrollRow, rowScroll, popupOpen, amount, copyCart(cart)));
+    }
+
+    private BrowseStateKey browseStateKey() {
+        ResourceKey<Level> dimension = minecraft != null && minecraft.level != null ? minecraft.level.dimension() : null;
+        return new BrowseStateKey(dimension, getMenu().getPipePos());
+    }
+
+    public static void clearBrowseStates() {
+        BROWSE_STATES.clear();
     }
 
     private static List<RequesterClientData.CartLine> copyCart(List<RequesterClientData.CartLine> source) {

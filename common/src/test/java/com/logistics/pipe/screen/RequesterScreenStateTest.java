@@ -423,6 +423,42 @@ class RequesterScreenStateTest extends MinecraftTestEnvironment {
     }
 
     @Test
+    @DisplayName("browse state is scoped by pipe position and cleared on logout")
+    void browseStateDoesNotLeakAcrossRequestersOrWorldSessions() throws Exception {
+        Field statesField = RequesterScreen.class.getDeclaredField("BROWSE_STATES");
+        statesField.setAccessible(true);
+        java.util.Map<?, ?> states = (java.util.Map<?, ?>) statesField.get(null);
+        states.clear();
+        try {
+            RequesterScreen first = screen(93);
+            selectDiamond(first);
+            setField(first, "amountBox", amountBox("10"));
+            invoke(first, "rememberBrowseState()");
+
+            RequesterScreen differentPipe = screen(94);
+            differentPipe.handleInventorySync(new SyncRequesterInventoryPacket(
+                    differentPipe.getMenu().containerId, new BlockPos(8, -60, 8), 1, 0, 1, true,
+                    List.of(new SyncRequesterInventoryPacket.Entry(new ItemStack(Items.DIAMOND), 7, false)), List.of()));
+            assertThat(getField(differentPipe, "selected")).isNull();
+            assertThat(getField(differentPipe, "initialAmount")).isEqualTo("1");
+
+            RequesterScreen clearBeforeLogout = screen(95);
+            selectDiamond(clearBeforeLogout);
+            setField(clearBeforeLogout, "amountBox", amountBox("10"));
+            invoke(clearBeforeLogout, "rememberBrowseState()");
+            RequesterScreen.clearBrowseStates();
+            RequesterScreen afterLogout = screen(96);
+            afterLogout.handleInventorySync(new SyncRequesterInventoryPacket(
+                    afterLogout.getMenu().containerId, BlockPos.ZERO, 1, 0, 1, true,
+                    List.of(new SyncRequesterInventoryPacket.Entry(new ItemStack(Items.DIAMOND), 7, false)), List.of()));
+            assertThat(getField(afterLogout, "selected")).isNull();
+            assertThat(getField(afterLogout, "initialAmount")).isEqualTo("1");
+        } finally {
+            states.clear();
+        }
+    }
+
+    @Test
     @DisplayName("JEI item acceptance selects stocked items without ordering them")
     void jeiAcceptedStockedItemSelectsWithoutOrdering() throws Exception {
         RequesterScreen screen = screen(1);

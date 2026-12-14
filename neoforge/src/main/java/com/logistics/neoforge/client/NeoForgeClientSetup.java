@@ -133,6 +133,7 @@ public final class NeoForgeClientSetup {
         AutomationClientHooks.clearAll();
         PowerClientHooks.clearAll();
         ClientConfigSync.clear();
+        RequesterScreen.clearBrowseStates();
     }
 
     /**
