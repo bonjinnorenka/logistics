@@ -29,6 +29,10 @@ public record SimpleFluidKey(Fluid fluid, DataComponentPatch components) impleme
         return COMPONENTLESS.computeIfAbsent(fluid, key -> new SimpleFluidKey(key, DataComponentPatch.EMPTY));
     }
 
+    public static SimpleFluidKey of(Fluid fluid, DataComponentPatch components) {
+        return components == DataComponentPatch.EMPTY ? of(fluid) : new SimpleFluidKey(fluid, components);
+    }
+
     @Override
     public Fluid getFluid() {
         return fluid;
