@@ -3,11 +3,13 @@ package com.logistics.neoforge.benchmark;
 import com.logistics.LogisticsCore;
 import com.logistics.LogisticsMod;
 import com.logistics.LogisticsPipe;
+import com.logistics.core.lib.energy.IEnergyStorage;
 import com.logistics.core.lib.fluids.SimpleFluidKey;
 import com.logistics.core.lib.pipe.TravelingFluid;
 import com.logistics.core.lib.pipe.TravelingItem;
 import com.logistics.pipe.block.PipeBlock;
 import com.logistics.pipe.block.entity.FluidPipeBlockEntity;
+import com.logistics.pipe.block.entity.PowerJunctionBlockEntity;
 import com.logistics.pipe.block.entity.PipeBlockEntity;
 import java.lang.reflect.Field;
 import java.nio.file.Files;
@@ -41,10 +43,13 @@ public final class RenderBenchmarkTraffic {
     private static final int TRAFFIC_STOP_TICK = Integer.getInteger("logistics.renderBenchmarkTrafficStopTick", 0);
     private static final String SCALE = System.getProperty("logistics.renderBenchmarkScale", "");
     private static final String POWER_STRESS_MODE = System.getProperty("logistics.renderBenchmarkPowerStress", "");
+    private static final boolean POWER_STRESS_MARKING = Boolean.parseBoolean(
+            System.getProperty("logistics.renderBenchmarkPowerStressMarking", "true"));
     private static final int POWER_STRESS_INTERVAL = Math.max(1, Integer.getInteger("logistics.renderBenchmarkPowerStressInterval", 20));
     private static final int WRENCH_TOGGLE_INTERVAL = Math.max(0, Integer.getInteger("logistics.renderBenchmarkWrenchToggleInterval", 0));
     private static final Field PARCELS_FIELD = parcelsField();
     private static final String WORLD_MARKER_FILE = "logistics-render-benchmark-world.marker";
+    private static final BlockPos POWER_STRESS_JUNCTION_POS = new BlockPos(0, 102, -10);
 
     private static boolean warnedMissingMarker;
     private static int lastAppliedPowerState = -1;
@@ -78,6 +83,9 @@ public final class RenderBenchmarkTraffic {
         if (SCALE.equals("powerstress")) {
             for (int x = -49; x <= 50; x++) {
                 for (int z = -25; z < 25; z++) {
+                    if (x % 10 != 0) {
+                        continue;
+                    }
                     BlockEntity blockEntity = level.getBlockEntity(new BlockPos(x, 101, z));
                     if (blockEntity instanceof PipeBlockEntity pipe && pipe.getTravelingItems().isEmpty()) {
                         pipe.forceAddItem(
@@ -136,7 +144,7 @@ public final class RenderBenchmarkTraffic {
      * simulation uses. This is a render stress harness, not a power-network correctness test.
      */
     private static void applyPowerStress(ServerLevel level, int tick) {
-        if (POWER_STRESS_MODE.isEmpty() || tick < 20 || tick % POWER_STRESS_INTERVAL != 0) {
+        if (POWER_STRESS_MODE.isEmpty() || tick < 20) {
             return;
         }
         boolean powered = switch (POWER_STRESS_MODE) {
@@ -153,43 +161,44 @@ public final class RenderBenchmarkTraffic {
             return;
         }
 
-        int powerState = powered ? 1 : 0;
-        if (powerState == lastAppliedPowerState) {
-            return;
-        }
-        lastAppliedPowerState = powerState;
-        int powerChanges = 0;
+        int powerTransitions = 0;
         int markingChanges = 0;
-        int desiredMask = powered ? 0b111111 : 0;
-        for (int x = -49; x <= 50; x++) {
-            for (int z = -25; z < 0; z++) {
-                BlockPos pos = new BlockPos(x, 101, z);
-                if (level.getBlockEntity(pos) instanceof PipeBlockEntity pipe
-                        && pipe.getPoweredArmMask() != desiredMask) {
-                    pipe.setPoweredArmMask(desiredMask);
-                    pipe.setChanged();
-                    level.sendBlockUpdated(pos, pipe.getBlockState(), pipe.getBlockState(), Block.UPDATE_ALL);
-                    powerChanges++;
-                }
+        int powerState = powered ? 1 : 0;
+        if (level.getBlockEntity(POWER_STRESS_JUNCTION_POS) instanceof PowerJunctionBlockEntity junction) {
+            IEnergyStorage storage = junction.networkEnergyStorage();
+            if (powered) {
+                // Fill through the real insert path. The per-call cap is the junction's normal input
+                // limit, so repeat it; the total is still bounded by the junction capacity.
+                while (storage.insert(PowerJunctionBlockEntity.CAPACITY, false) > 0) {}
+            } else {
+                storage.extract(storage.getAmount(), false);
             }
-            for (int z = 0; z < 25; z++) {
-                BlockPos pos = new BlockPos(x, 101, z);
-                if (level.getBlockEntity(pos) instanceof PipeBlockEntity pipe) {
-                    CompoundTag markingState = pipe.getOrCreateModuleState("pipemarkingmodule");
-                    String color = powered ? "red" : "";
-                    if (!color.equals(markingState.getString("pipe_color"))) {
-                        markingState.putString("pipe_color", color);
-                        pipe.setChanged();
-                        level.sendBlockUpdated(pos, pipe.getBlockState(), pipe.getBlockState(), Block.UPDATE_ALL);
-                        markingChanges++;
+        }
+        if (powerState != lastAppliedPowerState) {
+            powerTransitions = 1;
+            lastAppliedPowerState = powerState;
+        }
+        if (POWER_STRESS_MARKING) {
+            for (int x = -49; x <= 50; x++) {
+                for (int z = 0; z < 25; z++) {
+                    BlockPos pos = new BlockPos(x, 101, z);
+                    if (level.getBlockEntity(pos) instanceof PipeBlockEntity pipe) {
+                        CompoundTag markingState = pipe.getOrCreateModuleState("pipemarkingmodule");
+                        String color = powered ? "red" : "";
+                        if (!color.equals(markingState.getString("pipe_color"))) {
+                            markingState.putString("pipe_color", color);
+                            pipe.setChanged();
+                            level.sendBlockUpdated(pos, pipe.getBlockState(), pipe.getBlockState(), Block.UPDATE_ALL);
+                            markingChanges++;
+                        }
                     }
                 }
             }
         }
-        if (powerChanges + markingChanges > 0) {
+        if (powerTransitions + markingChanges > 0) {
             LogisticsMod.LOGGER.info(
-                    "Render benchmark appearance stress tick {}: {} power-overlay changes, {} marking changes",
-                    tick, powerChanges, markingChanges);
+                    "Render benchmark appearance stress tick {}: {} power-energy transitions, {} marking changes",
+                    tick, powerTransitions, markingChanges);
         }
     }
 
@@ -301,6 +310,7 @@ public final class RenderBenchmarkTraffic {
                     LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE.defaultBlockState());
             fill(level, itemX0, itemX1, 101, 101, fluidZ0, fluidZ1,
                     LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE.defaultBlockState());
+            level.setBlock(POWER_STRESS_JUNCTION_POS, LogisticsPipe.BLOCK.POWER_JUNCTION.defaultBlockState(), Block.UPDATE_ALL);
         } else if (!scale.equals("empty")) {
             fill(level, itemX0, itemX1, 101, 101, itemZ0, itemZ1,
                     LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE.defaultBlockState());
@@ -313,8 +323,8 @@ public final class RenderBenchmarkTraffic {
 
     /** Small representative rows used for visual contract screenshots rather than throughput measurement. */
     private static void applyAppearanceLayout(ServerLevel level) {
-        fill(level, -8, 8, 99, 105, -8, 3, Blocks.AIR.defaultBlockState());
-        fill(level, -8, 8, 100, 100, -8, 3, Blocks.STONE.defaultBlockState());
+        fill(level, -55, 55, 99, 105, -55, 55, Blocks.AIR.defaultBlockState());
+        fill(level, -55, 55, 100, 100, -55, 55, Blocks.STONE.defaultBlockState());
         for (int x = -4; x <= 4; x++) {
             setPipe(level, x, -6, LogisticsPipe.BLOCK.BASIC_LOGISTICS_PIPE.defaultBlockState());
             setPipe(level, x, -5, LogisticsPipe.BLOCK.GOLD_TRANSPORT_PIPE.defaultBlockState()
@@ -325,11 +335,17 @@ public final class RenderBenchmarkTraffic {
             setPipe(level, x, -1, LogisticsPipe.BLOCK.ITEM_MERGER_PIPE.defaultBlockState());
         }
         String[] markingColors = {"", "red", "blue", "green", "yellow", "orange", "purple", "white", "black"};
+        // Keep the powered half of the gold row redstone-powered without covering the pipe row.
+        for (int x = 0; x <= 4; x++) {
+            level.setBlock(new BlockPos(x, 100, -5), Blocks.REDSTONE_BLOCK.defaultBlockState(), Block.UPDATE_ALL);
+        }
+        // Power the contiguous Basic Logistics Pipe network through a real junction hidden in the floor.
+        level.setBlock(new BlockPos(-4, 100, -6), LogisticsPipe.BLOCK.POWER_JUNCTION.defaultBlockState(), Block.UPDATE_ALL);
+        if (level.getBlockEntity(new BlockPos(-4, 100, -6)) instanceof PowerJunctionBlockEntity junction) {
+            IEnergyStorage storage = junction.networkEnergyStorage();
+            while (storage.insert(PowerJunctionBlockEntity.CAPACITY, false) > 0) {}
+        }
         for (int x = -4; x <= 4; x++) {
-            mutatePipe(level, x, -6, pipe -> {
-                pipe.setPoweredArmMask(0b111111);
-                return true;
-            });
             int oxidationStage = x < -1 ? 0 : x <= 1 ? 2 : 3;
             mutatePipe(level, x, -4, pipe -> {
                 pipe.getOrCreateModuleState("weatheringmodule").putInt("oxidation_stage", oxidationStage);

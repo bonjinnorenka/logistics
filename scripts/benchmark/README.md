@@ -47,27 +47,49 @@ RENDER_BENCH_RESET_WORLD=/path/to/clean-world RENDER_BENCH_WARMUP=0 RENDER_BENCH
   '-Dlogistics.renderBenchmarkTraffic=true -Dlogistics.renderBenchmarkStartTick=200 -Dlogistics.renderBenchmarkServerTicks=400'
 ```
 
-Traffic injection targets every pipe in the 5,000-pipe layout (at most one forced item per empty item pipe, plus normal water acceptance in fluid pipes) and is enabled only with `-Dlogistics.renderBenchmarkTraffic=true`.
+Traffic injection targets every pipe in the 5,000-pipe layout (at most one forced item per empty item pipe, plus normal water acceptance in fluid pipes) and is enabled only with `-Dlogistics.renderBenchmarkTraffic=true`. In the `powerstress` layout injection is reduced to every tenth column so ordinary transport sync is present without making the server-side logistics simulation the only measured variable.
+
+Additional deterministic harnesses:
+
+```sh
+# Drain injected fluid at tick 180, then measure the fadeout/BER-stop transition after tick 260.
+'-Dlogistics.renderBenchmarkScale=5000 -Dlogistics.renderBenchmarkTraffic=true -Dlogistics.renderBenchmarkTrafficStopTick=180 -Dlogistics.renderBenchmarkStartTick=260 -Dlogistics.renderBenchmarkServerTicks=200'
+
+# Alternate the integrated player's wrench every 20 ticks. Use RENDER_BENCH_BODY=false so the
+# temporary wrench reveal invalidates pipe sections.
+'-Dlogistics.renderBenchmarkScale=5000 -Dlogistics.renderBenchmarkWrenchToggleInterval=20 -Dlogistics.renderBenchmarkStartTick=100 -Dlogistics.renderBenchmarkServerTicks=200'
+
+# Logistics-pipe power/marking stress: stable power, 20-tick power loss/recovery, or 5-tick
+# high-frequency changes. Power is driven through a real Power Junction energy buffer; marking is
+# direct module-state stress only.
+'-Dlogistics.renderBenchmarkScale=powerstress -Dlogistics.renderBenchmarkTraffic=true -Dlogistics.renderBenchmarkPowerStress=pulse -Dlogistics.renderBenchmarkPowerStressInterval=20 -Dlogistics.renderBenchmarkStartTick=80 -Dlogistics.renderBenchmarkServerTicks=100'
+
+# Small appearance-contract world with powered gold, power-overlay, weathered/oxidized, marked,
+# filter, and feature-face pipes.
+'-Dlogistics.renderBenchmarkScale=appearance -Dlogistics.renderBenchmarkStartTick=60'
+```
+
+`scale=powerstress` uses 2,500 Basic Logistics Pipes and 2,500 Copper Transport Pipes. `stable`, `pulse`, and `fast` are render stress modes, not power-network correctness tests. Add `-Dlogistics.renderBenchmarkPowerStressMarking=false` for a power-only control without marking mutations.
 
 ## Render-setting modes
 
-Write a mode before launching the client:
+The runner rewrites `config/logistics-client-render.json` deterministically before every launch. Control it with environment variables:
 
 ```sh
 # B: default/current-equivalent quality
-rm -f neoforge/runs/client/config/logistics-client-render.json
+RENDER_BENCH_ITEMS=true RENDER_BENCH_FLUIDS=true RENDER_BENCH_BODY=true RENDER_BENCH_DISTANCE=64
 
 # C: dynamic-payload distance restriction
-python3 scripts/benchmark/write_render_settings.py neoforge/runs/client true true true 32
+RENDER_BENCH_DISTANCE=32
 
 # D: hide traveling items and fluids, keep bodies
-python3 scripts/benchmark/write_render_settings.py neoforge/runs/client false false true 64
+RENDER_BENCH_ITEMS=false RENDER_BENCH_FLUIDS=false RENDER_BENCH_BODY=true
 
 # E: hide pipe bodies and dynamic payloads
-python3 scripts/benchmark/write_render_settings.py neoforge/runs/client false false false 64
+RENDER_BENCH_ITEMS=false RENDER_BENCH_FLUIDS=false RENDER_BENCH_BODY=false
 ```
 
-The arguments are: run directory, render items, render fluids, render bodies, dynamic distance.
+`write_render_settings.py` remains available for manual client experiments.
 
 ## Summarize
 
@@ -75,4 +97,21 @@ The arguments are: run directory, render items, render fluids, render bodies, dy
 python3 scripts/benchmark/summarize_render_benchmark.py benchmark-results/raw/*.csv
 ```
 
-Frame time is the primary metric. `render_thread_cpu_nanos` is render-thread CPU time, not GPU time. In the reference VM, graphics are Mesa llvmpipe software rendering, so absolute FPS/frame times must not be interpreted as real-GPU results.
+Frame time is the primary metric. `render_thread_cpu_nanos` is render-thread CPU time, not GPU time. BER wall-clock elapsed columns are reported separately from their CPU-time counterparts. Pipe-mesh and worker-pool columns are cumulative because chunk compilation is asynchronous; the summarizer converts them to per-frame intervals and per-second totals. New CSVs include cumulative `measurement_wall_nanos`; the summarizer uses it for rates when present and falls back to summed frame durations for legacy CSVs. `worker_cpu_nanos` is the whole shared Minecraft worker pool, so it is an upper-bound proxy rather than pure chunk-mesh CPU.
+
+Set `RENDER_BENCH_JFR=1` to write a Java Flight Recording next to the CSV. The runner stops the recording with `jcmd` before terminating the client so the `.jfr` file is closed cleanly.
+
+For the repeated small-scale matrix use:
+
+```sh
+RENDER_BENCH_RESET_WORLD=/path/to/clean-world \
+  ./scripts/benchmark/run_small_scale_matrix.sh /path/to/improved-checkout [/path/to/baseline-worktree]
+```
+
+This runs empty/100/1,000 pipes three times each after a 120-frame post-start warmup and measures a fixed 100-server-tick window. Aggregate the repetition CSVs with:
+
+```sh
+python3 scripts/benchmark/summarize_repeated_render_benchmark.py \
+  /path/to/baseline/neoforge/runs/client/logistics-render-benchmark-baseline_scale_*_r*.csv \
+  /path/to/improved/neoforge/runs/client/logistics-render-benchmark-improved_scale_*_r*.csv
+```

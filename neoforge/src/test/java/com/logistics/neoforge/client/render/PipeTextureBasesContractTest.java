@@ -24,6 +24,9 @@ class PipeTextureBasesContractTest {
 
         assertThat(bases).as("PipeTextureBases.ALL vs dynamic_pipe.json").isEqualTo(declared);
         for (String base : bases) {
+            assertThat(textures.get(base).getAsString())
+                    .as("dynamic_pipe.json texture reference %s", base)
+                    .isEqualTo("logistics:block/pipe/" + base);
             assertThat(resource("/assets/logistics/textures/block/pipe/" + base + ".png"))
                     .as("stitched pipe texture %s", base)
                     .isNotNull();

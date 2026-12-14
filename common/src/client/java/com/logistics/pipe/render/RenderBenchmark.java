@@ -6,6 +6,8 @@ import java.io.Writer;
 import java.lang.management.ManagementFactory;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import net.minecraft.client.Minecraft;
@@ -48,6 +50,9 @@ public final class RenderBenchmark {
     private static long frameCpuStartNanos;
     private static long frameAllocationStartBytes;
     private static int measurementStartServerTick = -1;
+    private static long measurementStartWallNanos = -1L;
+    private static final Map<Long, Long> workerThreadCpuNanos = new HashMap<>();
+    private static long workerCpuTotalNanos;
     private static boolean finished;
 
     private RenderBenchmark() {}
@@ -81,6 +86,8 @@ public final class RenderBenchmark {
         itemRenderCpuNanos.set(0);
         fluidRenderCpuNanos.set(0);
         if (frameIndex == WARMUP_FRAMES) {
+            workerCpuTimeNanos();
+            workerCpuTotalNanos = 0L;
             pipeMeshNanos.set(0);
             pipeMeshCpuNanos.set(0);
             meshQuadCount.set(0);
@@ -106,8 +113,9 @@ public final class RenderBenchmark {
             return;
         }
         IntegratedServer server = Minecraft.getInstance().getSingleplayerServer();
-        if (server != null && measurementStartServerTick < 0) {
-            measurementStartServerTick = server.getTickCount();
+        if (measurementStartServerTick < 0) {
+            measurementStartServerTick = server == null ? -1 : server.getTickCount();
+            measurementStartWallNanos = System.nanoTime();
         }
         if (MEASURE_SERVER_TICKS > 0
                 && server != null
@@ -124,7 +132,8 @@ public final class RenderBenchmark {
                     + itemBerCalls.get() + ',' + fluidBerCalls.get() + ',' + travelingItems.get() + ','
                     + nonEmptyFluidPipes.get() + ',' + meshQuadCount.get() + ',' + pipeMeshInvalidations.get() + ','
                     + pipeMeshEvaluations.get() + ',' + pipeMeshBakes.get() + ',' + workerCpuTimeNanos() + ','
-                    + heapUsedBytes() + ',' + gcCount() + ',' + gcTimeMillis() + ',' + serverTickNanos() + '\n');
+                    + heapUsedBytes() + ',' + gcCount() + ',' + gcTimeMillis() + ',' + serverTickNanos() + ','
+                    + measurementWallNanos() + '\n');
             writer.flush();
         } catch (IOException e) {
             LogisticsMod.LOGGER.warn("Could not write render benchmark row", e);
@@ -191,7 +200,7 @@ public final class RenderBenchmark {
             writer.write("label,frame,frame_nanos,render_thread_cpu_nanos,render_thread_allocated_bytes,"
                     + "item_ber_nanos,item_ber_cpu_nanos,fluid_ber_nanos,fluid_ber_cpu_nanos,pipe_mesh_nanos_cumulative,pipe_mesh_cpu_nanos_cumulative,"
                     + "item_ber_calls,fluid_ber_calls,traveling_items,nonempty_fluid_pipes,mesh_quads_cumulative,pipe_mesh_invalidations_cumulative,pipe_mesh_evaluations_cumulative,pipe_mesh_bakes_cumulative,worker_cpu_nanos_cumulative,"
-                    + "heap_used_bytes,gc_count,gc_time_ms,server_avg_tick_nanos\n");
+                    + "heap_used_bytes,gc_count,gc_time_ms,server_avg_tick_nanos,measurement_wall_nanos\n");
             LogisticsMod.LOGGER.info("Writing render benchmark raw frames to {}", OUTPUT.toAbsolutePath());
         }
         return writer;
@@ -221,20 +230,33 @@ public final class RenderBenchmark {
         return -1L;
     }
 
-    /** Total CPU time of live shared worker-pool threads; includes non-chunk work, so it is an upper-bound proxy. */
+    /**
+     * Cumulative CPU time of shared worker-pool threads, accumulated per thread so disappearing workers do
+     * not make the total non-monotonic. Includes non-chunk work, so it is an upper-bound proxy.
+     */
     private static long workerCpuTimeNanos() {
         java.lang.management.ThreadMXBean bean = ManagementFactory.getThreadMXBean();
-        long total = 0L;
         for (long threadId : bean.getAllThreadIds()) {
             java.lang.management.ThreadInfo info = bean.getThreadInfo(threadId);
-            if (info != null && info.getThreadName().startsWith("Worker-")) {
-                long cpu = bean.getThreadCpuTime(threadId);
-                if (cpu > 0L) {
-                    total += cpu;
-                }
+            if (info == null || !info.getThreadName().startsWith("Worker-")) {
+                continue;
+            }
+            long cpu = bean.getThreadCpuTime(threadId);
+            if (cpu < 0L) {
+                continue;
+            }
+            Long previous = workerThreadCpuNanos.put(threadId, cpu);
+            if (previous == null || cpu < previous) {
+                workerCpuTotalNanos += cpu;
+            } else {
+                workerCpuTotalNanos += cpu - previous;
             }
         }
-        return total;
+        return workerCpuTotalNanos;
+    }
+
+    private static long measurementWallNanos() {
+        return measurementStartWallNanos < 0L ? 0L : System.nanoTime() - measurementStartWallNanos;
     }
 
     private static long heapUsedBytes() {

@@ -38,15 +38,29 @@ EOF
 props="-Dlogistics.renderBenchmark=true -Dlogistics.renderBenchmarkLabel=$label -Dlogistics.renderBenchmarkWarmup=$warmup -Dlogistics.renderBenchmarkFrames=$frames $extra_props"
 if [ "${RENDER_BENCH_JFR:-0}" = "1" ]; then
   rm -f "$repo/neoforge/runs/client/logistics-render-benchmark-$label.jfr"
-  props="$props -XX:StartFlightRecording=filename=$repo/neoforge/runs/client/logistics-render-benchmark-$label.jfr,settings=profile"
+  props="$props -XX:StartFlightRecording=settings=profile"
 fi
 setsid env DISPLAY=:0 JAVA_TOOL_OPTIONS="$props" JAVA_HOME="$HOME/.jdk21" PATH="$HOME/.jdk21/bin:$PATH" \
   ./gradlew :neoforge:runClient -PquickPlayBenchmark --no-daemon >/tmp/logistics-render-benchmark-$label.log 2>&1 &
 pid=$!
+stop_jfr() {
+  if [ "${RENDER_BENCH_JFR:-0}" != "1" ]; then
+    return
+  fi
+  local java_pid
+  java_pid=$("$HOME/.jdk21/bin/jcmd" -l 2>/dev/null | awk '/devlaunch.Main/ {print $1; exit}')
+  if [ -n "$java_pid" ]; then
+    "$HOME/.jdk21/bin/jcmd" "$java_pid" JFR.stop name=1 \
+      filename="$repo/neoforge/runs/client/logistics-render-benchmark-$label.jfr" >/dev/null 2>&1 || true
+    sleep 2
+  fi
+}
+
 expected_lines=$((frames + 1))
 timeout_seconds=$((warmup + frames + 180))
 for _ in $(seq 1 "$timeout_seconds"); do
   if { [ -f "$out" ] && [ "$(wc -l < "$out")" -ge "$expected_lines" ]; } || grep -q "Render benchmark finished" "/tmp/logistics-render-benchmark-$label.log" 2>/dev/null; then
+    stop_jfr
     kill -TERM -- -"$pid" 2>/dev/null || true
     sleep 1
     kill -KILL -- -"$pid" 2>/dev/null || true

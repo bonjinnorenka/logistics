@@ -28,6 +28,11 @@ def summarize(path):
         cumulative = name + "_cumulative"
         if cumulative in fields:
             vals = raw_series(cumulative)
+            if name == "worker_cpu_nanos" and "measurement_wall_nanos" not in fields:
+                # Legacy worker CPU was the CPU sum of live threads, not a reset counter. Treat the first
+                # sampled row as the baseline so startup compilation is excluded. New-schema worker CPU is
+                # reset at measurement start, so its first row already represents the first measured interval.
+                return [0] + [max(0, vals[i] - vals[i - 1]) for i in range(1, len(vals))]
             # The first cumulative value is the first measured frame's interval because counters are
             # reset when measurement begins. Later deltas are clamped at zero for legacy robustness.
             return [vals[0]] + [max(0, vals[i] - vals[i - 1]) for i in range(1, len(vals))]
@@ -60,7 +65,8 @@ def summarize(path):
     gc_delta = raw_series("gc_count")[-1] - raw_series("gc_count")[0]
     gc_ms_delta = raw_series("gc_time_ms")[-1] - raw_series("gc_time_ms")[0]
     heap_delta = raw_series("heap_used_bytes")[-1] - raw_series("heap_used_bytes")[0]
-    elapsed_seconds = sum(raw_series("frame_nanos")) / 1_000_000_000
+    wall_series = raw_series("measurement_wall_nanos") if "measurement_wall_nanos" in fields else []
+    elapsed_seconds = (wall_series[-1] / 1_000_000_000) if wall_series and wall_series[-1] > 0 else sum(raw_series("frame_nanos")) / 1_000_000_000
     out["render_thread_allocated_bytes_mean"] = statistics.fmean(raw_series("render_thread_allocated_bytes"))
     out["gc_collections_delta"] = gc_delta
     out["gc_collections_per_second"] = gc_delta / elapsed_seconds if elapsed_seconds > 0 else 0.0
