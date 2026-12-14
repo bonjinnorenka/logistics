@@ -401,12 +401,10 @@ public class PipeBlockEntity extends BaseBlockEntity
             // update scan dominates large pipe networks when invoked for every hand-off.
             serverLevel.getChunkAt(getBlockPos()).setUnsaved(true);
             PipeTransitSyncDispatcher.queue(serverLevel, packet.pipes().getFirst());
-            // Mixed-version compatibility: only tracking clients without the optional compact channel
-            // need the legacy full block-entity representation. Homogeneous upgraded servers skip it.
-            if (ServerNetworking.hasTrackingPlayerWithoutChannel(
-                    serverLevel, new net.minecraft.world.level.ChunkPos(getBlockPos()), PipeTransitSyncPacket.TYPE)) {
-                level.sendBlockUpdated(getBlockPos(), getBlockState(), getBlockState(), 3);
-            }
+            // Mixed-version compatibility: legacy clients receive the uncompact full block-entity
+            // representation directly, while compact-capable clients use delta packets.
+            ServerNetworking.sendLegacyTransitToTrackingWithoutChannel(
+                    serverLevel, getBlockPos(), PipeTransitSyncPacket.TYPE);
         }
     }
 
@@ -417,9 +415,31 @@ public class PipeBlockEntity extends BaseBlockEntity
      */
     @Override
     public CompoundTag getUpdateTag(HolderLookup.Provider registries) {
-        // Keep the legacy traveling-item representation in vanilla tags as a compatibility fallback
-        // for clients without the compact channel. Compact-capable snapshots replace that list.
-        return filterProviderDispatchQueuesForSync(super.getUpdateTag(registries));
+        return filterServerOnlyTransitStateForSync(
+                filterProviderDispatchQueuesForSync(super.getUpdateTag(registries)));
+    }
+
+    /**
+     * Persistent cargo is server-authoritative save data, not client render state. Compact transit
+     * snapshots carry the visual form after the vanilla chunk packet arrives.
+     */
+    static CompoundTag filterServerOnlyTransitStateForSync(CompoundTag tag) {
+        Tag logisticsTag = tag.get(DATA_KEY);
+        if (!(logisticsTag instanceof CompoundTag logisticsData)
+                || (!logisticsData.contains("ItemsInTransit") && !logisticsData.contains("InTransitRestoreEpoch"))) {
+            return tag;
+        }
+        CompoundTag filteredTag = shallowCopy(tag);
+        CompoundTag filteredLogisticsData = shallowCopy(logisticsData);
+        filteredLogisticsData.remove("ItemsInTransit");
+        filteredLogisticsData.remove("InTransitRestoreEpoch");
+        filteredTag.put(DATA_KEY, filteredLogisticsData);
+        return filteredTag;
+    }
+
+    /** Full legacy visual tag for mixed-version clients; persistence shape with server-only queues removed. */
+    public CompoundTag createLegacyTransitUpdateTag(HolderLookup.Provider registries) {
+        return filterProviderDispatchQueuesForSync(saveWithFullMetadata(registries));
     }
 
     /** Returns {@code tag}, or a copy with provider dispatch queues removed when they are present. */

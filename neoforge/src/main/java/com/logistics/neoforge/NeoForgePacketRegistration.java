@@ -57,13 +57,21 @@ public final class NeoForgePacketRegistration {
                     }
                 },
                 (player, type) -> player.connection.hasChannel(type),
-                (level, chunkPos, type) -> {
-                    for (ServerPlayer player : level.getChunkSource().chunkMap.getPlayers(chunkPos, false)) {
+                (level, pos, type) -> {
+                    if (!(level.getBlockEntity(pos)
+                            instanceof com.logistics.pipe.block.entity.PipeBlockEntity pipe)) {
+                        return;
+                    }
+                    net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket legacyPacket =
+                            net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket.create(
+                                    pipe,
+                                    (blockEntity, registries) -> pipe.createLegacyTransitUpdateTag(
+                                            level.registryAccess()));
+                    for (ServerPlayer player : level.getChunkSource().chunkMap.getPlayers(new net.minecraft.world.level.ChunkPos(pos), false)) {
                         if (!player.connection.hasChannel(type)) {
-                            return true;
+                            player.connection.send(legacyPacket);
                         }
                     }
-                    return false;
                 });
         modBus.addListener(NeoForgePacketRegistration::registerPayloads);
     }
