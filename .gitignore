@@ -46,7 +46,8 @@ Thumbs.db
 *.bak
 
 # Scripts
-scripts/
+scripts/*
+!scripts/benchmark/
 
 # Worktree tooling (air)
 .air/

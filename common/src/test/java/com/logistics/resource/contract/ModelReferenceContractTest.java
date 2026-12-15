@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -13,6 +15,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -103,6 +107,29 @@ class ModelReferenceContractTest {
         }
 
         assertThat(failures).as("unresolved model textures").isEmpty();
+    }
+
+
+    @Test
+    @DisplayName("the dynamic pipe model declares every procedural pipe texture")
+    void dynamicPipeModelDeclaresEveryPipeTexture() {
+        Path model = ResourceFiles.loaderAssetRoot("neoforge").resolve("models/block/pipe/dynamic_pipe.json");
+        JsonObject textures = ResourceFiles.parse(model).getAsJsonObject("textures");
+        Set<String> declared = textures.keySet().stream()
+                .filter(key -> !key.equals("particle"))
+                .collect(Collectors.toSet());
+
+        Path pipeTextures = ResourceFiles.assetRoot().resolve("textures/block/pipe");
+        Set<String> shipped;
+        try (Stream<Path> paths = Files.list(pipeTextures)) {
+            shipped = paths.filter(path -> path.getFileName().toString().endsWith(".png"))
+                    .map(path -> path.getFileName().toString().replaceFirst("\\.png$", ""))
+                    .collect(Collectors.toSet());
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+
+        assertThat(declared).as("dynamic pipe texture keys").isEqualTo(shipped);
     }
 
     @Test

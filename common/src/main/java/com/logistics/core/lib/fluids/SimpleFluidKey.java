@@ -4,6 +4,7 @@ import net.minecraft.core.component.DataComponentPatch;
 import net.minecraft.world.level.material.Fluid;
 import net.minecraft.world.level.material.Fluids;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * A concrete, immutable {@link IFluidKey} over a vanilla {@link Fluid} and component patch.
@@ -21,8 +22,15 @@ public record SimpleFluidKey(Fluid fluid, DataComponentPatch components) impleme
 
     public static final SimpleFluidKey BLANK = new SimpleFluidKey(Fluids.EMPTY, DataComponentPatch.EMPTY);
 
+    private static final ConcurrentHashMap<Fluid, SimpleFluidKey> COMPONENTLESS = new ConcurrentHashMap<>();
+
+    /** Componentless keys are interned because the same fluid token propagates through every parcel hop. */
     public static SimpleFluidKey of(Fluid fluid) {
-        return new SimpleFluidKey(fluid, DataComponentPatch.EMPTY);
+        return COMPONENTLESS.computeIfAbsent(fluid, key -> new SimpleFluidKey(key, DataComponentPatch.EMPTY));
+    }
+
+    public static SimpleFluidKey of(Fluid fluid, DataComponentPatch components) {
+        return components == DataComponentPatch.EMPTY ? of(fluid) : new SimpleFluidKey(fluid, components);
     }
 
     @Override
@@ -39,7 +47,7 @@ public record SimpleFluidKey(Fluid fluid, DataComponentPatch components) impleme
     public boolean equals(Object o) {
         return o instanceof IFluidKey other
                 && fluid == other.getFluid()
-                && components.equals(other.getComponents());
+                && (components == other.getComponents() || components.equals(other.getComponents()));
     }
 
     @Override

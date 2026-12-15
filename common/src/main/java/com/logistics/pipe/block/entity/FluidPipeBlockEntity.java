@@ -28,6 +28,7 @@ import com.logistics.core.lib.fluids.FluidUnits;
 import com.logistics.pipe.block.FluidConnection;
 import com.logistics.LogisticsCore;
 import com.logistics.pipe.block.FluidPipeBlock;
+import com.logistics.pipe.render.PipeStaticVisualState;
 import com.logistics.pipe.data.PipeDataComponents.WeatheringState;
 import com.logistics.pipe.modules.WeatheringModule;
 import com.logistics.pipe.FluidPipe;
@@ -67,6 +68,7 @@ import org.jetbrains.annotations.Nullable;
 public class FluidPipeBlockEntity extends BaseBlockEntity
         implements HasFluidStorage, HasEnergyStorage, AcceptsLowTierEnergy, DirectEnergyReceiver, IModuleHost {
 
+    private static final Direction[] DIRECTIONS = Direction.values();
     private static final long ENERGY_CAPACITY = 20;
     private static final int SYNC_STEPS = 16;
     private static final float DWELL_MULTIPLIER = 2.0F;
@@ -83,6 +85,19 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
 
     /** Fluid parcels currently inside this pipe. One fluid type per pipe (no mixing). */
     private final List<TravelingFluid> parcels = new ArrayList<>();
+    /** Incrementally maintained sum of parcel amounts; recalculated once after persistent state loads. */
+    private long totalMillibuckets;
+    /** Immutable neighbor positions, computed once instead of allocated at every flow probe. */
+    private final BlockPos[] neighbourPositions = new BlockPos[6];
+    /** Fluid pipe neighbors resolved when the connection cache refreshes, not once per parcel output. */
+    private final FluidPipeBlockEntity[] neighbourPipes = new FluidPipeBlockEntity[6];
+    /** Server-thread scratch arrays reused across parcels to avoid a room/allocation pair per parcel. */
+    private final long[] scratchRoom = new long[6];
+    private final long[] scratchAlloc = new long[6];
+    private final boolean merger;
+    private final boolean extractor;
+    private final boolean voidPipe;
+    private final DestinationPriority destinationPriority;
 
     /** Persisted, client-synced NBT state for hosted modules (weathering, marking, …). */
     private final CompoundTag moduleState = new CompoundTag();
@@ -105,6 +120,10 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
     private long extractionCarryMb;
 
     // Connection cache (server-computed, synced to client for shape + arm rendering).
+    // Immutable client-render snapshot. Written on the client thread after sync; read by chunk mesh workers.
+    private volatile PipeStaticVisualState staticVisualState;
+    private FluidStaticVisualInputs staticVisualInputs;
+
     private final FluidConnection[] connections = new FluidConnection[6];
     private boolean connectionCacheDirty = true;
 
@@ -116,8 +135,13 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
     public FluidPipeBlockEntity(BlockPos pos, BlockState state) {
         super(LogisticsPipe.ENTITY.FLUID_PIPE_BLOCK_ENTITY, pos, state);
         this.def = defOf(state);
+        this.merger = def != null && def.isMerger();
+        this.extractor = def != null && def.isExtractor();
+        this.voidPipe = def != null && def.isVoid();
+        this.destinationPriority = def != null ? def.destinationPriority() : DestinationPriority.NORMAL;
         for (int i = 0; i < 6; i++) {
             connections[i] = FluidConnection.NONE;
+            neighbourPositions[i] = pos.relative(Direction.from3DDataValue(i));
         }
         this.capacityMb = def != null
                 ? def.capacity()
@@ -143,15 +167,15 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
     }
 
     public boolean isExtractor() {
-        return def != null && def.isExtractor();
+        return extractor;
     }
 
     private boolean isMerger() {
-        return def != null && def.isMerger();
+        return merger;
     }
 
     private boolean isVoid() {
-        return def != null && def.isVoid();
+        return voidPipe;
     }
 
     /** This pipe's transfer rate in mB/tick, from its definition (falls back to the base rate if unbound). */
@@ -163,11 +187,15 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
 
     /** Total fluid held, summed across parcels, in millibuckets. */
     public long totalMillibuckets() {
+        return totalMillibuckets;
+    }
+
+    private void recalculateTotalMillibuckets() {
         long total = 0;
         for (TravelingFluid parcel : parcels) {
             total += parcel.amount();
         }
-        return total;
+        totalMillibuckets = total;
     }
 
     /** The single fluid this pipe currently holds, or a blank key when empty. */
@@ -194,6 +222,8 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
 
     /** Fraction of the gap closed per tick. Convergence is ~10 ticks, whatever the frame rate. */
     private static final float DISPLAY_FILL_RATE_PER_TICK = 0.2F;
+    /** Shared render cutoff: below this the eased fill is visually empty and the BER may stop entirely. */
+    public static final float DISPLAY_FILL_EMPTY_EPSILON = 0.004F;
 
     /**
      * Eases the client display fill toward {@code target} (0..1) and returns it; snaps on the first
@@ -209,9 +239,17 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
         }
         float elapsed = Math.max(0.0F, nowTicks - lastDisplayFillTicks);
         lastDisplayFillTicks = nowTicks;
-        float eased = 1.0F - (float) Math.pow(1.0F - DISPLAY_FILL_RATE_PER_TICK, elapsed);
-        displayFill += (target - displayFill) * eased;
+        displayFill = easedDisplayFill(displayFill, target, elapsed);
         return displayFill;
+    }
+
+    static float easedDisplayFill(float current, float target, float elapsed) {
+        float eased = 1.0F - (float) Math.pow(1.0F - DISPLAY_FILL_RATE_PER_TICK, elapsed);
+        return current + (target - current) * eased;
+    }
+
+    static boolean displayFluidVisible(boolean hasParcels, float displayFill) {
+        return hasParcels || displayFill > DISPLAY_FILL_EMPTY_EPSILON;
     }
 
     /**
@@ -219,6 +257,11 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
      * fill eases back down. Without the fallback the pipe reports blank the moment the final parcel
      * leaves, and the fade-out never renders.
      */
+    /** Whether the render-only eased fill is still visible after the physical fluid has left. */
+    public boolean hasDisplayFluidForRender() {
+        return displayFluidVisible(!parcels.isEmpty(), displayFill);
+    }
+
     public IFluidKey advanceDisplayFluid() {
         IFluidKey contained = containedFluid();
         if (!contained.isBlank()) {
@@ -253,7 +296,7 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
      */
     private List<Direction> featureCandidates() {
         List<Direction> result = new ArrayList<>(6);
-        for (Direction direction : Direction.values()) {
+        for (Direction direction : DIRECTIONS) {
             FluidConnection conn = connection(direction);
             if (conn == FluidConnection.NONE) {
                 continue;
@@ -324,7 +367,7 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
             return 0;
         }
         IFluidKey contained = containedFluid();
-        if (!contained.isBlank() && !contained.equals(fluid)) {
+        if (!contained.isBlank() && contained != fluid && !contained.equals(fluid)) {
             return 0;
         }
         return Math.max(0, capacityMb - totalMillibuckets());
@@ -345,11 +388,13 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
         for (TravelingFluid parcel : parcels) {
             if (parcel.heading() == heading && parcel.countdown() == countdown && fluid.equals(parcel.fluid())) {
                 parcel.add(accepted);
+                totalMillibuckets += accepted;
                 setChanged();
                 return accepted;
             }
         }
         parcels.add(new TravelingFluid(fluid, accepted, heading, countdown));
+        totalMillibuckets += accepted;
         setChanged();
         return accepted;
     }
@@ -395,7 +440,7 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
         if (disabledMask != 0) {
             disabledMask = 0;
             invalidateConnectionCache();
-            for (Direction direction : Direction.values()) {
+            for (Direction direction : DIRECTIONS) {
                 invalidateNeighbour(direction);
             }
             markDirtyAndSync();
@@ -418,7 +463,7 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
     /** Invalidate this pipe's connection cache and all six neighbours' (used after a marking change). */
     public void invalidateConnectionsAndNeighbours() {
         invalidateConnectionCache();
-        for (Direction direction : Direction.values()) {
+        for (Direction direction : DIRECTIONS) {
             invalidateNeighbour(direction);
         }
     }
@@ -584,6 +629,7 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
             }
             long destroyed = Math.min(parcel.amount(), budget);
             parcel.add(-destroyed);
+            totalMillibuckets -= destroyed;
             budget -= destroyed;
         }
     }
@@ -598,7 +644,10 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
         if (budget <= 0) {
             return;
         }
-        for (TravelingFluid parcel : new ArrayList<>(parcels)) {
+        // Capture the tick-start size instead of copying the list. External handlers may re-enter and
+        // insert into this pipe; like the former snapshot iteration, those new parcels wait until next tick.
+        for (int parcelIndex = 0, parcelCount = parcels.size(); parcelIndex < parcelCount; parcelIndex++) {
+            TravelingFluid parcel = parcels.get(parcelIndex);
             if (budget <= 0) {
                 break;
             }
@@ -606,52 +655,65 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
                 continue;
             }
             IFluidKey fluid = parcel.fluid();
-            List<Direction> outs = candidateOutputs(parcel);
-            if (outs.isEmpty()) {
+            int outputMask = candidateOutputMask(parcel);
+            if (outputMask == 0) {
                 parcel.setBlocked(true);
                 continue;
             }
-            long[] room = new long[outs.size()];
-            for (int i = 0; i < outs.size(); i++) {
-                room[i] = roomToward(level, outs.get(i), fluid, rate);
+            long[] room = scratchRoom;
+            int queriedMask = 0;
+            for (int remainingMask = outputMask; remainingMask != 0; remainingMask &= remainingMask - 1) {
+                int i = Integer.numberOfTrailingZeros(remainingMask);
+                room[i] = roomToward(level, Direction.from3DDataValue(i), fluid, rate);
+                queriedMask |= 1 << i;
             }
-            if (def != null && def.destinationPriority() == DestinationPriority.HANDLERS_FIRST) {
-                preferHandlers(outs, room);
+            if (destinationPriority == DestinationPriority.HANDLERS_FIRST) {
+                preferHandlers(outputMask, room);
             }
             long totalRoom = 0;
-            for (long r : room) {
-                totalRoom += r;
+            for (int remainingMask = outputMask; remainingMask != 0; remainingMask &= remainingMask - 1) {
+                totalRoom += room[Integer.numberOfTrailingZeros(remainingMask)];
             }
             long moveTotal = Math.min(Math.min(parcel.amount(), budget), totalRoom);
             if (moveTotal <= 0) {
+                clearScratchRoom(queriedMask);
                 parcel.setBlocked(true);
                 continue;
             }
-            long[] alloc = FluidSplit.split(moveTotal, room);
-            for (int i = 0; i < outs.size(); i++) {
+            long[] alloc = scratchAlloc;
+            FluidSplit.splitInto(moveTotal, room, alloc);
+            for (int remainingMask = outputMask; remainingMask != 0; remainingMask &= remainingMask - 1) {
+                int i = Integer.numberOfTrailingZeros(remainingMask);
                 if (alloc[i] <= 0) {
                     continue;
                 }
-                long moved = depositToward(level, outs.get(i), fluid, alloc[i]);
+                long moved = depositToward(level, Direction.from3DDataValue(i), fluid, alloc[i]);
                 parcel.add(-moved);
+                totalMillibuckets -= moved;
                 budget -= moved;
             }
+            clearScratchRoom(queriedMask);
             parcel.setBlocked(parcel.amount() > 0);
+        }
+    }
+
+    private void clearScratchRoom(int mask) {
+        for (int remainingMask = mask; remainingMask != 0; remainingMask &= remainingMask - 1) {
+            scratchRoom[Integer.numberOfTrailingZeros(remainingMask)] = 0;
         }
     }
 
     /** The faces a parcel may flow out: a merger only its output face; others all connected faces, excluding the
      * incoming side unless the parcel is blocked (then it may reflect back the way it came). */
-    private List<Direction> candidateOutputs(TravelingFluid parcel) {
-        List<Direction> result = new ArrayList<>(6);
+    private int candidateOutputMask(TravelingFluid parcel) {
         if (isMerger()) {
-            if (featureDirection != null && connection(featureDirection) != FluidConnection.NONE) {
-                result.add(featureDirection);
-            }
-            return result;
+            return featureDirection != null && connection(featureDirection) != FluidConnection.NONE
+                    ? 1 << featureDirection.get3DDataValue()
+                    : 0;
         }
+        int result = 0;
         Direction incoming = parcel.heading().getOpposite();
-        for (Direction direction : Direction.values()) {
+        for (Direction direction : DIRECTIONS) {
             if (connection(direction) == FluidConnection.NONE) {
                 continue;
             }
@@ -663,7 +725,7 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
             if (!parcel.blocked() && direction == incoming) {
                 continue;
             }
-            result.add(direction);
+            result |= 1 << direction.get3DDataValue();
         }
         return result;
     }
@@ -672,10 +734,12 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
      * Insertion pipe routing: when any adjacent handler can take fluid this tick, zero the room of every
      * non-handler output so the split fills tanks first; pipes get the overflow only once the tanks are full.
      */
-    private void preferHandlers(List<Direction> outs, long[] room) {
+    private void preferHandlers(int outputMask, long[] room) {
         boolean handlerHasRoom = false;
-        for (int i = 0; i < outs.size(); i++) {
-            if (room[i] > 0 && connection(outs.get(i)) == FluidConnection.HANDLER) {
+        for (int i = 0; i < room.length; i++) {
+            if ((outputMask & (1 << i)) != 0
+                    && room[i] > 0
+                    && connection(Direction.from3DDataValue(i)) == FluidConnection.HANDLER) {
                 handlerHasRoom = true;
                 break;
             }
@@ -683,16 +747,40 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
         if (!handlerHasRoom) {
             return;
         }
-        for (int i = 0; i < outs.size(); i++) {
-            if (connection(outs.get(i)) != FluidConnection.HANDLER) {
+        for (int i = 0; i < room.length; i++) {
+            if ((outputMask & (1 << i)) != 0
+                    && connection(Direction.from3DDataValue(i)) != FluidConnection.HANDLER) {
                 room[i] = 0;
             }
         }
     }
 
+    private BlockPos neighbourPos(Direction direction) {
+        return neighbourPositions[direction.get3DDataValue()];
+    }
+
+    /**
+     * Cached pipe neighbor, with one fallback lookup for a chunk reloaded after this pipe refreshed its
+     * connection cache. Removed block entities are never reused: {@code setRemoved} also marks unload.
+     */
+    @Nullable
+    private FluidPipeBlockEntity neighbourPipe(Level level, Direction direction) {
+        int index = direction.get3DDataValue();
+        FluidPipeBlockEntity neighbour = neighbourPipes[index];
+        if (neighbour != null && !neighbour.isRemoved()) {
+            return neighbour;
+        }
+        if (connection(direction) == FluidConnection.PIPE
+                && level.getBlockEntity(neighbourPositions[index]) instanceof FluidPipeBlockEntity reloaded) {
+            neighbourPipes[index] = reloaded;
+            return reloaded;
+        }
+        return null;
+    }
+
     /** How much (mB, capped at {@code cap}) the neighbour or handler in {@code direction} can take of {@code fluid}. */
     private long roomToward(Level level, Direction direction, IFluidKey fluid, long cap) {
-        BlockPos neighbourPos = getBlockPos().relative(direction);
+        BlockPos neighbourPos = neighbourPos(direction);
         if (connection(direction) == FluidConnection.HANDLER) {
             IFluidStorage handler = FluidStorageLookup.find(level, neighbourPos, direction.getOpposite());
             if (handler == null) {
@@ -700,15 +788,13 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
             }
             return FluidUnits.toMillibuckets(handler.insert(fluid, FluidUnits.mb(cap), true));
         }
-        if (level.getBlockEntity(neighbourPos) instanceof FluidPipeBlockEntity neighbour) {
-            return neighbour.roomFor(fluid, direction.getOpposite());
-        }
-        return 0;
+        FluidPipeBlockEntity neighbour = neighbourPipe(level, direction);
+        return neighbour != null ? neighbour.roomFor(fluid, direction.getOpposite()) : 0;
     }
 
     /** Move {@code amountMb} of {@code fluid} into the neighbour/handler in {@code direction}; returns the amount taken. */
     private long depositToward(Level level, Direction direction, IFluidKey fluid, long amountMb) {
-        BlockPos neighbourPos = getBlockPos().relative(direction);
+        BlockPos neighbourPos = neighbourPos(direction);
         if (connection(direction) == FluidConnection.HANDLER) {
             IFluidStorage handler = FluidStorageLookup.find(level, neighbourPos, direction.getOpposite());
             if (handler == null) {
@@ -716,10 +802,8 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
             }
             return FluidUnits.toMillibucketsCeil(handler.insert(fluid, FluidUnits.mb(amountMb), false));
         }
-        if (level.getBlockEntity(neighbourPos) instanceof FluidPipeBlockEntity neighbour) {
-            return neighbour.acceptFluid(fluid, amountMb, direction.getOpposite());
-        }
-        return 0;
+        FluidPipeBlockEntity neighbour = neighbourPipe(level, direction);
+        return neighbour != null ? neighbour.acceptFluid(fluid, amountMb, direction.getOpposite()) : 0;
     }
 
 
@@ -746,16 +830,86 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
         };
     }
 
+    @Override
+    public void setLevel(Level level) {
+        super.setLevel(level);
+        refreshStaticVisualState();
+    }
+
+    /** Current immutable static-geometry snapshot, or null before the first client sync is applied. */
+    @Nullable
+    public PipeStaticVisualState getStaticVisualState() {
+        return staticVisualState;
+    }
+
+    private void refreshStaticVisualStateAfterSync() {
+        if (level == null || !level.isClientSide()) {
+            return;
+        }
+        if (staticVisualState == null
+                || staticVisualInputs == null
+                || !staticVisualInputs.matches(encodeConnections(), disabledMask, featureDirection, moduleState)
+                || staticVisualState.sourceState() != getBlockState()) {
+            refreshStaticVisualState();
+        }
+    }
+
+    private static final class FluidStaticVisualInputs {
+        private final int connections;
+        private final int disabledMask;
+        private final int featureDirection;
+        private final net.minecraft.nbt.CompoundTag moduleState;
+
+        private FluidStaticVisualInputs(
+                int connections, int disabledMask, @Nullable Direction featureDirection, net.minecraft.nbt.CompoundTag moduleState) {
+            this.connections = connections;
+            this.disabledMask = disabledMask;
+            this.featureDirection = featureDirection == null ? -1 : featureDirection.get3DDataValue();
+            this.moduleState = moduleState.copy();
+        }
+
+        private boolean matches(
+                int currentConnections,
+                int currentDisabledMask,
+                @Nullable Direction currentFeatureDirection,
+                net.minecraft.nbt.CompoundTag currentModuleState) {
+            int currentFeature = currentFeatureDirection == null ? -1 : currentFeatureDirection.get3DDataValue();
+            return connections == currentConnections
+                    && disabledMask == currentDisabledMask
+                    && featureDirection == currentFeature
+                    && moduleState.equals(currentModuleState);
+        }
+    }
+
+    private void refreshStaticVisualState() {
+        if (level == null || !level.isClientSide()) {
+            return;
+        }
+        PipeStaticVisualState previous = staticVisualState;
+        PipeStaticVisualState next = PipeStaticVisualState.forFluidPipe(this);
+        staticVisualState = next;
+        staticVisualInputs = new FluidStaticVisualInputs(encodeConnections(), disabledMask, featureDirection, moduleState);
+        if (!next.equals(previous)) {
+            BlockState state = getBlockState();
+            level.sendBlockUpdated(worldPosition, state, state, net.minecraft.world.level.block.Block.UPDATE_ALL);
+        }
+    }
+
     private void refreshConnections(Level level, BlockPos pos) {
         if (!connectionCacheDirty) {
             return;
         }
         FluidPipeBlock block = (FluidPipeBlock) getBlockState().getBlock();
         boolean changed = false;
-        for (Direction direction : Direction.values()) {
+        for (Direction direction : DIRECTIONS) {
+            int index = direction.get3DDataValue();
             FluidConnection now = block.computeConnection(level, pos, direction, disabledMask);
-            if (now != connections[direction.get3DDataValue()]) {
-                connections[direction.get3DDataValue()] = now;
+            neighbourPipes[index] = now == FluidConnection.PIPE
+                    && level.getBlockEntity(neighbourPositions[index]) instanceof FluidPipeBlockEntity neighbour
+                    ? neighbour
+                    : null;
+            if (now != connections[index]) {
+                connections[index] = now;
                 changed = true;
             }
         }
@@ -816,6 +970,7 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
     protected void loadLogisticsData(CompoundTag tag, HolderLookup.Provider registries) {
         super.loadLogisticsData(tag, registries);
         parcels.clear();
+        totalMillibuckets = 0;
         RegistryOps<Tag> ops = registries.createSerializationContext(NbtOps.INSTANCE);
         NbtCompat.ifHasList(tag, "Parcels", list -> {
             for (int i = 0; i < list.size(); i++) {
@@ -825,6 +980,7 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
                 });
             }
         });
+        recalculateTotalMillibuckets();
         disabledMask = NbtCompat.getInt(tag, "Disabled", 0);
         decodeConnections(NbtCompat.getInt(tag, "Conn", 0));
         featureDirection =
@@ -842,6 +998,7 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
                 }
             }
         });
+        refreshStaticVisualStateAfterSync();
     }
 
     // ==================== Component round-trip (item drops / placement) ====================
@@ -871,7 +1028,7 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
 
     private int encodeConnections() {
         int code = 0;
-        for (Direction direction : Direction.values()) {
+        for (Direction direction : DIRECTIONS) {
             int i = direction.get3DDataValue();
             code |= (connections[i].ordinal() & 0x3) << (i * 2);
         }
@@ -879,7 +1036,7 @@ public class FluidPipeBlockEntity extends BaseBlockEntity
     }
 
     private void decodeConnections(int code) {
-        for (Direction direction : Direction.values()) {
+        for (Direction direction : DIRECTIONS) {
             int i = direction.get3DDataValue();
             connections[i] = FluidConnection.byOrdinal((code >> (i * 2)) & 0x3);
         }

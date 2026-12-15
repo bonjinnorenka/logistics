@@ -59,4 +59,46 @@ public final class PipeInfrastructureGameTestRegistration {
     public static void testConnectionCacheOptimization(GameTestHelper context) {
         PipeInfrastructureGameTestBody.testConnectionCacheOptimization(context);
     }
+    /** Static sync must not erase compact-synced cargo. */
+    @GameTest(template = "empty", batch = "pipeinfrastructure")
+    public static void staticSyncWithoutCargoSnapshotPreservesCargo(GameTestHelper context) {
+        PipeInfrastructureGameTestBody.staticSyncWithoutCargoSnapshotPreservesCargo(context);
+    }
+
+    /** Unmarked empty persistent cargo data must clear cargo in an existing BE. */
+    @GameTest(template = "empty", batch = "pipeinfrastructure")
+    public static void legacyEmptyPersistentCargoLoadClearsCargo(GameTestHelper context) {
+        PipeInfrastructureGameTestBody.legacyEmptyPersistentCargoLoadClearsCargo(context);
+    }
+
+    /** Explicit empty cargo snapshots must still clear cargo. */
+    @GameTest(template = "empty", batch = "pipeinfrastructure")
+    public static void explicitEmptyCargoSnapshotClearsCargo(GameTestHelper context) {
+        PipeInfrastructureGameTestBody.explicitEmptyCargoSnapshotClearsCargo(context);
+    }
+
+    /** Cargo acceptance must dirty persistent state before network flush. */
+    @GameTest(template = "empty", batch = "pipeinfrastructure")
+    public static void cargoAcceptanceMarksChunkDirtyBeforeNetworkFlush(GameTestHelper context) {
+        PipeInfrastructureGameTestBody.cargoAcceptanceMarksChunkDirtyBeforeNetworkFlush(context);
+    }
+
+    /** Sync snapshots must copy mutable module state before Netty encoding. */
+    @GameTest(template = "empty", batch = "pipeinfrastructure")
+    public static void syncSnapshotCopiesMutableModuleState(GameTestHelper context) {
+        PipeInfrastructureGameTestBody.syncSnapshotCopiesMutableModuleState(context);
+    }
+
+    /** Pre-flush persistent cargo snapshots must reload exactly once. */
+    @GameTest(template = "empty", batch = "pipeinfrastructure")
+    public static void cargoSavedBeforeNetworkFlushSurvivesReload(GameTestHelper context) {
+        PipeInfrastructureGameTestBody.cargoSavedBeforeNetworkFlushSurvivesReload(context);
+    }
+
+    /** Pipe removal must clear compact cargo before same-position replacement cargo. */
+    @GameTest(template = "empty", batch = "pipeinfrastructure")
+    public static void pipeRemovalAndReplacementQueueAuthoritativeSync(GameTestHelper context) {
+        PipeInfrastructureGameTestBody.pipeRemovalAndReplacementQueueAuthoritativeSync(context);
+    }
+
 }
