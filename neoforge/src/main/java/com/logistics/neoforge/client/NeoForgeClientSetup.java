@@ -107,6 +107,7 @@ public final class NeoForgeClientSetup {
         NeoForgePacketRegistration.registerSyncFabricatorOutputsHandler(NeoForgeClientSetup::handleSyncFabricatorOutputs);
         NeoForgePacketRegistration.registerSyncMachineRecipesHandler(NeoForgeClientSetup::handleSyncMachineRecipes);
         NeoForgePacketRegistration.registerConfigSyncHandler(ClientConfigSync::accept);
+        NeoForgePacketRegistration.registerPipeTransitSyncHandler(com.logistics.pipe.render.PipeTransitSyncClient::handle);
         modBus.addListener(NeoForgeClientSetup::onClientSetup);
         modBus.addListener(NeoForgeClientSetup::registerScreens);
         modBus.addListener(NeoForgeClientSetup::registerRenderers);
@@ -133,12 +134,14 @@ public final class NeoForgeClientSetup {
     private static void onClientTick(ClientTickEvent.Post event) {
         AutomationClientHooks.onClientTick(Minecraft.getInstance().level);
         ClientRenderSettings.onClientTick();
+        com.logistics.pipe.render.PipeTransitSyncClient.onClientTick(Minecraft.getInstance().level);
     }
 
     private static void onClientDisconnect(ClientPlayerNetworkEvent.LoggingOut event) {
         AutomationClientHooks.clearAll();
         PowerClientHooks.clearAll();
         ClientConfigSync.clear();
+        com.logistics.pipe.render.PipeTransitSyncClient.clear();
     }
 
     /**

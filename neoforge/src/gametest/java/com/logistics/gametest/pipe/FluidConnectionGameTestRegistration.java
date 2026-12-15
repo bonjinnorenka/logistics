@@ -37,4 +37,16 @@ public final class FluidConnectionGameTestRegistration {
     public static void fluidExtractorConnectsToTransportPipe(GameTestHelper context) {
         FluidConnectionGameTestBody.fluidExtractorConnectsToTransportPipe(context);
     }
+    /** Merge and NBT-load paths keep the cached fluid total exact. */
+    @GameTest(template = "empty", batch = "fluidconnection", timeoutTicks = 20)
+    public static void fluidTotalSurvivesMergeAndNbtLoad(GameTestHelper context) {
+        FluidConnectionGameTestBody.fluidTotalSurvivesMergeAndNbtLoad(context);
+    }
+
+    /** Partial transfer into a congested neighbour keeps both cached totals exact. */
+    @GameTest(template = "empty", batch = "fluidconnection", timeoutTicks = 50)
+    public static void fluidTotalSurvivesPartialTransferBackpressure(GameTestHelper context) {
+        FluidConnectionGameTestBody.fluidTotalSurvivesPartialTransferBackpressure(context);
+    }
+
 }
