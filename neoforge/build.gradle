@@ -68,6 +68,12 @@ neoForge {
             if (project.hasProperty('quickPlayBenchmark')) {
                 programArguments.addAll(['--quickPlaySingleplayer', 'New World'])
             }
+            if (project.hasProperty('quickPlayServer')) {
+                programArguments.addAll(['--quickPlayMultiplayer', project.property('quickPlayServer').toString()])
+            }
+            if (project.hasProperty('clientUsername')) {
+                programArguments.addAll(['--username', project.property('clientUsername').toString()])
+            }
         }
         server {
             server()
