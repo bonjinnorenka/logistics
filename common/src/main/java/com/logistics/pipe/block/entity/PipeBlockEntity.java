@@ -26,7 +26,9 @@ import com.logistics.pipe.modules.WeatheringModule;
 import com.logistics.pipe.item.ModuleItem;
 import com.logistics.pipe.network.LogisticsWorldData;
 import com.logistics.pipe.network.NetworkRegistry;
+import com.logistics.pipe.network.PipeTransitSyncDispatcher;
 import com.logistics.pipe.network.PipeNetwork;
+import com.logistics.pipe.network.packet.PipeTransitSyncPacket;
 import com.logistics.pipe.runtime.PipeRuntime;
 import com.logistics.pipe.render.PipeStaticVisualState;
 import com.logistics.core.lib.pipe.TravelingItem;
@@ -53,6 +55,7 @@ import net.minecraft.nbt.Tag;
 import net.minecraft.resources.RegistryOps;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
@@ -62,8 +65,16 @@ import org.jetbrains.annotations.Nullable;
 public class PipeBlockEntity extends BaseBlockEntity
         implements PipeConnection, AcceptsLowTierEnergy, DirectEnergyReceiver, HasItemStorage, HasEnergyStorage, IPipeAccess {
     public static final int VIRTUAL_CAPACITY = 5 * 64;
+    private static final String COMPACT_STATIC_SYNC = "CompactStaticSync";
     private final List<TravelingItem> travelingItems = new ArrayList<>();
     private final CompoundTag moduleState = new CompoundTag();
+
+    // Compact client transit sync. Ids are transient per pipe and never persisted; the authoritative
+    // simulation remains the server-side TravelingItem list above.
+    private int nextTransitSyncId = 1;
+    private final List<PipeTransitSyncPacket.Entry> pendingTransitUpserts = new ArrayList<>();
+    private final List<Integer> pendingTransitRemovals = new ArrayList<>();
+    private boolean pendingTransitFullSync;
 
     // Tracks changes in connected sides so modules can react deterministically.
     private int lastConnectionsMask = -1;
@@ -309,6 +320,90 @@ public class PipeBlockEntity extends BaseBlockEntity
         return travelingItems;
     }
 
+    private int ensureTransitSyncId(TravelingItem item) {
+        if (item.getSyncId() == 0) {
+            item.setSyncId(nextTransitSyncId++);
+            if (nextTransitSyncId == 0) {
+                nextTransitSyncId = 1;
+            }
+        }
+        return item.getSyncId();
+    }
+
+    /** Queue an insertion for the compact per-tick delta packet. */
+    public void queueTransitUpsert(TravelingItem item) {
+        queueTransitUpsert(item, true);
+    }
+
+    /** Queue a direction/progress change without reserializing the unchanged item stack. */
+    public void queueTransitStateUpdate(TravelingItem item) {
+        queueTransitUpsert(item, false);
+    }
+
+    private void queueTransitUpsert(TravelingItem item, boolean includeStack) {
+        if (level == null || level.isClientSide()) return;
+        ensureTransitSyncId(item);
+        pendingTransitUpserts.add(PipeTransitSyncPacket.Entry.from(item, includeStack));
+        pendingTransitRemovals.remove(Integer.valueOf(item.getSyncId()));
+    }
+
+    /** Queue removal of cargo that will not naturally age out on the client during a pipe hand-off. */
+    public void queueTransitRemoval(TravelingItem item) {
+        if (level == null || level.isClientSide() || item.getSyncId() == 0) return;
+        pendingTransitUpserts.removeIf(entry -> entry.id() == item.getSyncId());
+        if (!pendingTransitRemovals.contains(item.getSyncId())) {
+            pendingTransitRemovals.add(item.getSyncId());
+        }
+    }
+
+    /** Replace the client's list wholesale after structural changes such as item splitting. */
+    public void queueTransitFullSync() {
+        if (level == null || level.isClientSide()) return;
+        pendingTransitFullSync = true;
+        markPersistentStateDirty();
+    }
+
+    /** Mark traveling-cargo NBT dirty without treating visual motion as a comparator-output change. */
+    public void markPersistentStateDirty() {
+        if (level instanceof ServerLevel serverLevel) {
+            serverLevel.getChunkAt(getBlockPos()).setUnsaved(true);
+        }
+    }
+
+    /** Build a full visual snapshot for a player that has just received this chunk. */
+    public PipeTransitSyncPacket createFullTransitSyncPacket() {
+        List<PipeTransitSyncPacket.Entry> entries = new ArrayList<>(travelingItems.size());
+        for (TravelingItem item : travelingItems) {
+            ensureTransitSyncId(item);
+            entries.add(PipeTransitSyncPacket.Entry.from(item));
+        }
+        return new PipeTransitSyncPacket(List.of(new PipeTransitSyncPacket.PipeBatch(getBlockPos(), true, entries, List.of())));
+    }
+
+    /** Send queued transit changes once per block-entity tick instead of serializing persistent NBT. */
+    public void flushTransitSync() {
+        if (level == null || level.isClientSide()) return;
+        if (!pendingTransitFullSync && pendingTransitUpserts.isEmpty() && pendingTransitRemovals.isEmpty()) return;
+
+        PipeTransitSyncPacket packet;
+        if (pendingTransitFullSync) {
+            packet = createFullTransitSyncPacket();
+        } else {
+            packet = new PipeTransitSyncPacket(List.of(new PipeTransitSyncPacket.PipeBatch(
+                    getBlockPos(), false, List.copyOf(pendingTransitUpserts), List.copyOf(pendingTransitRemovals))));
+        }
+        pendingTransitFullSync = false;
+        pendingTransitUpserts.clear();
+        pendingTransitRemovals.clear();
+        if (level instanceof ServerLevel serverLevel) {
+            // Moving cargo changes persistent block-entity data, but it is not a comparator-output
+            // change. Mark the chunk dirty directly instead of BlockEntity.setChanged(), whose neighbor
+            // update scan dominates large pipe networks when invoked for every hand-off.
+            serverLevel.getChunkAt(getBlockPos()).setUnsaved(true);
+            PipeTransitSyncDispatcher.queue(serverLevel, packet.pipes().getFirst());
+        }
+    }
+
     /**
      * Client sync view of this block entity. Provider dispatch queues are server runtime state and
      * can be orders of magnitude larger than render state, so they are persisted to disk but never
@@ -316,8 +411,27 @@ public class PipeBlockEntity extends BaseBlockEntity
      */
     @Override
     public CompoundTag getUpdateTag(HolderLookup.Provider registries) {
-        return filterProviderDispatchQueuesForSync(super.getUpdateTag(registries));
+        return filterServerOnlyTransitStateForSync(
+                filterProviderDispatchQueuesForSync(super.getUpdateTag(registries)));
     }
+
+    /**
+     * Persistent cargo is server-authoritative save data, not client render state. Compact transit
+     * snapshots carry the visual form after the vanilla chunk packet arrives.
+     */
+    static CompoundTag filterServerOnlyTransitStateForSync(CompoundTag tag) {
+        CompoundTag filteredTag = shallowCopy(tag);
+        Tag logisticsTag = tag.get(DATA_KEY);
+        CompoundTag filteredLogisticsData = logisticsTag instanceof CompoundTag logisticsData
+                ? shallowCopy(logisticsData)
+                : new CompoundTag();
+        filteredLogisticsData.remove("ItemsInTransit");
+        filteredLogisticsData.remove("InTransitRestoreEpoch");
+        filteredLogisticsData.putBoolean(COMPACT_STATIC_SYNC, true);
+        filteredTag.put(DATA_KEY, filteredLogisticsData);
+        return filteredTag;
+    }
+
 
     /** Returns {@code tag}, or a copy with provider dispatch queues removed when they are present. */
     static CompoundTag filterProviderDispatchQueuesForSync(CompoundTag tag) {
@@ -397,7 +511,7 @@ public class PipeBlockEntity extends BaseBlockEntity
 
         // Save module state
         if (!moduleState.isEmpty()) {
-            pipeData.put("ModuleState", moduleState);
+            pipeData.put("ModuleState", moduleState.copy());
         }
 
         // Save connection types (for client rendering)
@@ -429,21 +543,26 @@ public class PipeBlockEntity extends BaseBlockEntity
 
         long readStart = System.nanoTime();
 
-        // Load traveling items
-        travelingItems.clear();
-        NbtCompat.ifHasList(pipeData, "ItemsInTransit", itemsList -> {
-            RegistryOps<Tag> ops = registries.createSerializationContext(NbtOps.INSTANCE);
-            for (int i = 0; i < itemsList.size(); i++) {
-                NbtCompat.ifHasCompoundAt(itemsList, i, itemTag ->
-                    TravelingItem.CODEC.parse(ops, itemTag).result().ifPresentOrElse(
-                        travelingItems::add,
-                        () -> LogisticsMod.LOGGER.warn(
-                                "[Logistics] Skipping unreadable TravelingItem at {}", getBlockPos())));
-            }
-        });
+        // Compact static sync deliberately omits ItemsInTransit and is explicitly marked as such.
+        // Unmarked authoritative persistence data keeps the legacy semantics: an absent key means
+        // empty cargo, so loading old empty-save data into an existing block entity must clear it.
+        boolean compactStaticSync = NbtCompat.getBoolean(pipeData, COMPACT_STATIC_SYNC, false);
+        if (!compactStaticSync || pipeData.contains("ItemsInTransit")) {
+            travelingItems.clear();
+            NbtCompat.ifHasList(pipeData, "ItemsInTransit", itemsList -> {
+                RegistryOps<Tag> ops = registries.createSerializationContext(NbtOps.INSTANCE);
+                for (int i = 0; i < itemsList.size(); i++) {
+                    NbtCompat.ifHasCompoundAt(itemsList, i, itemTag ->
+                        TravelingItem.CODEC.parse(ops, itemTag).result().ifPresentOrElse(
+                            travelingItems::add,
+                            () -> LogisticsMod.LOGGER.warn(
+                                    "[Logistics] Skipping unreadable TravelingItem at {}", getBlockPos())));
+                }
+            });
 
-        inTransitRestoreEpoch = NbtCompat.getLong(pipeData, "InTransitRestoreEpoch", 0);
-        nextInTransitOrderRestoreAttempt = 0;
+            inTransitRestoreEpoch = NbtCompat.getLong(pipeData, "InTransitRestoreEpoch", 0);
+            nextInTransitOrderRestoreAttempt = 0;
+        }
 
         // Load module state
         // CompoundTag lacks clear() method, so copy keys then remove each
@@ -595,6 +714,9 @@ public class PipeBlockEntity extends BaseBlockEntity
         if (level == null || level.isClientSide()) {
             return;
         }
+        if (level instanceof ServerLevel serverLevel) {
+            PipeTransitSyncDispatcher.queuePipeRemoved(serverLevel, pos);
+        }
         if (getBlockState().getBlock() instanceof PipeBlock pipeBlock) {
             pipeBlock.getPipe().detachModules(this);
         }
@@ -604,6 +726,10 @@ public class PipeBlockEntity extends BaseBlockEntity
                     destination -> NetworkRegistry.getNetwork(level, destination));
             dropItem(level, pos, item);
         }
+        travelingItems.clear();
+        pendingTransitFullSync = false;
+        pendingTransitUpserts.clear();
+        pendingTransitRemovals.clear();
         dropChassisModules(pos);
         NetworkRegistry.removePipe(level, pos);
     }
@@ -839,9 +965,8 @@ public class PipeBlockEntity extends BaseBlockEntity
             newItem.setInsertedAtGameTime(level.getGameTime());
         }
         travelingItems.add(newItem);
-        // Note: Per-item sync matches pre-refactoring behavior. Could potentially be
-        // batched at tick boundaries for high-throughput pipes, but unchanged for now.
-        markDirtyAndSync();
+        markPersistentStateDirty();
+        queueTransitUpsert(newItem);
     }
 
     /**
@@ -865,7 +990,8 @@ public class PipeBlockEntity extends BaseBlockEntity
         if (source.isProviderReturnDelivery()) newItem.markProviderReturnDelivery();
         newItem.copyPersistedCargoFrom(source);
         travelingItems.add(newItem);
-        markDirtyAndSync();
+        markPersistentStateDirty();
+        queueTransitUpsert(newItem);
     }
 
     private float getInitialSpeed() {

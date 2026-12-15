@@ -2,6 +2,7 @@ package com.logistics.neoforge;
 
 import com.logistics.core.fluid.CrudeOilEffects;
 import com.logistics.pipe.network.NetworkRegistry;
+import com.logistics.pipe.network.PipeTransitSyncDispatcher;
 import com.logistics.power.cable.CableNetworkManager;
 import net.minecraft.server.level.ServerLevel;
 import net.neoforged.bus.api.IEventBus;
@@ -18,6 +19,7 @@ public final class NeoForgeNetworkTickHandler {
     }
 
     private static void onServerTick(ServerTickEvent.Post event) {
+        PipeTransitSyncDispatcher.flushAll(event.getServer());
         NetworkRegistry.tickNetworks(event.getServer());
         CableNetworkManager.tickAll(event.getServer());
         CrudeOilEffects.tickAll(event.getServer());
@@ -31,11 +33,13 @@ public final class NeoForgeNetworkTickHandler {
      * loaded in this JVM and appear to be a live gateway from the previous one.
      */
     private static void onServerStopping(net.neoforged.neoforge.event.server.ServerStoppingEvent event) {
+        PipeTransitSyncDispatcher.clear();
         com.logistics.pipe.remote.GatewayPairRegistry.get().clear();
     }
 
     private static void onLevelUnload(LevelEvent.Unload event) {
         if (event.getLevel() instanceof ServerLevel level) {
+            PipeTransitSyncDispatcher.clearLevel(level);
             NetworkRegistry.clearLevel(level);
             CableNetworkManager.clearLevel(level);
         }

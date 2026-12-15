@@ -40,6 +40,30 @@ class PipeBlockEntitySyncFilterTest {
         assertThat(PipeBlockEntity.filterProviderDispatchQueuesForSync(root)).isSameAs(root);
     }
 
+    @Test
+    @DisplayName("in-transit cargo and restore accounting are removed from client sync tags")
+    void transitStateIsFilteredWithoutMutatingPersistentTag() {
+        CompoundTag root = new CompoundTag();
+        CompoundTag logistics = new CompoundTag();
+        logistics.put("ItemsInTransit", new ListTag());
+        logistics.putLong("InTransitRestoreEpoch", 42);
+        logistics.putInt("PowerMask", 3);
+        root.put("LogisticsData", logistics);
+
+        CompoundTag filtered = PipeBlockEntity.filterServerOnlyTransitStateForSync(root);
+        CompoundTag filteredLogistics = filtered.getCompound("LogisticsData");
+
+        assertThat(filteredLogistics.contains("ItemsInTransit")).isFalse();
+        assertThat(filteredLogistics.contains("InTransitRestoreEpoch")).isFalse();
+        assertThat(filteredLogistics.getInt("PowerMask")).isEqualTo(3);
+        assertThat(logistics.contains("ItemsInTransit"))
+                .as("filtering must not erase persistent save data")
+                .isTrue();
+        assertThat(logistics.getLong("InTransitRestoreEpoch")).isEqualTo(42);
+    }
+
+
+
     private static CompoundTag syncTagWithQueues() {
         CompoundTag root = new CompoundTag();
         CompoundTag logistics = new CompoundTag();
