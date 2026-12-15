@@ -18,14 +18,14 @@ class RequesterLayoutTest {
 
         assertThat(scaleThree.style).isEqualTo(RequesterLayout.Style.STANDARD);
         assertThat(scaleThree.imageWidth).isEqualTo(266);
-        assertThat(scaleThree.imageHeight).isEqualTo(276);
+        assertThat(scaleThree.imageHeight).isEqualTo(284);
         assertThat(scaleThree.cols).isEqualTo(14);
         assertThat(scaleThree.rows).isEqualTo(10);
         assertThat(scaleThree.cellSize).isEqualTo(18);
         assertThat(scaleThree.cols * scaleThree.rows).isEqualTo(140);
 
         assertThat(scaleFour.imageWidth).isEqualTo(230);
-        assertThat(scaleFour.imageHeight).isEqualTo(240);
+        assertThat(scaleFour.imageHeight).isEqualTo(248);
         assertThat(scaleFour.cols).isEqualTo(12);
         assertThat(scaleFour.rows).isEqualTo(8);
         assertThat(scaleFour.cols * scaleFour.rows).isEqualTo(96);
@@ -82,10 +82,51 @@ class RequesterLayoutTest {
         assertThat(layout.imageWidth).isEqualTo(176);
         assertThat(layout.cols).isEqualTo(9);
         assertThat(layout.rows).isEqualTo(6);
-        assertThat(layout.footerHeight).isEqualTo(96);
+        assertThat(layout.footerHeight).isEqualTo(99);
         assertThat(layout.control(RequesterLayout.Control.REFRESH)).isNull();
         assertThat(layout.control(RequesterLayout.Control.PRESETS)).isNull();
         assertLayoutUsable("fallback standard", layout);
+    }
+
+
+    @Test
+    @DisplayName("Standard rendered frames keep visual gaps at the outer border, header, footer, and popup")
+    void standardRenderedFramesKeepVisualGaps() {
+        int[][] sizes = {
+            {640, 360},
+            {480, 270},
+            {427, 240}
+        };
+        for (int[] size : sizes) {
+            for (boolean popupOpen : new boolean[] {false, true}) {
+                RequesterLayout.Metrics layout = RequesterLayout.compute(size[0], size[1], popupOpen, standard());
+                assertStandardRenderedFrameClearances(
+                        size[0] + "x" + size[1] + (popupOpen ? " popup" : ""), layout);
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("compressed Standard keeps consistent spacing between adjacent operation buttons")
+    void compressedStandardOperationButtonsKeepConsistentSpacing() {
+        RequesterLayout.Metrics layout = RequesterLayout.compute(480, 270, false, standard());
+
+        assertSequentialGaps("filter row", layout, List.of(
+                RequesterLayout.Control.FILTER,
+                RequesterLayout.Control.SORT,
+                RequesterLayout.Control.SORT_DIRECTION,
+                RequesterLayout.Control.CONTENT,
+                RequesterLayout.Control.MORE));
+        assertSequentialGaps("amount row", layout, List.of(
+                RequesterLayout.Control.AMOUNT_MINUS_HUGE,
+                RequesterLayout.Control.AMOUNT_MINUS_LARGE,
+                RequesterLayout.Control.AMOUNT_MINUS,
+                RequesterLayout.Control.AMOUNT_BOX,
+                RequesterLayout.Control.AMOUNT_PLUS,
+                RequesterLayout.Control.AMOUNT_PLUS_SMALL,
+                RequesterLayout.Control.AMOUNT_PLUS_LARGE,
+                RequesterLayout.Control.QUICK_ONE,
+                RequesterLayout.Control.QUICK_MAX));
     }
 
     @Test
@@ -305,6 +346,81 @@ class RequesterLayoutTest {
         assertThat(layout.selectionText.bottom()).as(label + " selection text bottom").isLessThanOrEqualTo(layout.imageHeight);
     }
 
+
+
+    private static void assertStandardRenderedFrameClearances(String label, RequesterLayout.Metrics layout) {
+        int frame = RequesterLayout.FRAME_THICKNESS;
+        int border = RequesterLayout.OUTER_BORDER_THICKNESS;
+        int gap = 2;
+        int listRight = layout.listX + layout.cols * layout.cellSize;
+        int gridFrameLeft = layout.listX - frame;
+        int gridFrameTop = layout.listY - frame;
+        int gridFrameRight = listRight + frame;
+        int gridFrameBottom = layout.contentBottom + frame;
+        int outerBottomBorderTop = layout.imageHeight - border;
+
+        assertThat(gridFrameLeft - border).as(label + " grid frame left gap").isGreaterThanOrEqualTo(gap);
+        assertThat(layout.imageWidth - border - gridFrameRight)
+                .as(label + " grid frame right gap").isGreaterThanOrEqualTo(gap);
+        for (RequesterLayout.Control control : List.of(
+                RequesterLayout.Control.BACK,
+                RequesterLayout.Control.SETTINGS,
+                RequesterLayout.Control.PAGE_PREVIOUS,
+                RequesterLayout.Control.PAGE_NEXT)) {
+            assertThat(gridFrameTop - layout.control(control).bottom())
+                    .as(label + " header " + control + " gap").isGreaterThanOrEqualTo(gap);
+        }
+
+        RequesterLayout.Rect search = layout.control(RequesterLayout.Control.SEARCH);
+        assertThat(search.y() - gridFrameBottom).as(label + " search gap below grid frame")
+                .isGreaterThanOrEqualTo(gap);
+        assertThat(layout.bottomY - search.bottom()).as(label + " footer gap below search")
+                .isGreaterThanOrEqualTo(gap);
+        assertThat(outerBottomBorderTop - (layout.selectionSlot.bottom() + frame))
+                .as(label + " selection frame bottom gap").isGreaterThanOrEqualTo(gap);
+        assertThat(outerBottomBorderTop - layout.control(RequesterLayout.Control.REQUEST).bottom())
+                .as(label + " request bottom gap").isGreaterThanOrEqualTo(gap);
+        for (Map.Entry<RequesterLayout.Control, RequesterLayout.Rect> entry : layout.controls().entrySet()) {
+            if (isStandardPopupControl(entry.getKey()) && layout.popupBounds != null) continue;
+            assertThat(outerBottomBorderTop - entry.getValue().bottom())
+                    .as(label + " outer bottom gap " + entry.getKey()).isGreaterThanOrEqualTo(gap);
+        }
+
+        if (layout.popupBounds != null) {
+            RequesterLayout.Rect bounds = layout.popupBounds;
+            assertThat(bounds.x() - layout.listX).as(label + " popup left gap inside grid")
+                    .isGreaterThanOrEqualTo(gap);
+            assertThat(listRight - bounds.right()).as(label + " popup right gap inside grid")
+                    .isGreaterThanOrEqualTo(gap);
+            assertThat(bounds.y() - layout.listY).as(label + " popup top gap inside grid")
+                    .isGreaterThanOrEqualTo(gap);
+            assertThat(layout.contentBottom - bounds.bottom()).as(label + " popup bottom gap inside grid")
+                    .isGreaterThanOrEqualTo(gap);
+            for (Map.Entry<RequesterLayout.Control, RequesterLayout.Rect> entry : layout.controls().entrySet()) {
+                if (!isStandardPopupControl(entry.getKey())) continue;
+                RequesterLayout.Rect rect = entry.getValue();
+                assertThat(rect.x() - bounds.x()).as(label + " popup padding left " + entry.getKey())
+                        .isGreaterThanOrEqualTo(gap);
+                assertThat(bounds.right() - rect.right()).as(label + " popup padding right " + entry.getKey())
+                        .isGreaterThanOrEqualTo(gap);
+                assertThat(rect.y() - bounds.y()).as(label + " popup padding top " + entry.getKey())
+                        .isGreaterThanOrEqualTo(gap);
+                assertThat(bounds.bottom() - rect.bottom()).as(label + " popup padding bottom " + entry.getKey())
+                        .isGreaterThanOrEqualTo(gap);
+            }
+        }
+    }
+
+    private static void assertSequentialGaps(
+            String label, RequesterLayout.Metrics layout, List<RequesterLayout.Control> controls) {
+        for (int i = 1; i < controls.size(); i++) {
+            RequesterLayout.Rect previous = layout.control(controls.get(i - 1));
+            RequesterLayout.Rect current = layout.control(controls.get(i));
+            assertThat(current.x() - previous.right())
+                    .as(label + " gap " + controls.get(i - 1) + " / " + controls.get(i))
+                    .isGreaterThanOrEqualTo(2);
+        }
+    }
 
     private static boolean isStandardPopupControl(RequesterLayout.Control control) {
         return switch (control) {

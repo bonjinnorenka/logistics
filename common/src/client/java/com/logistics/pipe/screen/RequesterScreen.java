@@ -988,22 +988,28 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         int x = leftPos, y = topPos;
         // Vanilla-like light panel with a simple bevel, matching the visual language of the
         // old Logistics Pipes requester without copying its texture assets.
+        int border = RequesterLayout.OUTER_BORDER_THICKNESS;
         graphics.fill(x, y, x + imageWidth, y + imageHeight, 0xFFC6C6C6);
-        graphics.fill(x, y, x + imageWidth, y + 2, 0xFFFFFFFF);
-        graphics.fill(x, y, x + 2, y + imageHeight, 0xFFFFFFFF);
-        graphics.fill(x, y + imageHeight - 2, x + imageWidth, y + imageHeight, 0xFF555555);
-        graphics.fill(x + imageWidth - 2, y, x + imageWidth, y + imageHeight, 0xFF555555);
-        graphics.fill(x + 3, y + 3, x + imageWidth - 3, y + imageHeight - 3, 0xFFC6C6C6);
+        graphics.fill(x, y, x + imageWidth, y + border, 0xFFFFFFFF);
+        graphics.fill(x, y, x + border, y + imageHeight, 0xFFFFFFFF);
+        graphics.fill(x, y + imageHeight - border, x + imageWidth, y + imageHeight, 0xFF555555);
+        graphics.fill(x + imageWidth - border, y, x + imageWidth, y + imageHeight, 0xFF555555);
+        graphics.fill(x + border + 1, y + border + 1, x + imageWidth - border - 1,
+                y + imageHeight - border - 1, 0xFFC6C6C6);
 
+        int frame = RequesterLayout.FRAME_THICKNESS;
         int listRight = listX + cols * cell();
         int listBottom = listY + rows * cell();
-        graphics.fill(listX - 2, listY - 2, listRight + 2, listBottom + 2, 0xFF4A4A4A);
-        graphics.fill(listX - 1, listY - 1, listRight + 1, listBottom + 1, 0xFF8B8B8B);
+        graphics.fill(listX - frame, listY - frame, listRight + frame, listBottom + frame, 0xFF4A4A4A);
+        graphics.fill(listX - frame + 1, listY - frame + 1, listRight + frame - 1, listBottom + frame - 1,
+                0xFF8B8B8B);
         graphics.fill(listX, listY, listRight, listBottom, 0xFF9D9D9D);
 
         RequesterLayout.Rect slot = absoluteRect(layout.selectionSlot);
-        graphics.fill(slot.x() - 2, slot.y() - 2, slot.right() + 2, slot.bottom() + 2, 0xFF4A4A4A);
-        graphics.fill(slot.x() - 1, slot.y() - 1, slot.right() + 1, slot.bottom() + 1, 0xFF8B8B8B);
+        graphics.fill(slot.x() - frame, slot.y() - frame, slot.right() + frame, slot.bottom() + frame,
+                0xFF4A4A4A);
+        graphics.fill(slot.x() - frame + 1, slot.y() - frame + 1, slot.right() + frame - 1,
+                slot.bottom() + frame - 1, 0xFF8B8B8B);
         graphics.fill(slot.x(), slot.y(), slot.right(), slot.bottom(), 0xFF9D9D9D);
     }
 
@@ -1084,7 +1090,8 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         String pos = visible.size() + " " + Component.translatable("gui.logistics.requester.types").getString();
         boolean standard = layout.style == RequesterLayout.Style.STANDARD;
         int posX = standard ? leftPos + 43 : listX;
-        graphics.drawString(font, pos, posX, listY - 10, 0x333333, false);
+        int posY = standard ? topPos + 6 : listY - 10;
+        graphics.drawString(font, pos, posX, posY, 0x333333, false);
         if (!standard) {
             if (System.currentTimeMillis() - lastResultTime < 10_000 && !status.isEmpty()) {
                 graphics.drawString(font, status, listX + 74, listY - 10,
@@ -1514,7 +1521,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         int page = RequesterLayout.currentPage(visible.size(), cols, rows, scrollRow);
         if (layout.style == RequesterLayout.Style.STANDARD) {
             String pages = page + "/" + totalPages;
-            graphics.drawString(font, pages, imageWidth - 72, 9, 0x333333, false);
+            graphics.drawString(font, pages, imageWidth - 72, 6, 0x333333, false);
             return;
         }
         String heading = tr("gui.logistics.requester.title");

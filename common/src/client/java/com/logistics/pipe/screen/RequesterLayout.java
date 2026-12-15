@@ -8,16 +8,31 @@ import java.util.Map;
 public final class RequesterLayout {
     public static final int CELL = 20;
     public static final int STANDARD_CELL = 18;
+    public static final int FRAME_THICKNESS = 2;
+    public static final int OUTER_BORDER_THICKNESS = 2;
 
     private static final int SCREEN_MARGIN = 6;
     private static final int CONTROL_HEIGHT = 16;
+    private static final int VISUAL_GAP = 2;
+    private static final int HEADER_CONTROL_BOTTOM = 17;
+    private static final int STANDARD_LIST_Y = HEADER_CONTROL_BOTTOM + VISUAL_GAP + FRAME_THICKNESS;
+    private static final int SEARCH_HEIGHT = 15;
+    private static final int SEARCH_TO_FOOTER = FRAME_THICKNESS + VISUAL_GAP + SEARCH_HEIGHT + VISUAL_GAP;
+    private static final int AMOUNT_ROW_Y = 18;
+    private static final int SELECTION_ROW_Y = 36;
+    private static final int SELECTION_SLOT_SIZE = 20;
+    private static final int FALLBACK_QUICK_ROW_Y = 58;
+    private static final int COMPRESSED_BOTTOM_RESERVE = SELECTION_ROW_Y + SELECTION_SLOT_SIZE
+            + FRAME_THICKNESS + VISUAL_GAP + OUTER_BORDER_THICKNESS;
+    private static final int FALLBACK_BOTTOM_RESERVE = FALLBACK_QUICK_ROW_Y + CONTROL_HEIGHT
+            + VISUAL_GAP + OUTER_BORDER_THICKNESS;
     private static final int SPACIOUS_LIST_X = 16;
     private static final int SPACIOUS_LIST_Y = 38;
     private static final int COMPACT_LIST_X = 10;
     private static final int COMPACT_LIST_Y = 30;
     private static final int POPUP_ROW_WIDTH = 312;
-    private static final int COMPRESSED_PANEL_FOOTER = 78;
-    private static final int FALLBACK_PANEL_FOOTER = 96;
+    private static final int COMPRESSED_PANEL_FOOTER = SEARCH_TO_FOOTER + COMPRESSED_BOTTOM_RESERVE;
+    private static final int FALLBACK_PANEL_FOOTER = SEARCH_TO_FOOTER + FALLBACK_BOTTOM_RESERVE;
 
     private RequesterLayout() {}
 
@@ -172,27 +187,27 @@ public final class RequesterLayout {
         boolean compressedPanel = targetCols >= 12;
         int footerReserve = compressedPanel ? COMPRESSED_PANEL_FOOTER : FALLBACK_PANEL_FOOTER;
         int targetRows = compressedPanel
-                ? clampInt((screenHeight - 30 - 18 - footerReserve) / STANDARD_CELL, 1, 10)
+                ? clampInt((screenHeight - 12 - STANDARD_LIST_Y - footerReserve) / STANDARD_CELL, 1, 10)
                 : 10;
         int preferredWidth = targetCols * STANDARD_CELL + 14;
-        int preferredHeight = targetRows * STANDARD_CELL + 18 + footerReserve;
+        int preferredHeight = targetRows * STANDARD_CELL + STANDARD_LIST_Y + footerReserve;
         int imageWidth = Math.min(preferredWidth, availableWidth);
         int imageHeight = Math.min(preferredHeight, availableHeight);
 
-        int listY = 18;
+        int listY = STANDARD_LIST_Y;
         int cols = Math.max(1, Math.min(targetCols, (imageWidth - 14) / STANDARD_CELL));
         int rows = Math.max(1, Math.min(targetRows, (imageHeight - listY - footerReserve) / STANDARD_CELL));
         int listX = Math.max(4, (imageWidth - cols * STANDARD_CELL) / 2);
         int contentBottom = listY + rows * STANDARD_CELL;
-        int bottomY = contentBottom + 20;
+        int bottomY = contentBottom + SEARCH_TO_FOOTER;
 
         EnumMap<Control, Rect> controls = new EnumMap<>(Control.class);
         controls.put(Control.BACK, new Rect(6, 4, 16, 13));
         controls.put(Control.SETTINGS, new Rect(24, 4, 16, 13));
         controls.put(Control.PAGE_PREVIOUS, new Rect(imageWidth - 46, 4, 16, 13));
         controls.put(Control.PAGE_NEXT, new Rect(imageWidth - 28, 4, 16, 13));
-        controls.put(Control.SEARCH, new Rect(listX, contentBottom + 3,
-                Math.max(40, imageWidth - listX * 2), 15));
+        controls.put(Control.SEARCH, new Rect(listX, contentBottom + FRAME_THICKNESS + VISUAL_GAP,
+                Math.max(40, imageWidth - listX * 2), SEARCH_HEIGHT));
 
         PanelLayout panel = compressedPanel
                 ? layoutCompressedStandardPanel(controls, listX, cols, bottomY)
@@ -201,8 +216,8 @@ public final class RequesterLayout {
         Rect popupBounds = null;
         if (popupOpen) {
             popupBounds = compressedPanel
-                    ? addCompressedOverlayPopup(controls, listX, cols * STANDARD_CELL, bottomY)
-                    : addFallbackOverlayPopup(controls, fallbackPanelX(imageWidth), fallbackPanelWidth(imageWidth), bottomY);
+                    ? addCompressedOverlayPopup(controls, listX, listY, cols, rows, imageHeight)
+                    : addFallbackOverlayPopup(controls, listX, listY, cols, rows, imageHeight);
         }
 
         SelectionInfoMode selectionInfoMode = panel.selectionText().width() >= 44
@@ -222,19 +237,19 @@ public final class RequesterLayout {
                 new Segment(Control.SORT_DIRECTION, 102, 18),
                 new Segment(Control.CONTENT, 122, 58),
                 new Segment(Control.MORE, 182, 34)));
-        addRowStretch(controls, innerX, bottomY + 18, innerWidth, 214, List.of(
+        addRowStretch(controls, innerX, bottomY + AMOUNT_ROW_Y, innerWidth, 225, List.of(
                 new Segment(Control.AMOUNT_MINUS_HUGE, 0, 20),
-                new Segment(Control.AMOUNT_MINUS_LARGE, 21, 20),
-                new Segment(Control.AMOUNT_MINUS, 42, 16),
-                new Segment(Control.AMOUNT_BOX, 58, 52),
-                new Segment(Control.AMOUNT_PLUS, 110, 16),
-                new Segment(Control.AMOUNT_PLUS_SMALL, 127, 20),
-                new Segment(Control.AMOUNT_PLUS_LARGE, 148, 22),
-                new Segment(Control.QUICK_ONE, 171, 16),
-                new Segment(Control.QUICK_MAX, 188, 26)));
+                new Segment(Control.AMOUNT_MINUS_LARGE, 22, 20),
+                new Segment(Control.AMOUNT_MINUS, 44, 16),
+                new Segment(Control.AMOUNT_BOX, 63, 52),
+                new Segment(Control.AMOUNT_PLUS, 117, 16),
+                new Segment(Control.AMOUNT_PLUS_SMALL, 135, 20),
+                new Segment(Control.AMOUNT_PLUS_LARGE, 157, 22),
+                new Segment(Control.QUICK_ONE, 181, 16),
+                new Segment(Control.QUICK_MAX, 199, 26)));
 
-        int selectionY = bottomY + 36;
-        Rect selectionSlot = new Rect(innerX, selectionY, 20, 20);
+        int selectionY = bottomY + SELECTION_ROW_Y;
+        Rect selectionSlot = new Rect(innerX, selectionY, SELECTION_SLOT_SIZE, SELECTION_SLOT_SIZE);
         int requestWidth = clampInt(innerWidth * 28 / 100, 54, 76);
         Rect request = new Rect(innerX + innerWidth - requestWidth, selectionY, requestWidth, 20);
         controls.put(Control.REQUEST, request);
@@ -254,7 +269,7 @@ public final class RequesterLayout {
                 new Segment(Control.SORT, 40, 52),
                 new Segment(Control.SORT_DIRECTION, 94, 16),
                 new Segment(Control.CONTENT, 112, 50)));
-        addRow(controls, innerX, bottomY + 18, innerWidth, 162, List.of(
+        addRow(controls, innerX, bottomY + AMOUNT_ROW_Y, innerWidth, 162, List.of(
                 new Segment(Control.AMOUNT_MINUS_HUGE, 0, 20),
                 new Segment(Control.AMOUNT_MINUS_LARGE, 22, 20),
                 new Segment(Control.AMOUNT_MINUS, 44, 16),
@@ -263,8 +278,8 @@ public final class RequesterLayout {
                 new Segment(Control.AMOUNT_PLUS_SMALL, 118, 20),
                 new Segment(Control.AMOUNT_PLUS_LARGE, 140, 22)));
 
-        int selectionY = bottomY + 36;
-        Rect selectionSlot = new Rect(innerX, selectionY, 20, 20);
+        int selectionY = bottomY + SELECTION_ROW_Y;
+        Rect selectionSlot = new Rect(innerX, selectionY, SELECTION_SLOT_SIZE, SELECTION_SLOT_SIZE);
         int requestWidth = Math.max(42, Math.min(59, innerWidth * 59 / 162));
         Rect request = new Rect(innerX + innerWidth - requestWidth, selectionY, requestWidth, 20);
         controls.put(Control.REQUEST, request);
@@ -272,25 +287,19 @@ public final class RequesterLayout {
         Rect selectionText = new Rect(selectionTextX, selectionY + 1,
                 Math.max(0, request.x() - selectionTextX - 4), 19);
 
-        addRow(controls, innerX, bottomY + 58, innerWidth, 162, List.of(
+        addRow(controls, innerX, bottomY + FALLBACK_QUICK_ROW_Y, innerWidth, 162, List.of(
                 new Segment(Control.QUICK_ONE, 0, 20),
                 new Segment(Control.QUICK_MAX, 24, 36),
                 new Segment(Control.MORE, 132, 30)));
         return new PanelLayout(selectionSlot, selectionText);
     }
 
-    private static int fallbackPanelX(int imageWidth) {
-        int controlWidth = Math.min(162, Math.max(1, imageWidth - 10));
-        return Math.max(5, (imageWidth - controlWidth) / 2);
-    }
-
-    private static int fallbackPanelWidth(int imageWidth) {
-        return imageWidth - fallbackPanelX(imageWidth) * 2;
-    }
-
     private static Rect addCompressedOverlayPopup(
-            EnumMap<Control, Rect> controls, int x, int width, int bottomY) {
-        int y = bottomY - 1;
+            EnumMap<Control, Rect> controls, int listX, int listY, int cols, int rows, int imageHeight) {
+        int height = popupHeight(2);
+        int x = listX + FRAME_THICKNESS + VISUAL_GAP;
+        int width = Math.max(40, cols * STANDARD_CELL - (FRAME_THICKNESS + VISUAL_GAP) * 2);
+        int y = overlayY(listY, rows, height, imageHeight);
         addRowStretch(controls, x, y + 2, width, 216, List.of(
                 new Segment(Control.MORE, 0, 18),
                 new Segment(Control.POPUP_CART, 20, 34),
@@ -298,18 +307,21 @@ public final class RequesterLayout {
                 new Segment(Control.POPUP_HISTORY, 98, 46),
                 new Segment(Control.POPUP_FAVORITE, 146, 16),
                 new Segment(Control.PRESETS, 164, 52)));
-        addRowStretch(controls, x, y + 19, width, 216, List.of(
+        addRowStretch(controls, x, y + 20, width, 216, List.of(
                 new Segment(Control.POPUP_ADD_CART, 0, 18),
                 new Segment(Control.REFRESH, 20, 34),
                 new Segment(Control.POPUP_PRESET_NAME, 56, 72),
                 new Segment(Control.POPUP_SUBMIT_CART, 130, 54),
                 new Segment(Control.POPUP_SAVE, 186, 30)));
-        return new Rect(x - 2, y, width + 4, 35);
+        return new Rect(x - FRAME_THICKNESS, y, width + FRAME_THICKNESS * 2, height);
     }
 
     private static Rect addFallbackOverlayPopup(
-            EnumMap<Control, Rect> controls, int x, int width, int bottomY) {
-        int y = bottomY - 1;
+            EnumMap<Control, Rect> controls, int listX, int listY, int cols, int rows, int imageHeight) {
+        int height = popupHeight(3);
+        int x = listX + FRAME_THICKNESS + VISUAL_GAP;
+        int width = Math.max(40, cols * STANDARD_CELL - (FRAME_THICKNESS + VISUAL_GAP) * 2);
+        int y = overlayY(listY, rows, height, imageHeight);
         addRowStretch(controls, x, y + 2, width, 162, List.of(
                 new Segment(Control.MORE, 0, 18),
                 new Segment(Control.REFRESH, 20, 42),
@@ -324,7 +336,18 @@ public final class RequesterLayout {
         addRowStretch(controls, x, y + 38, width, 162, List.of(
                 new Segment(Control.POPUP_PRESET_NAME, 0, 100),
                 new Segment(Control.POPUP_SAVE, 104, 36)));
-        return new Rect(x - 2, y, width + 4, 55);
+        return new Rect(x - FRAME_THICKNESS, y, width + FRAME_THICKNESS * 2, height);
+    }
+
+    private static int popupHeight(int rows) {
+        return VISUAL_GAP + rows * (CONTROL_HEIGHT + VISUAL_GAP);
+    }
+
+    private static int overlayY(int listY, int rows, int height, int imageHeight) {
+        int topInset = listY + VISUAL_GAP;
+        int bottomAligned = listY + rows * STANDARD_CELL - height - VISUAL_GAP;
+        int maxY = imageHeight - OUTER_BORDER_THICKNESS - VISUAL_GAP - height;
+        return clampInt(bottomAligned, topInset, Math.max(topInset, maxY));
     }
 
     private static int clampInt(int value, int min, int max) {
