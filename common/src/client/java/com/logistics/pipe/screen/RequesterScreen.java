@@ -791,7 +791,10 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
                 && mouseY >= listY && mouseY < listY + rows * cell()) {
             int col = (int) (mouseX - listX) / cell();
             int row = (int) (mouseY - listY) / cell();
+            int x = listX + col * cell();
+            int y = listY + row * cell();
             int index = (scrollRow + row) * cols + col;
+            if (popupCoversCell(x, y)) return true;
             if (index >= 0 && index < visible.size()) {
                 selected = visible.get(index).identity();
                 selectedStack = visible.get(index).item().copy();
@@ -1055,6 +1058,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         for (int i = 0; i < count && first + i < visible.size(); i++) {
             int col = i % cols, row = i / cols;
             int x = listX + col * cell(), y = listY + row * cell();
+            if (popupCoversCell(x, y)) continue;
             RequesterItemEntry entry = visible.get(first + i);
             boolean isSelected = entry.identity().equals(selected);
             graphics.renderItem(entry.item(), x + 1, y + 1);
@@ -1100,6 +1104,13 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
                 graphics.drawString(font, Component.translatable("gui.logistics.requester.updating"), listX + 74, listY - 10, 0x555555, false);
             }
         }
+    }
+
+    private boolean popupCoversCell(int x, int y) {
+        if (!popupVisible() || layout.style != RequesterLayout.Style.STANDARD) return false;
+        RequesterLayout.Rect bounds = absoluteRect(layout.popupBounds);
+        return x < bounds.right() && x + cell() > bounds.x()
+                && y < bounds.bottom() && y + cell() > bounds.y();
     }
 
     private void drawScrollbar(GuiGraphics graphics, int totalRows, int current, int visibleRows) {
@@ -1313,6 +1324,7 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
         if (mode != Mode.BROWSE || mouseX < listX || mouseX >= listX + cols * cell() || mouseY < listY || mouseY >= listY + rows * cell()) return;
         int col = (int) (mouseX - listX) / cell(), row = (int) (mouseY - listY) / cell();
         int index = (scrollRow + row) * cols + col;
+        if (popupCoversCell(listX + col * cell(), listY + row * cell())) return;
         if (index < visible.size()) {
             RequesterItemEntry entry = visible.get(index);
             List<Component> tooltip = new ArrayList<>();
@@ -1349,10 +1361,11 @@ public class RequesterScreen extends AbstractContainerScreen<RequesterScreenHand
                 && mouseY >= listY && mouseY < listY + rows * cell()) {
             int col = (int) (mouseX - listX) / cell();
             int row = (int) (mouseY - listY) / cell();
+            int x = listX + col * cell();
+            int y = listY + row * cell();
             int index = (scrollRow + row) * cols + col;
+            if (popupCoversCell(x, y)) return Optional.empty();
             if (index >= 0 && index < visible.size()) {
-                int x = listX + col * cell();
-                int y = listY + row * cell();
                 return Optional.of(new JeiIngredientHit(
                         visible.get(index).item().copy(), new Rect2i(x, y, cell(), cell())));
             }
