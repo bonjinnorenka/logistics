@@ -1007,7 +1007,7 @@ public class CraftingModule implements MenuModule, TickingModule, OrderRoutingMo
             }
         }
 
-        item.getStack().shrink(placed);
+        item.shrinkStack(placed);
         return item.getStack().isEmpty() ? null : item;
     }
 

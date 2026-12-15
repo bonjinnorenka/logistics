@@ -50,6 +50,14 @@ public interface Module {
     }
 
     /**
+     * Whether {@link #canAcceptFrom} can reject pipe-to-pipe ingress. Transport-only modules leave
+     * this false so saturated networks need not re-run empty module scans for every packet hop.
+     */
+    default boolean filtersPipeIngress() {
+        return false;
+    }
+
+    /**
      * Return true to allow item insertion from a non-pipe neighbor in the given direction.
      * By default, Pipe.canAcceptFrom blocks all non-pipe insertion.
      * Override this to allow specific non-pipe neighbors (e.g., autocrafters) to push items in.
