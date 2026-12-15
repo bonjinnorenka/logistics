@@ -789,5 +789,22 @@
   "gui.logistics.requester.settings.max_height": "Max height",
   "gui.logistics.requester.settings.reset_defaults": "Reset",
   "gui.logistics.requester.settings.range": "Custom range: width %s-%s, height %s-%s logical px",
-  "gui.logistics.requester.settings.hint": "Changes apply immediately and are saved for this client."
+  "gui.logistics.requester.settings.hint": "Changes apply immediately and are saved for this client.",
+  "gui.logistics.requester.filter.standard.all": "All",
+  "gui.logistics.requester.filter.standard.stock": "Stock",
+  "gui.logistics.requester.filter.standard.craftable": "Craft",
+  "gui.logistics.requester.filter.standard.favorites": "Favs",
+  "gui.logistics.requester.sort.standard.name": "Name",
+  "gui.logistics.requester.sort.standard.stock": "Stock",
+  "gui.logistics.requester.sort.standard.mod": "Mod",
+  "gui.logistics.requester.sort.standard.registry_id": "ID",
+  "gui.logistics.requester.sort.standard.recent": "Recent",
+  "gui.logistics.requester.sort.standard.frequency": "Freq",
+  "gui.logistics.requester.content_standard": "Craft",
+  "gui.logistics.requester.refresh_standard": "Sync",
+  "gui.logistics.requester.presets_standard": "Preset",
+  "gui.logistics.requester.more_standard": "...",
+  "gui.logistics.requester.jei_item_unavailable": "Unavailable",
+  "key.categories.logistics": "Logistics",
+  "key.logistics.requester.select_jei_item": "Select JEI item in Requester"
 }

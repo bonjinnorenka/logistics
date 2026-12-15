@@ -39,6 +39,7 @@ import com.logistics.pipe.screen.ItemFilterScreen;
 import com.logistics.pipe.screen.ModSinkScreen;
 import com.logistics.pipe.screen.ProcessScreen;
 import com.logistics.pipe.screen.ProviderScreen;
+import com.logistics.pipe.screen.RequesterKeybinds;
 import com.logistics.pipe.screen.RequesterScreen;
 import com.logistics.pipe.screen.SatelliteScreen;
 import com.logistics.pipe.screen.SinkScreen;
@@ -80,6 +81,7 @@ import net.neoforged.neoforge.client.extensions.common.IClientFluidTypeExtension
 import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
 import net.neoforged.neoforge.client.event.EntityRenderersEvent;
 import net.neoforged.neoforge.client.event.RegisterColorHandlersEvent;
+import net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent;
 import net.neoforged.neoforge.client.event.RegisterMenuScreensEvent;
 import net.neoforged.neoforge.client.event.RenderFrameEvent;
 import net.neoforged.neoforge.client.event.ViewportEvent;
@@ -110,6 +112,7 @@ public final class NeoForgeClientSetup {
         NeoForgePacketRegistration.registerPipeTransitSyncHandler(com.logistics.pipe.render.PipeTransitSyncClient::handle);
         modBus.addListener(NeoForgeClientSetup::onClientSetup);
         modBus.addListener(NeoForgeClientSetup::registerScreens);
+        modBus.addListener(NeoForgeClientSetup::registerKeyMappings);
         modBus.addListener(NeoForgeClientSetup::registerRenderers);
         modBus.addListener(NeoForgeClientSetup::registerItemColors);
         modBus.addListener(NeoForgeClientSetup::registerFluidExtensions);
@@ -141,6 +144,7 @@ public final class NeoForgeClientSetup {
         AutomationClientHooks.clearAll();
         PowerClientHooks.clearAll();
         ClientConfigSync.clear();
+        RequesterScreen.clearBrowseStates();
         com.logistics.pipe.render.PipeTransitSyncClient.clear();
     }
 
@@ -225,6 +229,10 @@ public final class NeoForgeClientSetup {
                     .apply(still);
             return new FluidBoxRenderer.Appearance(sprite, ext.getTintColor());
         });
+    }
+
+    private static void registerKeyMappings(RegisterKeyMappingsEvent event) {
+        event.register(RequesterKeybinds.SELECT_JEI_ITEM);
     }
 
     private static void registerScreens(RegisterMenuScreensEvent event) {

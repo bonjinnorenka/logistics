@@ -380,6 +380,123 @@ class RequesterScreenStateTest extends MinecraftTestEnvironment {
         assertThat(getBoolean(screen, "orderInFlight")).isFalse();
     }
 
+    @Test
+    @DisplayName("closing and reopening restores browse selection quantity and cart")
+    void closeAndReopenRestoresBrowseState() throws Exception {
+        Field statesField = RequesterScreen.class.getDeclaredField("BROWSE_STATES");
+        statesField.setAccessible(true);
+        java.util.Map<?, ?> states = (java.util.Map<?, ?>) statesField.get(null);
+        states.clear();
+        try {
+            RequesterScreen first = screen(91);
+            selectDiamond(first);
+            setField(first, "amountBox", amountBox("10"));
+            setField(first, "filter", com.logistics.pipe.requester.RequesterItemBrowser.Filter.STOCK);
+            setField(first, "sort", com.logistics.pipe.requester.RequesterItemBrowser.SortMode.RECENT);
+            setField(first, "ascending", false);
+            setField(first, "scrollRow", 3);
+            setField(first, "popupOpen", true);
+            setField(first, "cart", List.of(new RequesterClientData.CartLine(new ItemStack(Items.DIAMOND), 5)));
+
+            invoke(first, "rememberBrowseState()");
+            RequesterScreen second = screen(92);
+            second.handleInventorySync(new SyncRequesterInventoryPacket(
+                    second.getMenu().containerId, BlockPos.ZERO, 1, 0, 1, true,
+                    List.of(new SyncRequesterInventoryPacket.Entry(new ItemStack(Items.DIAMOND), 7, false)), List.of()));
+
+            assertThat(getField(second, "selected")).isEqualTo(RequesterItemIdentity.of(new ItemStack(Items.DIAMOND)));
+            assertThat((ItemStack) getField(second, "selectedStack")).matches(stack -> stack.is(Items.DIAMOND));
+            assertThat(getField(second, "initialAmount")).isEqualTo("10");
+            assertThat(getField(second, "filter")).isEqualTo(com.logistics.pipe.requester.RequesterItemBrowser.Filter.STOCK);
+            assertThat(getField(second, "sort")).isEqualTo(com.logistics.pipe.requester.RequesterItemBrowser.SortMode.RECENT);
+            assertThat(getBoolean(second, "ascending")).isFalse();
+            assertThat(getField(second, "scrollRow")).isEqualTo(3);
+            assertThat(getBoolean(second, "popupOpen")).isTrue();
+            @SuppressWarnings("unchecked")
+            List<RequesterClientData.CartLine> cart = (List<RequesterClientData.CartLine>) getField(second, "cart");
+            assertThat(cart).hasSize(1);
+            assertThat(cart.get(0).amount()).isEqualTo(5);
+            assertThat(cart.get(0).item().is(Items.DIAMOND)).isTrue();
+        } finally {
+            states.clear();
+        }
+    }
+
+    @Test
+    @DisplayName("browse state is scoped by pipe position and cleared on logout")
+    void browseStateDoesNotLeakAcrossRequestersOrWorldSessions() throws Exception {
+        Field statesField = RequesterScreen.class.getDeclaredField("BROWSE_STATES");
+        statesField.setAccessible(true);
+        java.util.Map<?, ?> states = (java.util.Map<?, ?>) statesField.get(null);
+        states.clear();
+        try {
+            RequesterScreen first = screen(93);
+            selectDiamond(first);
+            setField(first, "amountBox", amountBox("10"));
+            invoke(first, "rememberBrowseState()");
+
+            RequesterScreen differentPipe = screen(94);
+            differentPipe.handleInventorySync(new SyncRequesterInventoryPacket(
+                    differentPipe.getMenu().containerId, new BlockPos(8, -60, 8), 1, 0, 1, true,
+                    List.of(new SyncRequesterInventoryPacket.Entry(new ItemStack(Items.DIAMOND), 7, false)), List.of()));
+            assertThat(getField(differentPipe, "selected")).isNull();
+            assertThat(getField(differentPipe, "initialAmount")).isEqualTo("1");
+
+            RequesterScreen clearBeforeLogout = screen(95);
+            selectDiamond(clearBeforeLogout);
+            setField(clearBeforeLogout, "amountBox", amountBox("10"));
+            invoke(clearBeforeLogout, "rememberBrowseState()");
+            RequesterScreen.clearBrowseStates();
+            RequesterScreen afterLogout = screen(96);
+            afterLogout.handleInventorySync(new SyncRequesterInventoryPacket(
+                    afterLogout.getMenu().containerId, BlockPos.ZERO, 1, 0, 1, true,
+                    List.of(new SyncRequesterInventoryPacket.Entry(new ItemStack(Items.DIAMOND), 7, false)), List.of()));
+            assertThat(getField(afterLogout, "selected")).isNull();
+            assertThat(getField(afterLogout, "initialAmount")).isEqualTo("1");
+        } finally {
+            states.clear();
+        }
+    }
+
+    @Test
+    @DisplayName("JEI item acceptance selects stocked items without ordering them")
+    void jeiAcceptedStockedItemSelectsWithoutOrdering() throws Exception {
+        RequesterScreen screen = screen(1);
+        selectDiamond(screen);
+        setField(screen, "cols", 9);
+        setField(screen, "rows", 6);
+        Button button = button();
+        setField(screen, "requestButton", button);
+        setField(screen, "amountBox", amountBox("1"));
+
+        screen.acceptJeiItem(new ItemStack(Items.DIAMOND));
+
+        assertThat(getField(screen, "selected")).isEqualTo(RequesterItemIdentity.of(new ItemStack(Items.DIAMOND)));
+        assertThat(getBoolean(screen, "selectedUnavailable")).isFalse();
+        assertThat(getBoolean(screen, "orderInFlight")).isFalse();
+        assertThat(button.active).isTrue();
+    }
+
+    @Test
+    @DisplayName("JEI item acceptance keeps unavailable items visible as unavailable and disables ordering")
+    void jeiUnavailableItemIsSelectedButNotOrderable() throws Exception {
+        RequesterScreen screen = screen(1);
+        selectDiamond(screen);
+        setField(screen, "cols", 9);
+        setField(screen, "rows", 6);
+        Button button = button();
+        button.active = true;
+        setField(screen, "requestButton", button);
+
+        screen.acceptJeiItem(new ItemStack(Items.EMERALD));
+
+        assertThat(getField(screen, "selected")).isEqualTo(RequesterItemIdentity.of(new ItemStack(Items.EMERALD)));
+        assertThat(getBoolean(screen, "selectedUnavailable")).isTrue();
+        assertThat((String) getField(screen, "status")).isNotEmpty();
+        assertThat(button.active).isFalse();
+        assertThat(getBoolean(screen, "orderInFlight")).isFalse();
+    }
+
     private static RequesterScreen screen(int containerId) {
         return new RequesterScreen(
                 new RequesterScreenHandler(containerId, new SimpleContainer(36)),
