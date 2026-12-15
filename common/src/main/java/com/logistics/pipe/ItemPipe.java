@@ -21,6 +21,7 @@ import com.logistics.core.lib.storage.IItemKey;
 import com.logistics.pipe.block.entity.PipeBlockEntity;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.item.ItemStack;
@@ -34,6 +35,12 @@ import org.jetbrains.annotations.Nullable;
  * support runtime-installed modules.
  */
 public class ItemPipe extends Pipe {
+    private static final ConcurrentHashMap<Class<?>, Boolean> CAN_ACCEPT_OVERRIDE_CACHE = new ConcurrentHashMap<>();
+
+    private boolean staticFiltersPipeIngressComputed;
+    private boolean staticFiltersPipeIngress;
+    private boolean staticTickingModulesComputed;
+    private boolean staticTickingModules;
 
     public ItemPipe(Module... modules) {
         super(modules);
@@ -104,8 +111,9 @@ public class ItemPipe extends Pipe {
      * fall back to the configured normal transport speed.
      */
     public float getMaxSpeed(PipeContext ctx) {
-        for (Module module : getModules(ctx)) {
-            float max = module.getMaxSpeed(ctx);
+        List<Module> modules = getModules(ctx);
+        for (int i = 0, size = modules.size(); i < size; i++) {
+            float max = modules.get(i).getMaxSpeed(ctx);
             if (max > 0f) {
                 return max;
             }
@@ -114,8 +122,9 @@ public class ItemPipe extends Pipe {
     }
 
     public RoutePlan route(PipeContext ctx, TravelingItem item, List<Direction> options) {
-        for (Module module : getModules(ctx)) {
-            if (module instanceof RoutingModule router) {
+        List<Module> modules = getModules(ctx);
+        for (int i = 0, size = modules.size(); i < size; i++) {
+            if (modules.get(i) instanceof RoutingModule router) {
                 RoutePlan plan = router.route(ctx, item, options);
                 if (plan.getType() != RoutePlan.Type.PASS) {
                     return plan;
@@ -178,13 +187,74 @@ public class ItemPipe extends Pipe {
         return false;
     }
 
+    /** Whether any installed module can reject pipe-to-pipe ingress for {@code entity}. */
+    /** Whether any installed module requires the pipe's cargo-processing tick while empty. */
+    public boolean hasTickingModules(PipeBlockEntity entity) {
+        List<Module> modules = getModules(entity);
+        if (modules == getStaticModules()) {
+            if (!staticTickingModulesComputed) {
+                staticTickingModules = scansTickingModules(modules);
+                staticTickingModulesComputed = true;
+            }
+            return staticTickingModules;
+        }
+        return scansTickingModules(modules);
+    }
+
+    private static boolean scansTickingModules(List<Module> modules) {
+        for (int i = 0, size = modules.size(); i < size; i++) {
+            if (modules.get(i) instanceof TickingModule) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public boolean filtersPipeIngress(PipeBlockEntity entity) {
+        List<Module> modules = getModules(entity);
+        if (modules == getStaticModules()) {
+            if (!staticFiltersPipeIngressComputed) {
+                staticFiltersPipeIngress = scansPipeIngress(modules);
+                staticFiltersPipeIngressComputed = true;
+            }
+            return staticFiltersPipeIngress;
+        }
+        return scansPipeIngress(modules);
+    }
+
+    private static boolean scansPipeIngress(List<Module> modules) {
+        for (int i = 0, size = modules.size(); i < size; i++) {
+            Module module = modules.get(i);
+            if (module.filtersPipeIngress() || overridesCanAcceptFrom(module)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Fail closed when a module overrides the ingress predicate but forgets to advertise it. This keeps
+     * the saturated-network fast path from diverging when a future module adds directional rejection.
+     */
+    private static boolean overridesCanAcceptFrom(Module module) {
+        return CAN_ACCEPT_OVERRIDE_CACHE.computeIfAbsent(module.getClass(), type -> {
+            try {
+                return type.getMethod("canAcceptFrom", PipeContext.class, Direction.class, ItemStack.class)
+                        .getDeclaringClass() != Module.class;
+            } catch (NoSuchMethodException e) {
+                return true;
+            }
+        });
+    }
+
     public boolean canAcceptFrom(PipeContext ctx, Direction from, ItemStack stack) {
         // Default behavior: pipes only accept items from other pipes (not from inventories/hoppers),
         // preserving the extraction energy cost. Modules may explicitly permit non-pipe insertion.
+        List<Module> modules = getModules(ctx);
         if (!ctx.isNeighborPipe(from)) {
             boolean allowed = false;
-            for (Module module : getModules(ctx)) {
-                if (module.canAcceptFromNonPipe(ctx, from)) {
+            for (int i = 0, size = modules.size(); i < size; i++) {
+                if (modules.get(i).canAcceptFromNonPipe(ctx, from)) {
                     allowed = true;
                     break;
                 }
@@ -192,8 +262,8 @@ public class ItemPipe extends Pipe {
             if (!allowed) return false;
         }
 
-        for (Module module : getModules(ctx)) {
-            if (!module.canAcceptFrom(ctx, from, stack)) {
+        for (int i = 0, size = modules.size(); i < size; i++) {
+            if (!modules.get(i).canAcceptFrom(ctx, from, stack)) {
                 return false;
             }
         }

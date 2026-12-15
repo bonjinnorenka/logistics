@@ -76,8 +76,11 @@ public class PipeItemStorage implements IItemStorage {
         long accepted = pipe.getInsertableAmount(item.getStack().getCount(), fromDirection, item.getStack());
         if (accepted <= 0) return 0;
 
-        ItemStack stack = item.getStack().copy();
-        stack.setCount((int) accepted);
+        // A complete pipe-to-pipe hand-off consumes the source traveling item in the same tick, so
+        // its stack can move without a copy. Partial insertion must not mutate the remainder's count.
+        ItemStack stack = accepted == item.getStack().getCount()
+                ? item.getStack()
+                : item.getStack().copyWithCount((int) accepted);
         pipe.acceptInsertedStack(stack, fromDirection, item);
 
         return accepted;

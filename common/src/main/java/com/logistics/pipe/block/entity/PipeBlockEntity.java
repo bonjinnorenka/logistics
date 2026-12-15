@@ -32,6 +32,7 @@ import com.logistics.pipe.network.packet.PipeTransitSyncPacket;
 import com.logistics.pipe.runtime.PipeRuntime;
 import com.logistics.pipe.render.PipeStaticVisualState;
 import com.logistics.core.lib.pipe.TravelingItem;
+import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -66,7 +67,9 @@ public class PipeBlockEntity extends BaseBlockEntity
         implements PipeConnection, AcceptsLowTierEnergy, DirectEnergyReceiver, HasItemStorage, HasEnergyStorage, IPipeAccess {
     public static final int VIRTUAL_CAPACITY = 5 * 64;
     private static final String COMPACT_STATIC_SYNC = "CompactStaticSync";
-    private final List<TravelingItem> travelingItems = new ArrayList<>();
+    private final TravelAccountingList travelingItems = new TravelAccountingList();
+    /** Sum of in-transit stack sizes, maintained by every structural mutation of {@link #travelingItems}. */
+    private int totalTravelingItemCount;
     private final CompoundTag moduleState = new CompoundTag();
 
     // Compact client transit sync. Ids are transient per pipe and never persisted; the authoritative
@@ -89,7 +92,12 @@ public class PipeBlockEntity extends BaseBlockEntity
 
     // Connection type cache for rendering (updated when connections change)
     private final PipeConnection.Type[] connectionTypes = new PipeConnection.Type[6];
+    /** Immutable neighbor positions and pipe entities refreshed with the infrequent connection cache. */
+    private final BlockPos[] neighborPositions = new BlockPos[6];
+    private final PipeBlockEntity[] neighborPipes = new PipeBlockEntity[6];
     private boolean connectionCacheDirty = true;
+    private PipeContext cachedContext;
+    private BlockState cachedContextState;
 
     // Immutable client-render snapshot. Written on the client thread after sync; read by chunk mesh workers.
     private volatile PipeStaticVisualState staticVisualState;
@@ -105,6 +113,7 @@ public class PipeBlockEntity extends BaseBlockEntity
         // Initialize connection types to NONE
         for (int i = 0; i < 6; i++) {
             connectionTypes[i] = PipeConnection.Type.NONE;
+            neighborPositions[i] = pos.relative(Direction.from3DDataValue(i));
         }
 
         // Create energy storage only if pipe has energy capability
@@ -227,6 +236,21 @@ public class PipeBlockEntity extends BaseBlockEntity
 
     public void setConnectionType(Direction direction, PipeConnection.Type type) {
         connectionTypes[direction.ordinal()] = type;
+    }
+
+    public void setCachedNeighborPipe(Direction direction, @Nullable PipeBlockEntity neighbor) {
+        neighborPipes[direction.ordinal()] = neighbor;
+    }
+
+    /** Neighbor pipe resolved during connection-cache refresh, or null when the neighbor is not a pipe. */
+    @Nullable
+    public PipeBlockEntity getCachedNeighborPipe(Direction direction) {
+        PipeBlockEntity neighbor = neighborPipes[direction.ordinal()];
+        return neighbor != null && !neighbor.isRemoved() ? neighbor : null;
+    }
+
+    public BlockPos getNeighborPos(Direction direction) {
+        return neighborPositions[direction.ordinal()];
     }
 
     /** Packed form of all six cached connection types — see {@link PipeConnection.Type#signature}. */
@@ -560,6 +584,7 @@ public class PipeBlockEntity extends BaseBlockEntity
                 }
             });
 
+            recalculateTravelingItemCount();
             inTransitRestoreEpoch = NbtCompat.getLong(pipeData, "InTransitRestoreEpoch", 0);
             nextInTransitOrderRestoreAttempt = 0;
         }
@@ -577,6 +602,7 @@ public class PipeBlockEntity extends BaseBlockEntity
         // Reset all to NONE first
         for (int i = 0; i < 6; i++) {
             connectionTypes[i] = PipeConnection.Type.NONE;
+            neighborPipes[i] = null;
         }
         NbtCompat.ifHasCompound(pipeData, "ConnectionTypes", connectionsNbt -> {
             // Load saved connections
@@ -830,7 +856,12 @@ public class PipeBlockEntity extends BaseBlockEntity
     }
 
     public PipeContext createContext() {
-        return new PipeContext(level, worldPosition, getBlockState(), this);
+        BlockState state = getBlockState();
+        if (cachedContext == null || cachedContext.world() != level || cachedContextState != state) {
+            cachedContext = new PipeContext(level, worldPosition, state, this);
+            cachedContextState = state;
+        }
+        return cachedContext;
     }
 
     // --- Component handling for item drops ---
@@ -979,7 +1010,7 @@ public class PipeBlockEntity extends BaseBlockEntity
         }
 
         float speed = source.getSpeed();
-        TravelingItem newItem = new TravelingItem(stack, fromDirection.getOpposite(), speed, source.getDestination());
+        TravelingItem newItem = TravelingItem.withOwnedStack(stack, fromDirection.getOpposite(), speed, source.getDestination());
         if (level != null) {
             newItem.setInsertedAtGameTime(level.getGameTime());
         }
@@ -1003,8 +1034,11 @@ public class PipeBlockEntity extends BaseBlockEntity
             return false;
         }
 
-        BlockPos sourcePos = worldPosition.relative(fromDirection);
-        BlockState sourceState = level.getBlockState(sourcePos);
+        PipeBlockEntity cached = getCachedNeighborPipe(fromDirection);
+        if (cached != null) {
+            return true;
+        }
+        BlockState sourceState = level.getBlockState(getNeighborPos(fromDirection));
         return sourceState.getBlock() instanceof PipeBlock;
     }
 
@@ -1019,7 +1053,7 @@ public class PipeBlockEntity extends BaseBlockEntity
         }
 
         if (pipeBlock.getPipe() != null) {
-            PipeContext context = new PipeContext(level, worldPosition, state, this);
+            PipeContext context = createContext();
             return pipeBlock.getPipe().canAcceptFrom(context, fromDirection, stack);
         }
 
@@ -1039,20 +1073,135 @@ public class PipeBlockEntity extends BaseBlockEntity
         if (pipe == null) {
             return false;
         }
-        PipeContext ctx = new PipeContext(level, getBlockPos(), getBlockState(), this);
+        PipeContext ctx = createContext();
         return pipe.canAcceptFrom(ctx, from, stack);
     }
 
     private int getRemainingCapacity() {
-        return VIRTUAL_CAPACITY - getTotalItemCount();
+        return VIRTUAL_CAPACITY - totalTravelingItemCount;
     }
 
-    private int getTotalItemCount() {
+    /** Current cached aggregate count of all cargo stacks in this pipe. */
+    public int totalTravelingItemCount() {
+        return totalTravelingItemCount;
+    }
+
+    /**
+     * Compaction used by the tick runtime. Moving surviving cargo inside the backing array must not
+     * transfer or reset its ownership observer; only cargo actually removed this tick is unobserved.
+     */
+    public void removeTickedTravelingItems(
+            List<TravelingItem> first,
+            List<TravelingItem> second,
+            List<TravelingItem> third) {
+        travelingItems.removeTicked(first, second, third);
+    }
+
+    /**
+     * Routes every structural list mutation through the aggregate counter and observes supported
+     * count mutations on owned cargo. The runtime batches movement decisions and the compact client
+     * sync applies replacements directly, so counting only at pipe insertion call sites is insufficient.
+     */
+    private final class TravelAccountingList extends AbstractList<TravelingItem> {
+        private final ArrayList<TravelingItem> backing = new ArrayList<>();
+
+        private void observe(TravelingItem item) {
+            item.setCountObserver(delta -> totalTravelingItemCount += delta);
+        }
+
+        private void unobserve(TravelingItem item) {
+            item.setCountObserver(null);
+        }
+
+        @Override
+        public TravelingItem get(int index) {
+            return backing.get(index);
+        }
+
+        @Override
+        public int size() {
+            return backing.size();
+        }
+
+        @Override
+        public TravelingItem set(int index, TravelingItem element) {
+            TravelingItem previous = backing.set(index, element);
+            if (previous == element) {
+                return previous;
+            }
+            unobserve(previous);
+            observe(element);
+            totalTravelingItemCount += element.getStack().getCount() - previous.getStack().getCount();
+            return previous;
+        }
+
+        @Override
+        public void add(int index, TravelingItem element) {
+            backing.add(index, element);
+            observe(element);
+            totalTravelingItemCount += element.getStack().getCount();
+        }
+
+        @Override
+        public TravelingItem remove(int index) {
+            TravelingItem removed = backing.remove(index);
+            unobserve(removed);
+            totalTravelingItemCount -= removed.getStack().getCount();
+            return removed;
+        }
+
+        @Override
+        public void clear() {
+            for (TravelingItem item : backing) {
+                unobserve(item);
+            }
+            backing.clear();
+            totalTravelingItemCount = 0;
+        }
+
+        private void removeTicked(
+                List<TravelingItem> first,
+                List<TravelingItem> second,
+                List<TravelingItem> third) {
+            int firstIndex = 0;
+            int secondIndex = 0;
+            int thirdIndex = 0;
+            int write = 0;
+            for (int read = 0, size = backing.size(); read < size; read++) {
+                TravelingItem item = backing.get(read);
+                boolean remove = false;
+                if (firstIndex < first.size() && first.get(firstIndex) == item) {
+                    firstIndex++;
+                    remove = true;
+                } else if (secondIndex < second.size() && second.get(secondIndex) == item) {
+                    secondIndex++;
+                    remove = true;
+                } else if (thirdIndex < third.size() && third.get(thirdIndex) == item) {
+                    thirdIndex++;
+                    remove = true;
+                }
+                if (remove) {
+                    unobserve(item);
+                    totalTravelingItemCount -= item.getStack().getCount();
+                } else {
+                    if (write != read) {
+                        backing.set(write, item);
+                    }
+                    write++;
+                }
+            }
+            for (int i = backing.size() - 1; i >= write; i--) {
+                backing.remove(i);
+            }
+        }
+    }
+
+    private void recalculateTravelingItemCount() {
         int total = 0;
         for (TravelingItem item : travelingItems) {
             total += item.getStack().getCount();
         }
-        return total;
+        totalTravelingItemCount = total;
     }
 
     // --- Energy Storage Access ---

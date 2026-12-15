@@ -8,6 +8,7 @@ import net.minecraft.world.item.ItemStack;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.UUID;
+import java.util.function.IntConsumer;
 
 /**
  * Represents an item traveling through the pipe network.
@@ -115,6 +116,8 @@ public class TravelingItem {
     private transient boolean persistedCargo;
     /** Transient per-pipe id used only by compact client transit sync; never persisted. */
     private transient int syncId;
+    /** Owning pipe aggregate observer; transient because cargo belongs to at most one pipe list. */
+    @Nullable private transient IntConsumer countObserver;
 
     public TravelingItem(ItemStack stack, Direction direction, float speed) {
         this.stack = stack.copy();
@@ -129,7 +132,22 @@ public class TravelingItem {
      * Create a TravelingItem with an explicit destination for network routing.
      */
     public TravelingItem(ItemStack stack, Direction direction, float speed, @Nullable BlockPos destination) {
-        this.stack = stack.copy();
+        this(stack, direction, speed, destination, true);
+    }
+
+    /**
+     * Creates cargo taking ownership of {@code stack} without copying it. The caller must not mutate
+     * or reuse the stack afterward; this is restricted to hand-off paths that already create or move
+     * a dedicated stack instance.
+     */
+    public static TravelingItem withOwnedStack(
+            ItemStack stack, Direction direction, float speed, @Nullable BlockPos destination) {
+        return new TravelingItem(stack, direction, speed, destination, false);
+    }
+
+    private TravelingItem(
+            ItemStack stack, Direction direction, float speed, @Nullable BlockPos destination, boolean copyStack) {
+        this.stack = copyStack ? stack.copy() : stack;
         this.progress = 0.0f;
         this.direction = direction;
         this.speed = speed;
@@ -187,6 +205,31 @@ public class TravelingItem {
      */
     public ItemStack getStack() {
         return stack;
+    }
+
+    /** Shrink this cargo through the owning pipe's count-observing mutation path. */
+    public void shrinkStack(int amount) {
+        int before = stack.getCount();
+        stack.shrink(amount);
+        notifyStackCountChanged(stack.getCount() - before);
+    }
+
+    /** Replace this cargo count through the owning pipe's count-observing mutation path. */
+    public void setStackCount(int count) {
+        int before = stack.getCount();
+        stack.setCount(count);
+        notifyStackCountChanged(stack.getCount() - before);
+    }
+
+    private void notifyStackCountChanged(int delta) {
+        if (delta != 0 && countObserver != null) {
+            countObserver.accept(delta);
+        }
+    }
+
+    /** Internal ownership hook used by pipe cargo lists to keep their cached aggregate exact. */
+    public void setCountObserver(@Nullable IntConsumer countObserver) {
+        this.countObserver = countObserver;
     }
 
     /**
