@@ -64,7 +64,8 @@ public final class TravelingFluid {
                                 .forGetter(t -> t.heading),
                         Codec.INT.optionalFieldOf("countdown", 0).forGetter(t -> t.countdown),
                         Codec.BOOL.optionalFieldOf("blocked", false).forGetter(t -> t.blocked))
-                .apply(instance, TravelingFluid::fromCodec));
+                .apply(instance, (fluid, amount, heading, countdown, blocked) -> TravelingFluid.fromCodec(
+                        SimpleFluidKey.of(fluid.fluid(), fluid.components()), amount, heading, countdown, blocked)));
     }
 
     private static TravelingFluid fromCodec(

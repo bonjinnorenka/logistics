@@ -5,9 +5,16 @@ import com.logistics.LogisticsMod;
 import com.logistics.LogisticsPipe;
 import com.logistics.core.lib.energy.IEnergyStorage;
 import com.logistics.core.lib.fluids.SimpleFluidKey;
+import com.logistics.core.lib.pipe.PipeContext;
 import com.logistics.core.lib.pipe.TravelingFluid;
 import com.logistics.core.lib.pipe.TravelingItem;
 import com.logistics.pipe.block.PipeBlock;
+import com.logistics.pipe.modules.CraftingModule;
+import com.logistics.pipe.modules.ProcessModule;
+import com.logistics.pipe.modules.RequesterModule;
+import com.logistics.pipe.modules.SupplierModule;
+import com.logistics.pipe.requester.OrderRequestResult;
+import com.logistics.pipe.ui.ChassisInventory;
 import com.logistics.pipe.block.entity.FluidPipeBlockEntity;
 import com.logistics.pipe.block.entity.PowerJunctionBlockEntity;
 import com.logistics.pipe.block.entity.PipeBlockEntity;
@@ -25,13 +32,15 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.entity.BlastFurnaceBlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.material.Fluids;
 import net.minecraft.world.level.storage.LevelResource;
 
 /**
  * Optional deterministic world/traffic generator for the pipe render benchmark. Layout generation is
- * enabled with {@code -Dlogistics.renderBenchmarkScale=empty|100|1000|5000}; traffic is enabled with
+ * enabled with {@code -Dlogistics.renderBenchmarkScale=empty|100|1000|5000|10000}; traffic is enabled with
  * {@code -Dlogistics.renderBenchmarkTraffic=true}. Item ingress is forced so every pipe stays occupied
  * without source machines; downstream transport behavior is the real simulation. Fluid uses the normal
  * acceptance method.
@@ -48,10 +57,20 @@ public final class RenderBenchmarkTraffic {
     private static final int POWER_STRESS_INTERVAL = Math.max(1, Integer.getInteger("logistics.renderBenchmarkPowerStressInterval", 20));
     private static final int WRENCH_TOGGLE_INTERVAL = Math.max(0, Integer.getInteger("logistics.renderBenchmarkWrenchToggleInterval", 0));
     private static final Field PARCELS_FIELD = parcelsField();
+    private static final Field TOTAL_MILLIBUCKETS_FIELD = totalMillibucketsField();
     private static final String WORLD_MARKER_FILE = "logistics-render-benchmark-world.marker";
+    private static final String LAYOUT_MARKER_FILE = "logistics-render-benchmark-layout.marker";
     private static final BlockPos POWER_STRESS_JUNCTION_POS = new BlockPos(0, 102, -10);
+    private static final int REPRESENTATIVE_CELLS = Math.max(1, Integer.getInteger("logistics.representativeBenchmarkCells", 32));
+    private static final int REPRESENTATIVE_DRAIN_INTERVAL = 20;
+    private static final int REPRESENTATIVE_PROBE_INTERVAL = 200;
 
     private static boolean warnedMissingMarker;
+    private static int[] representativeProbeStartTicks = new int[0];
+    private static long representativeDrainedItems;
+    private static long representativeProbeCompleted;
+    private static long representativeProbeFailed;
+    private static long representativeProbeLatencyTicks;
     private static int lastAppliedPowerState = -1;
 
     private RenderBenchmarkTraffic() {}
@@ -68,8 +87,21 @@ public final class RenderBenchmarkTraffic {
             return;
         }
         ServerLevel level = server.overworld();
+        if (SCALE.equals("representative")) {
+            maintainRepresentativeFactory(level, server.getTickCount());
+        }
         if (server.getTickCount() == 1 && !SCALE.isEmpty()) {
-            applyScale(level, SCALE);
+            // Rebuild only a fresh benchmark save. Reusing a saved benchmark world for restart or
+            // before/after comparison must not erase the cargo state being measured.
+            java.nio.file.Path layoutMarker = server.getWorldPath(LevelResource.ROOT).resolve(LAYOUT_MARKER_FILE);
+            if (!Files.isRegularFile(layoutMarker)) {
+                applyScale(level, SCALE);
+                try {
+                    Files.createFile(layoutMarker);
+                } catch (java.io.IOException e) {
+                    throw new IllegalStateException("Could not write render benchmark layout marker", e);
+                }
+            }
         }
         if (ENABLED && TRAFFIC_STOP_TICK > 0 && server.getTickCount() == TRAFFIC_STOP_TICK) {
             drainFluidPipes(level);
@@ -96,8 +128,12 @@ public final class RenderBenchmarkTraffic {
             }
             return;
         }
-        for (int x = -49; x <= 50; x++) {
-            for (int z = -25; z < 0; z++) {
+        int[] grid = pipeGridBounds(SCALE);
+        if (grid == null) {
+            return;
+        }
+        for (int x = grid[0]; x <= grid[1]; x++) {
+            for (int z = grid[2]; z <= grid[3]; z++) {
                 BlockEntity blockEntity = level.getBlockEntity(new BlockPos(x, 101, z));
                 if (blockEntity instanceof PipeBlockEntity pipe && pipe.getTravelingItems().isEmpty()) {
                     pipe.forceAddItem(
@@ -105,7 +141,7 @@ public final class RenderBenchmarkTraffic {
                             Direction.WEST);
                 }
             }
-            for (int z = 0; z < 25; z++) {
+            for (int z = grid[4]; z <= grid[5]; z++) {
                 BlockEntity blockEntity = level.getBlockEntity(new BlockPos(x, 101, z));
                 if (blockEntity instanceof FluidPipeBlockEntity pipe) {
                     pipe.acceptFluid(SimpleFluidKey.of(Fluids.WATER), FLUID_MB_PER_INJECTION, Direction.WEST);
@@ -218,6 +254,12 @@ public final class RenderBenchmarkTraffic {
                         List<TravelingFluid> parcels = (List<TravelingFluid>) PARCELS_FIELD.get(pipe);
                         if (!parcels.isEmpty()) {
                             parcels.clear();
+                            // PR #34 maintains this aggregate incrementally; the benchmark-only
+                            // destructive drain must reset it together with the reflected parcel list.
+                            // The field is absent when this benchmark branch runs without that PR.
+                            if (TOTAL_MILLIBUCKETS_FIELD != null) {
+                                TOTAL_MILLIBUCKETS_FIELD.setLong(pipe, 0L);
+                            }
                             pipe.setChanged();
                             drained++;
                         }
@@ -242,6 +284,17 @@ public final class RenderBenchmarkTraffic {
         }
     }
 
+
+    private static Field totalMillibucketsField() {
+        try {
+            Field field = FluidPipeBlockEntity.class.getDeclaredField("totalMillibuckets");
+            field.setAccessible(true);
+            return field;
+        } catch (ReflectiveOperationException e) {
+            return null;
+        }
+    }
+
     /**
      * Fail closed unless the save directory explicitly opts in to destructive benchmark setup. The
      * marker file is copied with prepared benchmark world backups, but is absent from normal saves.
@@ -257,51 +310,284 @@ public final class RenderBenchmarkTraffic {
         return marked;
     }
 
+
+    /** Public cumulative counters sampled into dedicated-server metric windows. */
+    static long representativeDrainedItems() {
+        return representativeDrainedItems;
+    }
+
+    static long representativeProbeCompleted() {
+        return representativeProbeCompleted;
+    }
+
+    static long representativeProbeFailed() {
+        return representativeProbeFailed;
+    }
+
+    static long representativeProbeLatencyTicks() {
+        return representativeProbeLatencyTicks;
+    }
+
+    /** One small but complete factory cell, repeated horizontally so the shared trunk stays congested. */
+    private static void applyRepresentativeLayout(ServerLevel level) {
+        fill(level, -55, 55, 99, 105, -55, 55, Blocks.AIR.defaultBlockState());
+        fill(level, -55, 55, 100, 100, -55, 55, Blocks.STONE.defaultBlockState());
+        representativeDrainedItems = 0;
+        representativeProbeCompleted = 0;
+        representativeProbeFailed = 0;
+        representativeProbeLatencyTicks = 0;
+        representativeProbeStartTicks = new int[REPRESENTATIVE_CELLS];
+        java.util.Arrays.fill(representativeProbeStartTicks, -1);
+        for (int cell = 0; cell < REPRESENTATIVE_CELLS; cell++) {
+            placeRepresentativeCell(level, representativeBase(cell));
+        }
+        for (int cx = -4; cx <= 3; cx++) {
+            for (int cz = -4; cz <= 3; cz++) {
+                level.setChunkForced(cx, cz, true);
+            }
+        }
+        LogisticsMod.LOGGER.info("Applied representative factory benchmark with {} cells", REPRESENTATIVE_CELLS);
+    }
+
+    private static BlockPos representativeBase(int cell) {
+        return new BlockPos(-48 + (cell % 4) * 16, 101, -48 + (cell / 4) * 6);
+    }
+
+    private static void placeRepresentativeCell(ServerLevel level, BlockPos base) {
+        int x = base.getX();
+        int z = base.getZ();
+        level.setBlock(base, Blocks.CHEST.defaultBlockState(), Block.UPDATE_ALL);
+        level.setBlock(new BlockPos(x + 1, 101, z), LogisticsPipe.BLOCK.CHASSIS_LOGISTICS_PIPE_MK4.defaultBlockState(), Block.UPDATE_ALL);
+        level.setBlock(new BlockPos(x + 2, 101, z), LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE.defaultBlockState(), Block.UPDATE_ALL);
+        level.setBlock(new BlockPos(x + 3, 101, z), LogisticsPipe.BLOCK.SUPPLIER_LOGISTICS_PIPE.defaultBlockState(), Block.UPDATE_ALL);
+        level.setBlock(new BlockPos(x + 4, 101, z), LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE.defaultBlockState(), Block.UPDATE_ALL);
+        level.setBlock(new BlockPos(x + 5, 101, z), LogisticsPipe.BLOCK.CRAFTING_LOGISTICS_PIPE.defaultBlockState(), Block.UPDATE_ALL);
+        level.setBlock(new BlockPos(x + 6, 101, z), LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE.defaultBlockState(), Block.UPDATE_ALL);
+        level.setBlock(new BlockPos(x + 7, 101, z), LogisticsPipe.BLOCK.SUPPLIER_LOGISTICS_PIPE.defaultBlockState(), Block.UPDATE_ALL);
+        level.setBlock(new BlockPos(x + 8, 101, z), LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE.defaultBlockState(), Block.UPDATE_ALL);
+        level.setBlock(new BlockPos(x + 9, 101, z), LogisticsPipe.BLOCK.PROCESS_LOGISTICS_PIPE.defaultBlockState(), Block.UPDATE_ALL);
+        level.setBlock(new BlockPos(x + 10, 101, z), LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE.defaultBlockState(), Block.UPDATE_ALL);
+        level.setBlock(new BlockPos(x + 11, 101, z), LogisticsPipe.BLOCK.SUPPLIER_LOGISTICS_PIPE.defaultBlockState(), Block.UPDATE_ALL);
+        level.setBlock(new BlockPos(x + 12, 101, z), LogisticsPipe.BLOCK.REQUESTER_LOGISTICS_PIPE.defaultBlockState(), Block.UPDATE_ALL);
+
+        level.setBlock(new BlockPos(x + 3, 101, z - 1), Blocks.CHEST.defaultBlockState(), Block.UPDATE_ALL);
+        level.setBlock(new BlockPos(x + 5, 101, z - 1), Blocks.CRAFTER.defaultBlockState(), Block.UPDATE_ALL);
+        level.setBlock(new BlockPos(x + 7, 101, z - 1), Blocks.CHEST.defaultBlockState(), Block.UPDATE_ALL);
+        level.setBlock(new BlockPos(x + 9, 101, z - 1), Blocks.BLAST_FURNACE.defaultBlockState(), Block.UPDATE_ALL);
+        level.setBlock(new BlockPos(x + 11, 101, z - 1), Blocks.CHEST.defaultBlockState(), Block.UPDATE_ALL);
+        level.setBlock(new BlockPos(x + 12, 101, z - 1), Blocks.CHEST.defaultBlockState(), Block.UPDATE_ALL);
+        level.setBlock(new BlockPos(x + 1, 102, z), LogisticsPipe.BLOCK.POWER_JUNCTION.defaultBlockState(), Block.UPDATE_ALL);
+
+        if (level.getBlockEntity(base) instanceof ChestBlockEntity source) {
+            stockRepresentativeSource(source);
+        }
+        constrainDestinationChest(level, new BlockPos(x + 3, 101, z - 1));
+        constrainDestinationChest(level, new BlockPos(x + 7, 101, z - 1));
+        constrainDestinationChest(level, new BlockPos(x + 11, 101, z - 1));
+        if (level.getBlockEntity(new BlockPos(x + 1, 101, z)) instanceof PipeBlockEntity provider) {
+            new ChassisInventory(provider).setItem(0, new ItemStack(LogisticsPipe.ITEM.PROVIDER_MODULE_MKII));
+        }
+        configureSupplier(level, new BlockPos(x + 3, 101, z), "minecraft:cobblestone", 192);
+        configureSupplier(level, new BlockPos(x + 7, 101, z), "minecraft:oak_planks", 128);
+        configureSupplier(level, new BlockPos(x + 11, 101, z), "minecraft:iron_ingot", 128);
+        configureCrafting(level, new BlockPos(x + 5, 101, z));
+        configureProcess(level, new BlockPos(x + 9, 101, z));
+        rechargeJunction(level, new BlockPos(x + 1, 102, z));
+        if (level.getBlockEntity(new BlockPos(x + 9, 101, z - 1)) instanceof BlastFurnaceBlockEntity furnace) {
+            furnace.setItem(1, new ItemStack(Items.COAL, 64));
+        }
+    }
+
+    private static void configureSupplier(ServerLevel level, BlockPos pos, String itemId, int target) {
+        if (!(level.getBlockEntity(pos) instanceof PipeBlockEntity entity)
+                || !(entity.getBlockState().getBlock() instanceof PipeBlock pipeBlock)
+                || !(pipeBlock.getPipe() instanceof com.logistics.pipe.ItemPipe pipe)) {
+            return;
+        }
+        SupplierModule supplier = pipe.getModule(SupplierModule.class, entity);
+        if (supplier != null) {
+            supplier.setSupplyConfig(entity.createContext(), 0, itemId, target);
+        }
+    }
+
+    private static void configureCrafting(ServerLevel level, BlockPos pos) {
+        if (!(level.getBlockEntity(pos) instanceof PipeBlockEntity entity)
+                || !(entity.getBlockState().getBlock() instanceof PipeBlock pipeBlock)
+                || !(pipeBlock.getPipe() instanceof com.logistics.pipe.ItemPipe pipe)) {
+            return;
+        }
+        CraftingModule crafting = pipe.getModule(CraftingModule.class, entity);
+        if (crafting != null) {
+            PipeContext ctx = entity.createContext();
+            crafting.setIngredient(ctx, 0, "minecraft:oak_log", 1);
+            crafting.setResult(ctx, "minecraft:oak_planks", 4);
+        }
+    }
+
+    private static void configureProcess(ServerLevel level, BlockPos pos) {
+        if (!(level.getBlockEntity(pos) instanceof PipeBlockEntity entity)
+                || !(entity.getBlockState().getBlock() instanceof PipeBlock pipeBlock)
+                || !(pipeBlock.getPipe() instanceof com.logistics.pipe.ItemPipe pipe)) {
+            return;
+        }
+        ProcessModule process = pipe.getModule(ProcessModule.class, entity);
+        if (process != null) {
+            PipeContext ctx = entity.createContext();
+            process.setInput(ctx, 0, "minecraft:raw_iron", 1, "");
+            process.setOutput(ctx, 0, "minecraft:iron_ingot", 1);
+        }
+    }
+
+    /** Infinite boundary chests and limited drains make continuous orders with real inventory backpressure. */
+    private static void maintainRepresentativeFactory(ServerLevel level, int tick) {
+        if (tick % REPRESENTATIVE_DRAIN_INTERVAL == 0) {
+            for (int cell = 0; cell < REPRESENTATIVE_CELLS; cell++) {
+                BlockPos base = representativeBase(cell);
+                if (level.getBlockEntity(base) instanceof ChestBlockEntity source) {
+                    stockRepresentativeSource(source);
+                }
+                rechargeJunction(level, base.offset(1, 1, 0));
+                if (level.getBlockEntity(base.offset(9, 0, -1)) instanceof BlastFurnaceBlockEntity furnace
+                        && furnace.getItem(1).getCount() < 32) {
+                    furnace.setItem(1, new ItemStack(Items.COAL, 64));
+                }
+                representativeDrainedItems += drainItems(level, base.offset(3, 0, -1), Items.COBBLESTONE, 16);
+                representativeDrainedItems += drainItems(level, base.offset(7, 0, -1), Items.OAK_PLANKS, 8);
+                representativeDrainedItems += drainItems(level, base.offset(11, 0, -1), Items.IRON_INGOT, 8);
+            }
+        }
+        for (int cell = 0; cell < REPRESENTATIVE_CELLS; cell++) {
+            maintainRepresentativeProbe(level, cell, tick);
+        }
+    }
+
+    /** A one-redstone manual order measures end-to-end latency without changing the transport model. */
+    private static void maintainRepresentativeProbe(ServerLevel level, int cell, int tick) {
+        if (cell >= representativeProbeStartTicks.length) return;
+        BlockPos base = representativeBase(cell);
+        BlockPos requesterPos = base.offset(12, 0, 0);
+        BlockPos probeChestPos = base.offset(12, 0, -1);
+        int started = representativeProbeStartTicks[cell];
+        if (started >= 0) {
+            if (countItems(level, probeChestPos, Items.REDSTONE) > 0) {
+                representativeProbeCompleted++;
+                representativeProbeLatencyTicks += tick - started;
+                representativeProbeStartTicks[cell] = -1;
+            } else if (tick - started > REPRESENTATIVE_PROBE_INTERVAL) {
+                representativeProbeFailed++;
+                representativeProbeStartTicks[cell] = -1;
+            }
+            return;
+        }
+        if (tick % REPRESENTATIVE_PROBE_INTERVAL != REPRESENTATIVE_DRAIN_INTERVAL) {
+            return;
+        }
+        if (level.getBlockEntity(probeChestPos) instanceof ChestBlockEntity probeChest) {
+            for (int slot = 0; slot < probeChest.getContainerSize(); slot++) {
+                ItemStack stack = probeChest.getItem(slot);
+                if (stack.is(Items.REDSTONE)) {
+                    representativeDrainedItems += stack.getCount();
+                    probeChest.setItem(slot, ItemStack.EMPTY);
+                }
+            }
+        }
+        if (!(level.getBlockEntity(requesterPos) instanceof PipeBlockEntity entity)
+                || !(entity.getBlockState().getBlock() instanceof PipeBlock pipeBlock)
+                || !(pipeBlock.getPipe() instanceof com.logistics.pipe.ItemPipe pipe)) {
+            return;
+        }
+        RequesterModule requester = pipe.getModule(RequesterModule.class, entity);
+        if (requester == null) return;
+        OrderRequestResult result = requester.requestItem(entity.createContext(), new ItemStack(Items.REDSTONE), 1);
+        if (result.status() == OrderRequestResult.Status.ACCEPTED) {
+            representativeProbeStartTicks[cell] = tick;
+        } else if (tick > REPRESENTATIVE_PROBE_INTERVAL) {
+            representativeProbeFailed++;
+        }
+    }
+
+
+    /** Leave one open destination slot so demand continues against real inventory capacity. */
+    private static void constrainDestinationChest(ServerLevel level, BlockPos pos) {
+        if (!(level.getBlockEntity(pos) instanceof ChestBlockEntity chest)) return;
+        for (int slot = 1; slot < chest.getContainerSize(); slot++) {
+            chest.setItem(slot, new ItemStack(Items.STONE, 64));
+        }
+    }
+
+    private static void stockRepresentativeSource(ChestBlockEntity source) {
+        source.setItem(0, new ItemStack(Items.OAK_LOG, 64));
+        source.setItem(1, new ItemStack(Items.COBBLESTONE, 64));
+        source.setItem(2, new ItemStack(Items.RAW_IRON, 64));
+        source.setItem(3, new ItemStack(Items.REDSTONE, 64));
+    }
+
+    private static void rechargeJunction(ServerLevel level, BlockPos pos) {
+        if (level.getBlockEntity(pos) instanceof PowerJunctionBlockEntity junction) {
+            IEnergyStorage storage = junction.networkEnergyStorage();
+            while (storage.insert(PowerJunctionBlockEntity.CAPACITY, false) > 0) {}
+        }
+    }
+
+    private static int drainItems(ServerLevel level, BlockPos pos, net.minecraft.world.item.Item item, int maximum) {
+        if (!(level.getBlockEntity(pos) instanceof ChestBlockEntity chest)) return 0;
+        int remaining = maximum;
+        int drained = 0;
+        for (int slot = 0; slot < chest.getContainerSize() && remaining > 0; slot++) {
+            ItemStack stack = chest.getItem(slot);
+            if (!stack.is(item)) continue;
+            int amount = Math.min(remaining, stack.getCount());
+            stack.shrink(amount);
+            if (stack.isEmpty()) chest.setItem(slot, ItemStack.EMPTY);
+            remaining -= amount;
+            drained += amount;
+        }
+        return drained;
+    }
+
+    private static int countItems(ServerLevel level, BlockPos pos, net.minecraft.world.item.Item item) {
+        if (!(level.getBlockEntity(pos) instanceof ChestBlockEntity chest)) return 0;
+        int count = 0;
+        for (int slot = 0; slot < chest.getContainerSize(); slot++) {
+            ItemStack stack = chest.getItem(slot);
+            if (stack.is(item)) count += stack.getCount();
+        }
+        return count;
+    }
+
+    /** Inclusive x/z bounds for the item and fluid grids: x0, x1, item z0/z1, fluid z0/z1. */
+    private static int[] pipeGridBounds(String scale) {
+        return switch (scale) {
+            case "empty" -> new int[]{0, 0, 0, 0, 0, 0};
+            case "100" -> new int[]{-4, 5, -5, -1, 0, 4};
+            case "1000" -> new int[]{-24, 25, -10, -1, 0, 9};
+            case "5000", "powerstress" -> new int[]{-49, 50, -25, -1, 0, 24};
+            case "10000" -> new int[]{-49, 50, -50, -1, 0, 49};
+            default -> null;
+        };
+    }
+
     /** Rebuild the fixed benchmark platform at server tick 1, after the overworld chunks exist. */
     private static void applyScale(ServerLevel level, String scale) {
         if (scale.equals("appearance")) {
             applyAppearanceLayout(level);
             return;
         }
-        int itemX0;
-        int itemX1;
-        int itemZ0;
-        int itemZ1;
-        int fluidZ0;
-        int fluidZ1;
-        switch (scale) {
-            case "empty" -> {
-                itemX0 = itemX1 = itemZ0 = itemZ1 = fluidZ0 = fluidZ1 = 0;
-            }
-            case "100" -> {
-                itemX0 = -4;
-                itemX1 = 5;
-                itemZ0 = -5;
-                itemZ1 = -1;
-                fluidZ0 = 0;
-                fluidZ1 = 4;
-            }
-            case "1000" -> {
-                itemX0 = -24;
-                itemX1 = 25;
-                itemZ0 = -10;
-                itemZ1 = -1;
-                fluidZ0 = 0;
-                fluidZ1 = 9;
-            }
-            case "5000", "powerstress" -> {
-                itemX0 = -49;
-                itemX1 = 50;
-                itemZ0 = -25;
-                itemZ1 = -1;
-                fluidZ0 = 0;
-                fluidZ1 = 24;
-            }
-            default -> {
-                LogisticsMod.LOGGER.warn("Unknown render benchmark scale '{}'", scale);
-                return;
-            }
+        if (scale.equals("representative")) {
+            applyRepresentativeLayout(level);
+            return;
         }
+        int[] grid = pipeGridBounds(scale);
+        if (grid == null) {
+            LogisticsMod.LOGGER.warn("Unknown render benchmark scale '{}'", scale);
+            return;
+        }
+        int itemX0 = grid[0];
+        int itemX1 = grid[1];
+        int itemZ0 = grid[2];
+        int itemZ1 = grid[3];
+        int fluidZ0 = grid[4];
+        int fluidZ1 = grid[5];
 
         fill(level, -55, 55, 99, 105, -55, 55, Blocks.AIR.defaultBlockState());
         fill(level, -55, 55, 100, 100, -55, 55, Blocks.STONE.defaultBlockState());
@@ -316,6 +602,13 @@ public final class RenderBenchmarkTraffic {
                     LogisticsPipe.BLOCK.COPPER_TRANSPORT_PIPE.defaultBlockState());
             fill(level, itemX0, itemX1, 101, 101, fluidZ0, fluidZ1,
                     LogisticsPipe.BLOCK.COPPER_FLUID_PIPE.defaultBlockState());
+        }
+        // Dedicated-server benchmarks have no nearby player to keep the platform entity-ticking.
+        // Force exactly the generated rectangle's chunks; normal worlds never execute this dev-only path.
+        for (int cx = -4; cx <= 3; cx++) {
+            for (int cz = -4; cz <= 3; cz++) {
+                level.setChunkForced(cx, cz, true);
+            }
         }
         LogisticsMod.LOGGER.info("Applied render benchmark scale {}", scale);
     }
